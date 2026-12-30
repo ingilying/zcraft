@@ -214,6 +214,7 @@ impl PlayerBundle {
                 respawn_point: None,
                 sleeping_pos: None,
                 sleep_ticks: 0,
+                time_since_rest: 0,
                 fall_flying: false,
                 fall_flying_ticks: 0,
                 glide_rockets: Vec::new(),
@@ -398,6 +399,53 @@ impl Default for DrownedState {
             beach_cooldown: 0,
             trident_attack_time: -1,
             trident_see_time: 0,
+        }
+    }
+}
+
+/// Phantom attack phase (`Phantom.AttackPhase`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PhantomAttackPhase {
+    #[default]
+    Circle,
+    Swoop,
+}
+
+/// Runtime & persisted state for Phantom (size, anchor, move target, phase,
+/// sweeps, circling parameters and Paper.shouldBurnInDay).
+#[derive(Debug, Clone, Copy)]
+pub struct PhantomState {
+    pub size: u8,
+    pub anchor: Option<BlockPos>,
+    pub move_target: Vec3,
+    pub attack_phase: PhantomAttackPhase,
+    pub next_sweep_tick: i32,
+    pub sweep_cat_search_tick: u64,
+    pub sweep_scared: bool,
+    pub circle_distance: f32,
+    pub circle_height: f32,
+    pub circle_clockwise: f32,
+    pub circle_angle: f32,
+    pub move_speed: f32,
+    pub should_burn_in_day: bool,
+}
+
+impl Default for PhantomState {
+    fn default() -> Self {
+        Self {
+            size: 0,
+            anchor: None,
+            move_target: Vec3::ZERO,
+            attack_phase: PhantomAttackPhase::Circle,
+            next_sweep_tick: 0,
+            sweep_cat_search_tick: 0,
+            sweep_scared: false,
+            circle_distance: 0.0,
+            circle_height: 0.0,
+            circle_clockwise: 1.0,
+            circle_angle: 0.0,
+            move_speed: 0.1,
+            should_burn_in_day: true,
         }
     }
 }
@@ -1279,6 +1327,9 @@ pub fn build_mob_entity(
     }
     if mob_kind == MobKind::Enderman {
         builder.add(EndermanState::default());
+    }
+    if mob_kind == MobKind::Phantom {
+        builder.add(PhantomState::default());
     }
     if mob_kind == MobKind::ZombieVillager {
         builder.add(ZombieVillagerCuring::default());

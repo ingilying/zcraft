@@ -210,6 +210,7 @@ impl ServerLevel {
                             if let Some(p) = self.entities.player_mut(entity_id) {
                                 p.sleeping_pos = Some(pos);
                                 p.sleep_ticks = 0;
+                                p.time_since_rest = 0;
                             }
                             if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
                                 entity_id,

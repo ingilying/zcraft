@@ -2462,7 +2462,10 @@ async fn phantom_scans_after_ten_then_thirty_failed_can_use_checks() {
         .unwrap();
     level.set_entity_transform(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
     level
-        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .with_player_mut(1, |p| {
+            p.game_mode = GameMode::Survival;
+            p.time_since_rest = 72_000;
+        })
         .unwrap();
     let spawn_tick = level.current_tick;
     let phantom = level
@@ -8391,6 +8394,252 @@ async fn a5_endermite_and_giant_match_dedicated_paper() {
             f64::from(level.entity_health(giant).unwrap())
         );
     }
+}
+
+async fn phantom_test_level() -> (ServerLevel, OutboundReceiver) {
+    let (mut level, handle) = make_level();
+    let rx = join(&mut level, &handle, 1, "Steve").await;
+    level.day_time = 18_000;
+    level.ai_budget.max_path_searches = 0;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
+    level
+        .with_player_mut(1, |p| {
+            p.game_mode = GameMode::Survival;
+            p.time_since_rest = 72_000;
+        })
+        .unwrap();
+    (level, rx)
+}
+
+#[tokio::test]
+async fn a5_phantom_target_scan_insomnia_and_config() {
+    let (mut level, _rx) = phantom_test_level().await;
+    level.with_player_mut(1, |p| p.time_since_rest = 0).unwrap();
+    let phantom = level
+        .spawn_mob(MobKind::Phantom, Vec3::new(8.5, -30.0, 8.5))
+        .unwrap();
+    for _ in 0..80 {
+        level.tick().await;
+    }
+    assert_eq!(level.mob_target(phantom), Some(None));
+    level
+        .with_player_mut(1, |p| p.time_since_rest = 72_000)
+        .unwrap();
+    let mut targeted = false;
+    for _ in 0..80 {
+        level.tick().await;
+        if level.mob_target(phantom) == Some(Some(1)) {
+            targeted = true;
+            break;
+        }
+    }
+    assert!(targeted, "insomniac player should be targeted");
+    let (mut level, _rx) = phantom_test_level().await;
+    level.with_player_mut(1, |p| p.time_since_rest = 0).unwrap();
+    level
+        .dimensions
+        .get_mut(zcraft::world::DIM_OVERWORLD)
+        .unwrap()
+        .runtime
+        .phantoms_only_attack_insomniacs = Some(false);
+    let phantom = level
+        .spawn_mob(MobKind::Phantom, Vec3::new(8.5, -30.0, 8.5))
+        .unwrap();
+    let mut targeted = false;
+    for _ in 0..80 {
+        level.tick().await;
+        if level.mob_target(phantom) == Some(Some(1)) {
+            targeted = true;
+            break;
+        }
+    }
+    assert!(targeted, "config-disabled insomniac gate should target");
+}
+
+#[tokio::test]
+async fn a5_phantom_circle_swoop_bite_cat_and_relocation() {
+    // 1. Swoop and bite a survival insomniac player (size 2 => 8 damage).
+    let (mut level, _rx) = phantom_test_level().await;
+    let phantom = level
+        .spawn_mob(MobKind::Phantom, Vec3::new(8.5, -35.0, 8.5))
+        .unwrap();
+    let mut tag = level.entity_to_nbt(phantom).unwrap();
+    tag.insert("size", zcraft::nbt::NbtTag::Int(2));
+    tag.insert("anchor_pos", zcraft::nbt::NbtTag::IntArray(vec![8, -30, 8]));
+    level.remove_entity(phantom);
+    assert!(level.spawn_entity_from_nbt(phantom, &tag));
+    let mut first_hit = None;
+    for _ in 0..300 {
+        level.tick().await;
+        let hp = level.entity_health(1).unwrap();
+        if hp < 20.0 {
+            first_hit = Some(hp);
+            break;
+        }
+    }
+    assert_eq!(
+        first_hit,
+        Some(12.0),
+        "size 2 phantom bite should deal 8 damage"
+    );
+
+    // 2. Cat nearby interrupts the swoop before the bite.
+    let (mut level, _rx) = phantom_test_level().await;
+    for dx in [-8.0, 0.0, 8.0] {
+        for dz in [-8.0, 0.0, 8.0] {
+            let cat = level
+                .spawn_mob(MobKind::Cat, Vec3::new(8.5 + dx, -48.0, 8.5 + dz))
+                .unwrap();
+            level.set_mob_no_ai(cat, true);
+        }
+    }
+    level
+        .spawn_mob_finalized_in(
+            zcraft::world::DIM_OVERWORLD,
+            MobKind::Phantom,
+            Vec3::new(8.5, -35.0, 8.5),
+        )
+        .unwrap();
+    for tick in 0..200 {
+        level.tick().await;
+        if level.entity_health(1) != Some(20.0) {
+            eprintln!("tick {tick} hp {:?}", level.entity_health(1));
+            break;
+        }
+    }
+    assert_eq!(level.entity_health(1), Some(20.0), "cat scares phantom");
+
+    // 3. Without target circle around anchor and NBT anchor/size/burn flag roundtrip.
+    let (mut level, _rx) = phantom_test_level().await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    let phantom = level
+        .spawn_mob(MobKind::Phantom, Vec3::new(8.5, -35.0, 8.5))
+        .unwrap();
+    let mut tag = level.entity_to_nbt(phantom).unwrap();
+    tag.insert("anchor_pos", zcraft::nbt::NbtTag::IntArray(vec![8, -35, 8]));
+    tag.insert("Paper.ShouldBurnInDay", zcraft::nbt::NbtTag::Byte(0));
+    level.remove_entity(phantom);
+    assert!(level.spawn_entity_from_nbt(phantom, &tag));
+    let start = level.entity_position(phantom).unwrap();
+    for _ in 0..60 {
+        level.tick().await;
+    }
+    let moved = level.entity_position(phantom).unwrap();
+    assert!(
+        (moved.x - start.x).hypot(moved.z - start.z) > 2.0,
+        "phantom should circle around anchor"
+    );
+    assert!(moved.y > -47.0, "circling phantom should stay airborne");
+    let saved = level.entity_to_nbt(phantom).unwrap();
+    assert!(saved.get("anchor_pos").is_some());
+    assert_eq!(saved.get_int("size"), Some(0));
+    assert_eq!(saved.get_byte("Paper.ShouldBurnInDay"), Some(0));
+
+    // 4. Daylight burn respects Paper.ShouldBurnInDay=false.
+    level.day_time = 6000;
+    let burning = level
+        .spawn_mob(MobKind::Phantom, Vec3::new(-20.5, -35.0, -20.5))
+        .unwrap();
+    for _ in 0..250 {
+        level.tick().await;
+    }
+    assert_eq!(
+        level.entity_health(burning),
+        Some(20.0),
+        "ShouldBurnInDay=false must block daylight ignition"
+    );
+}
+
+#[tokio::test]
+async fn a5_phantom_matches_dedicated_paper() {
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a5_phantom.json"), &["--phantom"]);
+    let expected = &frames[0];
+    let (mut level, _rx) = phantom_test_level().await;
+    let phantom = level
+        .spawn_mob(MobKind::Phantom, Vec3::new(8.5, -35.0, 8.5))
+        .unwrap();
+    let mut tag = level.entity_to_nbt(phantom).unwrap();
+    tag.insert("size", zcraft::nbt::NbtTag::Int(2));
+    tag.insert("anchor_pos", zcraft::nbt::NbtTag::IntArray(vec![8, -30, 8]));
+    tag.insert("Paper.ShouldBurnInDay", zcraft::nbt::NbtTag::Byte(0));
+    level.remove_entity(phantom);
+    assert!(level.spawn_entity_from_nbt(phantom, &tag));
+    let nbt = level.entity_to_nbt(phantom).unwrap();
+    assert_eq!(expected["size_nbt"], nbt.get_int("size") == Some(2));
+    assert_eq!(
+        expected["anchor_nbt"],
+        matches!(nbt.get("anchor_pos"), Some(zcraft::nbt::NbtTag::IntArray(v)) if v == &vec![8, -30, 8])
+    );
+    assert_eq!(
+        expected["should_burn_flag"],
+        nbt.get_byte("Paper.ShouldBurnInDay") == Some(0)
+    );
+
+    // Attack damage attribute 6 + size = 8, observed through a bite.
+    let mut hit = None;
+    for _ in 0..300 {
+        level.tick().await;
+        let hp = level.entity_health(1).unwrap();
+        if hp < 20.0 {
+            hit = Some(hp);
+            break;
+        }
+    }
+    assert_eq!(expected["attack_damage_size_scaled"], hit == Some(12.0));
+
+    // Circle from explicit anchor stays airborne and moves horizontally.
+    let (mut level, _rx) = phantom_test_level().await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    let phantom = level
+        .spawn_mob(MobKind::Phantom, Vec3::new(8.5, -35.0, 8.5))
+        .unwrap();
+    let mut tag = level.entity_to_nbt(phantom).unwrap();
+    tag.insert("anchor_pos", zcraft::nbt::NbtTag::IntArray(vec![8, -30, 8]));
+    tag.insert("Paper.ShouldBurnInDay", zcraft::nbt::NbtTag::Byte(0));
+    level.remove_entity(phantom);
+    assert!(level.spawn_entity_from_nbt(phantom, &tag));
+    let start = level.entity_position(phantom).unwrap();
+    for _ in 0..80 {
+        level.tick().await;
+    }
+    let moved = level.entity_position(phantom).unwrap();
+    assert_eq!(
+        expected["circle_moves"],
+        (moved.x - start.x).hypot(moved.z - start.z) > 0.5 && moved.y > -46.0
+    );
+
+    // Daylight burn flag.
+    level.day_time = 6000;
+    let dark = level
+        .spawn_mob(MobKind::Phantom, Vec3::new(2.5, -35.0, 2.5))
+        .unwrap();
+    let mut tag = level.entity_to_nbt(dark).unwrap();
+    tag.insert("Paper.ShouldBurnInDay", zcraft::nbt::NbtTag::Byte(0));
+    level.remove_entity(dark);
+    assert!(level.spawn_entity_from_nbt(dark, &tag));
+    let burn = level
+        .spawn_mob(MobKind::Phantom, Vec3::new(12.5, -35.0, 2.5))
+        .unwrap();
+    for _ in 0..250 {
+        level.tick().await;
+    }
+    assert_eq!(
+        expected["dark_stays_unburned"],
+        level.entity_health(dark) == Some(20.0)
+    );
+    assert_eq!(
+        expected["default_burns_in_day"],
+        level.entity_health(burn).is_some_and(|hp| hp < 20.0)
+    );
 }
 
 #[tokio::test]

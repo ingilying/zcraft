@@ -863,6 +863,9 @@ pub enum MobGoal {
     EndermanFreezeWhenLookedAt,
     EndermanLeaveBlock,
     EndermanTakeBlock,
+    PhantomAttackStrategy,
+    PhantomSweepAttack,
+    PhantomCircleAroundAnchor,
     LeapAtTarget,
     FollowParent,
     Panic,
@@ -958,6 +961,8 @@ pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
         MobGoal::DrownedSwimUp => 0,
         MobGoal::EndermanFreezeWhenLookedAt => GOAL_MOVE | GOAL_JUMP,
         MobGoal::EndermanLeaveBlock | MobGoal::EndermanTakeBlock => 0,
+        MobGoal::PhantomAttackStrategy => 0,
+        MobGoal::PhantomSweepAttack | MobGoal::PhantomCircleAroundAnchor => GOAL_MOVE,
         MobGoal::LeapAtTarget => GOAL_MOVE | GOAL_JUMP,
         MobGoal::FollowParent => 0,
         MobGoal::Panic
@@ -995,8 +1000,6 @@ pub fn mob_goal_flags(kind: MobKind, goal: MobGoal) -> u8 {
             "minecraft:slime" | "minecraft:magma_cube" | "minecraft:sulfur_cube",
             MobGoal::RandomStroll,
         ) => GOAL_LOOK,
-        // Phantom.registerGoals: `PhantomAttackStrategyGoal` claims no flags.
-        ("minecraft:phantom", MobGoal::MeleeChase) => 0,
         // Vex.registerGoals: `VexChargeAttackGoal` claims MOVE only.
         ("minecraft:vex", MobGoal::MeleeChase) => GOAL_MOVE,
         _ => default_mob_goal_flags(goal),
@@ -1033,6 +1036,9 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
         MobGoal::EndermanFreezeWhenLookedAt => 1,
         MobGoal::EndermanLeaveBlock => 10,
         MobGoal::EndermanTakeBlock => 11,
+        MobGoal::PhantomAttackStrategy => 1,
+        MobGoal::PhantomSweepAttack => 2,
+        MobGoal::PhantomCircleAroundAnchor => 3,
         MobGoal::LeapAtTarget => 3,
         MobGoal::FollowParent => 4,
         MobGoal::Panic | MobGoal::EndermanAnger => 1,
@@ -1091,8 +1097,8 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
         ("minecraft:glow_squid" | "minecraft:squid", MobGoal::RandomStroll) => 0,
         // SnowGolem.registerGoals:57 / Witch.registerGoals:70 at 2.
         ("minecraft:snow_golem" | "minecraft:witch", MobGoal::RandomStroll) => 2,
-        // Endermite.registerGoals:44 / Phantom.registerGoals:78 at 3.
-        ("minecraft:endermite" | "minecraft:phantom", MobGoal::RandomStroll) => 3,
+        // Endermite.registerGoals:44 at 3.
+        ("minecraft:endermite", MobGoal::RandomStroll) => 3,
         // Dolphin.registerGoals:171, IronGolem.registerGoals:72, AbstractCubeMob.registerGoals:63 at 4.
         (
             "minecraft:dolphin"
@@ -1162,8 +1168,8 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
         ("minecraft:cat" | "minecraft:fox", MobGoal::RandomStroll) => 11,
         // Panda.registerGoals:281 at 14.
         ("minecraft:panda", MobGoal::RandomStroll) => 14,
-        // IronGolem.registerGoals:69 / Phantom.registerGoals:76 at 1.
-        ("minecraft:iron_golem" | "minecraft:phantom", MobGoal::MeleeChase) => 1,
+        // IronGolem.registerGoals:69 at 1.
+        ("minecraft:iron_golem", MobGoal::MeleeChase) => 1,
         // Zombie.addBehaviourGoals:137 at 3.
         (
             "minecraft:husk" | "minecraft:zombie" | "minecraft:zombie_villager",
@@ -1215,7 +1221,10 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
 /// Default registration priority of a target goal, matching the shared production tables.
 pub(crate) const fn default_target_goal_priority(goal: TargetGoal) -> u8 {
     match goal {
-        TargetGoal::HurtBy | TargetGoal::OwnerHurtBy | TargetGoal::EndermanLookForPlayer => 1,
+        TargetGoal::HurtBy
+        | TargetGoal::OwnerHurtBy
+        | TargetGoal::EndermanLookForPlayer
+        | TargetGoal::PhantomAttackPlayer => 1,
         TargetGoal::OwnerHurt => 2,
         TargetGoal::Nearest(TargetClass::Player) => 2,
         TargetGoal::Nearest(_) | TargetGoal::ResetUniversalAnger => 3,
@@ -1248,12 +1257,13 @@ pub(crate) const fn target_goal_priority(kind: MobKind, goal: TargetGoal) -> u8 
         // Creeper.registerGoals:75 at 2.
         (MobKind::Creeper | MobKind::Enderman | MobKind::IronGolem, TargetGoal::HurtBy) => 2,
         // Creeper.registerGoals:74, Ghast.registerGoals:61, MagmaCube.addTargetingGoals:44,
-        // Slime.addTargetingGoals:43, Phantom.registerGoals:79 at 1.
+        // Slime.addTargetingGoals:43 at 1.
         (
-            MobKind::Creeper | MobKind::Ghast | MobKind::MagmaCube | MobKind::Phantom | SLIME,
+            MobKind::Creeper | MobKind::Ghast | MobKind::MagmaCube | SLIME,
             TargetGoal::Nearest(TargetClass::Player),
         ) => 1,
         (MobKind::Enderman, TargetGoal::EndermanLookForPlayer) => 1,
+        (MobKind::Phantom, TargetGoal::PhantomAttackPlayer) => 1,
         // Witch.registerGoals:75, Vex.registerGoals:95, Ravager.registerGoals:83,
         // IronGolem.registerGoals:78, PolarBear.registerGoals:97 at 3.
         (
@@ -1331,6 +1341,7 @@ pub(crate) enum TargetGoal {
     OwnerHurtBy,
     OwnerHurt,
     EndermanLookForPlayer,
+    PhantomAttackPlayer,
     Nearest(TargetClass),
     ResetUniversalAnger,
 }
@@ -1344,6 +1355,7 @@ impl TargetGoal {
             Self::OwnerHurtBy
                 | Self::OwnerHurt
                 | Self::EndermanLookForPlayer
+                | Self::PhantomAttackPlayer
                 | Self::Nearest(TargetClass::Villager | TargetClass::Hostile)
         )
     }
@@ -1390,7 +1402,7 @@ impl TargetGoal {
             Nearest(Player).register(MobKind::IronGolem);
         const HOSTILE: GoalDefinition<TargetGoal> = Nearest(Hostile).register(MobKind::IronGolem);
         const PHANTOM_PLAYER: GoalDefinition<TargetGoal> =
-            Nearest(Player).register(MobKind::Phantom);
+            PhantomAttackPlayer.register(MobKind::Phantom);
         const GHAST_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(MobKind::Ghast);
         const MAGMA_CUBE_PLAYER: GoalDefinition<TargetGoal> =
             Nearest(Player).register(MobKind::MagmaCube);
@@ -1897,7 +1909,12 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::CubeMobRandomDirection,
             MobGoal::CubeMobKeepOnJumping,
         ],
-        MobKind::Guardian | MobKind::Phantom => &[MobGoal::MeleeChase, MobGoal::RandomStroll],
+        MobKind::Guardian => &[MobGoal::MeleeChase, MobGoal::RandomStroll],
+        MobKind::Phantom => &[
+            MobGoal::PhantomAttackStrategy,
+            MobGoal::PhantomSweepAttack,
+            MobGoal::PhantomCircleAroundAnchor,
+        ],
         MobKind::Ghast | MobKind::Witch | MobKind::Illusioner => {
             &[MobGoal::RangedBow, MobGoal::RandomStroll]
         }
@@ -3552,6 +3569,9 @@ mod tests {
             MobGoal::EndermanFreezeWhenLookedAt => "EndermanFreezeWhenLookedAt",
             MobGoal::EndermanLeaveBlock => "EndermanLeaveBlock",
             MobGoal::EndermanTakeBlock => "EndermanTakeBlock",
+            MobGoal::PhantomAttackStrategy => "PhantomAttackStrategyGoal",
+            MobGoal::PhantomSweepAttack => "PhantomSweepAttackGoal",
+            MobGoal::PhantomCircleAroundAnchor => "PhantomCircleAroundAnchorGoal",
             MobGoal::LeapAtTarget => "LeapAtTarget",
             MobGoal::FollowParent => "FollowParent",
             MobGoal::RandomStroll => "RandomStroll",
@@ -3600,6 +3620,9 @@ mod tests {
             MobGoal::EndermanFreezeWhenLookedAt,
             MobGoal::EndermanLeaveBlock,
             MobGoal::EndermanTakeBlock,
+            MobGoal::PhantomAttackStrategy,
+            MobGoal::PhantomSweepAttack,
+            MobGoal::PhantomCircleAroundAnchor,
             MobGoal::LeapAtTarget,
             MobGoal::AvoidEntity(AvoidSpecies::Armadillo),
             MobGoal::FollowParent,
@@ -3628,6 +3651,7 @@ mod tests {
             TargetGoal::OwnerHurtBy,
             TargetGoal::OwnerHurt,
             TargetGoal::EndermanLookForPlayer,
+            TargetGoal::PhantomAttackPlayer,
             TargetGoal::Nearest(TargetClass::Player),
             TargetGoal::Nearest(TargetClass::Villager),
             TargetGoal::Nearest(TargetClass::IronGolem),
@@ -3667,6 +3691,7 @@ mod tests {
             TargetGoal::OwnerHurtBy => "OwnerHurtBy",
             TargetGoal::OwnerHurt => "OwnerHurt",
             TargetGoal::EndermanLookForPlayer => "EndermanLookForPlayer",
+            TargetGoal::PhantomAttackPlayer => "PhantomAttackPlayerTargetGoal",
             TargetGoal::Nearest(TargetClass::Player) => "NearestPlayer",
             TargetGoal::Nearest(TargetClass::Villager) => "NearestVillager",
             TargetGoal::Nearest(TargetClass::IronGolem) => "NearestIronGolem",

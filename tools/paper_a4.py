@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -22,6 +22,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
             raise RuntimeError("Unloaded A4 probe chunk")
     animals = ["cow", "mooshroom", "sheep", "pig", "chicken"]
     console.command("fill 0 79 -16 47 79 31 dirt")
+    if phantom:
+        return phantom_scene(console)
     if cubes:
         return cube_scene(console)
     if sulfur:
@@ -527,6 +529,61 @@ def endermite_scene(console):
     return frames
 
 
+def phantom_scene(console):
+    # NBT anchor/size/burn flag and size-scaled attack damage attribute.
+    console.command(
+        "time set midnight",
+        'summon phantom 8.5 95 8.5 {PersistenceRequired:1b,Tags:["ph_nbt"],size:2,'
+        'anchor_pos:[I;8,95,8],Paper.ShouldBurnInDay:0b}',
+    )
+    console.step(1)
+    size_out = console.command("data get entity @e[tag=ph_nbt,limit=1] size")
+    anchor_out = console.command("data get entity @e[tag=ph_nbt,limit=1] anchor_pos")
+    burn_out = console.command(
+        'data get entity @e[tag=ph_nbt,limit=1] "Paper.ShouldBurnInDay"')
+    attack_out = console.command(
+        "attribute @e[tag=ph_nbt,limit=1] minecraft:attack_damage get")
+    console.command("kill @e[tag=ph_nbt]")
+
+    # Circling from an explicit anchor stays airborne and moves horizontally.
+    console.command(
+        'summon phantom 8.5 92.5 8.5 {PersistenceRequired:1b,Tags:["ph_circle"],'
+        'size:0,anchor_pos:[I;8,95,8],Paper.ShouldBurnInDay:0b}',
+    )
+    x0, y0, z0 = probe_position(console, "ph_circle")
+    console.step(40)
+    x1, y1, z1 = probe_position(console, "ph_circle")
+    circle_moves = (x1 - x0)**2 + (z1 - z0)**2 > 0.25 and y1 > 85.0
+    console.command("kill @e[tag=ph_circle]")
+
+    # Paper.ShouldBurnInDay=false blocks daylight ignition; default burns.
+    console.command(
+        "time set noon",
+        'summon phantom 24.5 95 8.5 {PersistenceRequired:1b,Tags:["ph_dark"],'
+        'anchor_pos:[I;24,95,8],Paper.ShouldBurnInDay:0b}',
+        'summon phantom 32.5 95 8.5 {PersistenceRequired:1b,Tags:["ph_burn"],'
+        'anchor_pos:[I;32,95,8]}',
+    )
+    console.step(120)
+    dark_hp = float(re.search(
+        r"entity data: ([0-9.]+)f",
+        console.command("data get entity @e[tag=ph_dark,limit=1] Health"),
+    ).group(1))
+    burn_hp = float(re.search(
+        r"entity data: ([0-9.]+)f",
+        console.command("data get entity @e[tag=ph_burn,limit=1] Health"),
+    ).group(1))
+    return [{
+        "size_nbt": "2" in size_out,
+        "anchor_nbt": "95" in anchor_out and "8" in anchor_out,
+        "should_burn_flag": "0b" in burn_out,
+        "attack_damage_size_scaled": "8.0" in attack_out or "8" in attack_out,
+        "circle_moves": circle_moves,
+        "dark_stays_unburned": dark_hp == 20.0,
+        "default_burns_in_day": burn_hp < 20.0,
+    }]
+
+
 def cube_scene(console):
     def read_health(tag):
         out = console.command(f"data get entity @e[tag={tag},limit=1] Health")
@@ -841,4 +898,5 @@ if __name__ == "__main__":
                 "--enderman" in sys.argv[2:],
                 "--cubes" in sys.argv[2:],
                 "--sulfur" in sys.argv[2:],
+                "--phantom" in sys.argv[2:],
             ), indent=2))

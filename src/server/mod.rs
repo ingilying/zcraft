@@ -459,6 +459,10 @@ impl ZCraftServer {
                     .prevent_moving_into_unloaded_chunks,
                 spawner_nerfed_mobs_should_jump: overworld_config.spawner_nerfed_mobs_should_jump,
                 slime_spawn: slime_spawn_config(&overworld_config),
+                phantoms_only_attack_insomniacs: Some(
+                    overworld_config.phantoms_only_attack_insomniacs,
+                ),
+                player_insomnia_start_ticks: Some(overworld_config.player_insomnia_start_ticks),
                 zombies_target_turtle_eggs: Some(overworld_config.zombies_target_turtle_eggs),
                 zombie_door_breaking_difficulties: Some(
                     overworld_config.zombie_door_breaking_difficulties.clone(),
@@ -492,6 +496,10 @@ impl ZCraftServer {
                     .prevent_moving_into_unloaded_chunks,
                 spawner_nerfed_mobs_should_jump: nether_config.spawner_nerfed_mobs_should_jump,
                 slime_spawn: slime_spawn_config(&nether_config),
+                phantoms_only_attack_insomniacs: Some(
+                    nether_config.phantoms_only_attack_insomniacs,
+                ),
+                player_insomnia_start_ticks: Some(nether_config.player_insomnia_start_ticks),
                 zombies_target_turtle_eggs: Some(nether_config.zombies_target_turtle_eggs),
                 zombie_door_breaking_difficulties: Some(
                     nether_config.zombie_door_breaking_difficulties.clone(),
@@ -524,6 +532,8 @@ impl ZCraftServer {
                 prevent_moving_into_unloaded_chunks: end_config.prevent_moving_into_unloaded_chunks,
                 spawner_nerfed_mobs_should_jump: end_config.spawner_nerfed_mobs_should_jump,
                 slime_spawn: slime_spawn_config(&end_config),
+                phantoms_only_attack_insomniacs: Some(end_config.phantoms_only_attack_insomniacs),
+                player_insomnia_start_ticks: Some(end_config.player_insomnia_start_ticks),
                 zombies_target_turtle_eggs: Some(end_config.zombies_target_turtle_eggs),
                 zombie_door_breaking_difficulties: Some(
                     end_config.zombie_door_breaking_difficulties.clone(),

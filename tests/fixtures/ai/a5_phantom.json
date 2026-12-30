@@ -1,0 +1,11 @@
+[
+  {
+    "size_nbt": true,
+    "anchor_nbt": true,
+    "should_burn_flag": true,
+    "attack_damage_size_scaled": true,
+    "circle_moves": true,
+    "dark_stays_unburned": true,
+    "default_burns_in_day": true
+  }
+]

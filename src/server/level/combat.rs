@@ -971,6 +971,11 @@ impl ServerLevel {
             }
         }
         if died {
+            if let Some(player) = self.entities.player_mut(victim_id) {
+                player.time_since_rest = 0;
+            }
+        }
+        if died {
             self.cancel_player_actions(victim_id);
         }
         let player_name = self.entities.player(victim_id).map(|p| p.name.clone());

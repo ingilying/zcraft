@@ -122,6 +122,10 @@ pub struct DimensionRuntime {
     pub spawner_nerfed_mobs_should_jump: bool,
     /// Paper Slime spawn settings (`entities.spawning.*` + `seed-slime`).
     pub slime_spawn: SlimeSpawnConfig,
+    /// Paper `entities.behavior.phantoms-only-attack-insomniacs` (default `true`).
+    pub phantoms_only_attack_insomniacs: Option<bool>,
+    /// Paper `entities.behavior.player-insomnia-start-ticks` (default `72000`).
+    pub player_insomnia_start_ticks: Option<i32>,
     pub zombies_target_turtle_eggs: Option<bool>,
     pub zombie_door_breaking_difficulties: Option<Vec<u8>>,
     /// Paper `entities.mob-effects.spiders-immune-to-poison-effect` (default `true`).

@@ -11,7 +11,7 @@ use crate::nbt::{NbtCompound, NbtTag};
 
 use super::components::{
     ArmadilloState, BoggedState, CubeMobState, CubeSize, EndermiteState, HeadEquipment,
-    SulfurCubeState,
+    PhantomState, SulfurCubeState,
 };
 use super::{
     Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind, HandEquipment,
@@ -225,6 +225,19 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
     if let Some(mite) = entity.get::<&EndermiteState>() {
         tag.insert("Lifetime", NbtTag::Int(mite.lifetime));
     }
+    if let Some(phantom) = entity.get::<&PhantomState>() {
+        if let Some(anchor) = phantom.anchor {
+            tag.insert(
+                "anchor_pos",
+                NbtTag::IntArray(vec![anchor.x, anchor.y, anchor.z]),
+            );
+        }
+        tag.insert("size", NbtTag::Int(i32::from(phantom.size)));
+        tag.insert(
+            "Paper.ShouldBurnInDay",
+            NbtTag::Byte(i8::from(phantom.should_burn_in_day)),
+        );
+    }
     if let Some(size) = entity.get::<&CubeSize>() {
         tag.insert("Size", NbtTag::Int(i32::from(size.0) - 1));
     }
@@ -383,6 +396,19 @@ pub fn entity_from_nbt_at(
     }
     if let Some(mite) = out.get_mut::<&mut EndermiteState>() {
         mite.lifetime = tag.get_int("Lifetime").unwrap_or_default();
+    }
+    if let Some(phantom) = out.get_mut::<&mut PhantomState>() {
+        phantom.anchor = match tag.get("anchor_pos") {
+            Some(NbtTag::IntArray(v)) if v.len() == 3 => Some(BlockPos::new(v[0], v[1], v[2])),
+            _ => None,
+        };
+        phantom.size = tag.get_int("size").unwrap_or(0).clamp(0, 64) as u8;
+        phantom.should_burn_in_day = tag.get_byte("Paper.ShouldBurnInDay").unwrap_or(1) != 0;
+        let scale = 1.0 + 0.15 * f32::from(phantom.size);
+        if let Some(col) = out.get_mut::<&mut Collider>() {
+            col.half_width *= f64::from(scale);
+            col.height *= f64::from(scale);
+        }
     }
     if let Some(size) = out.get_mut::<&mut CubeSize>() {
         size.0 = (tag.get_int("Size").unwrap_or_default().clamp(0, 126) + 1) as u8;

@@ -12,12 +12,13 @@ use crate::core::{BlockPos, BlockStateTable, ChunkPos, GameRegistries, GameplayT
 use crate::entity::ai::{
     AvoidSpecies, DoorVisit, GOAL_JUMP, GOAL_LOOK, GOAL_MOVE, GOAL_TARGET, GoalDefinition,
     LookControl, MAX_RUNNING_GOALS, MobControls, MobGoal, MobSensing, PaperPath, TargetClass,
-    TargetGoal, active_mob_goal_definitions, goals_for_mob, mob_goal_definitions,
-    reduced_tick_delay, rotate_towards, target_goal_interval, target_goal_unseen_ticks,
+    TargetGoal, active_mob_goal_definitions, degrees_difference, goals_for_mob,
+    mob_goal_definitions, reduced_tick_delay, rotate_towards, target_goal_interval,
+    target_goal_unseen_ticks, wrap_degrees,
 };
 use crate::entity::components::{
-    CubeMobState, CubeSize, DrownedState, EndermanState, EndermiteState, Retaliation,
-    SilverfishState, SulfurCubeState,
+    CubeMobState, CubeSize, DrownedState, EndermanState, EndermiteState, PhantomAttackPhase,
+    PhantomState, Retaliation, SilverfishState, SulfurCubeState,
 };
 use crate::entity::physics::{Fluid, body_fluid};
 use crate::entity::{
@@ -386,6 +387,7 @@ struct ActionGoalState {
     enderman_freeze: bool,
     enderman_leave_block: bool,
     enderman_take_block: bool,
+    phantom_bite: Option<(EntityId, f32)>,
     dropped_target: bool,
     creeper_swell: bool,
     escape: Option<(EntityId, BlockPos, bool)>,
@@ -516,6 +518,111 @@ fn watch_continues(remaining: i8, alive: bool, distance_squared: f64, range: f64
 
 fn turn_continues(remaining: i8) -> bool {
     remaining >= 0
+}
+
+fn phantom_select_next(phantom: &mut PhantomState, mob_block: BlockPos) {
+    if phantom.anchor.is_none() {
+        phantom.anchor = Some(mob_block);
+    }
+    phantom.circle_angle = (phantom.circle_angle
+        + phantom.circle_clockwise * 15.0_f32.to_radians())
+        % std::f32::consts::TAU;
+    let anchor = phantom.anchor.unwrap_or(mob_block);
+    let x = f64::from(anchor.x) + f64::from(phantom.circle_distance * phantom.circle_angle.cos());
+    let y = f64::from(anchor.y) - 4.0 + f64::from(phantom.circle_height);
+    let z = f64::from(anchor.z) + f64::from(phantom.circle_distance * phantom.circle_angle.sin());
+    phantom.move_target = Vec3::new(x, y, z);
+}
+
+fn phantom_anchor_above_target(
+    anchor: Option<BlockPos>,
+    target_pos: Vec3,
+    sea_level: i32,
+    rng: &mut LegacyRandomSource,
+) -> Option<BlockPos> {
+    anchor?;
+    let bp = target_pos.block_pos();
+    let mut y = bp.y + 20 + rng.next_u32_bounded(20) as i32;
+    if y < sea_level {
+        y = sea_level + 1;
+    }
+    Some(BlockPos::new(bp.x, y, bp.z))
+}
+
+fn approach_f32(mut current: f32, target: f32, step: f32) -> f32 {
+    if current < target {
+        current += step;
+        if current > target {
+            current = target;
+        }
+    } else {
+        current -= step;
+        if current < target {
+            current = target;
+        }
+    }
+    current
+}
+
+fn phantom_move_control(
+    phantom: &mut PhantomState,
+    mob_pos: Vec3,
+    horizontal_collision: bool,
+    yaw: &mut f32,
+    pitch: &mut f32,
+    body_yaw: &mut f32,
+    head_yaw: &mut f32,
+) -> Vec3 {
+    if horizontal_collision {
+        let mut next = *yaw + 180.0;
+        if next >= 180.0 {
+            next -= 360.0;
+        }
+        if next < -180.0 {
+            next += 360.0;
+        }
+        *yaw = next;
+        phantom.move_speed = 0.1;
+    }
+    let mut tdx = phantom.move_target.x - mob_pos.x;
+    let tdy = phantom.move_target.y - mob_pos.y;
+    let mut tdz = phantom.move_target.z - mob_pos.z;
+    let sd_orig = (tdx * tdx + tdz * tdz).sqrt();
+    if sd_orig.abs() > 1e-5 {
+        let scale = 1.0 - (tdy * 0.7).abs() / sd_orig;
+        tdx *= scale;
+        tdz *= scale;
+        let sd = (tdx * tdx + tdz * tdz).sqrt();
+        let sd2 = (tdx * tdx + tdy * tdy + tdz * tdz).sqrt();
+        let prev = *yaw;
+        let angle = (tdz.atan2(tdx) as f32).to_degrees();
+        let a = wrap_degrees(*yaw + 90.0);
+        let b = wrap_degrees(angle);
+        let next_yaw = rotate_towards(a, b, 4.0) - 90.0;
+        *yaw = next_yaw;
+        *body_yaw = next_yaw;
+        *head_yaw = next_yaw;
+        if degrees_difference(prev, next_yaw).abs() < 3.0 {
+            let target = 1.8;
+            phantom.move_speed = approach_f32(
+                phantom.move_speed,
+                target,
+                0.005 * (1.8 / phantom.move_speed.max(1e-4)),
+            );
+        } else {
+            phantom.move_speed = approach_f32(phantom.move_speed, 0.2, 0.025);
+        }
+        let x_rot = -((-tdy).atan2(sd).to_degrees() as f32);
+        *pitch = x_rot;
+        let move_angle = (*yaw + 90.0).to_radians();
+        let denom = if sd2 > 1e-9 { sd2 } else { 1.0 };
+        let speed = f64::from(phantom.move_speed) * 0.669;
+        let txd = speed * f64::from(move_angle.cos()) * (tdx / denom).abs();
+        let tzd = speed * f64::from(move_angle.sin()) * (tdz / denom).abs();
+        let tyd = speed * f64::from(x_rot.to_radians().sin()) * (tdy / denom).abs();
+        return Vec3::new(txd, tyd, tzd);
+    }
+    Vec3::ZERO
 }
 
 fn turn_target(eye: Vec3, angle: f64) -> Vec3 {
@@ -1039,6 +1146,15 @@ impl ServerLevel {
                 core.apply_random_spawn_bonus(uuid);
                 if let Some(z) = builder.get_mut::<&mut crate::entity::components::ZombieGoals>() {
                     z.can_break_doors = hard && uuid.as_u128().is_multiple_of(10);
+                }
+            }
+            if mob_kind == MobKind::Phantom {
+                if let Some(phantom) =
+                    builder.get_mut::<&mut crate::entity::components::PhantomState>()
+                {
+                    let bp = position.block_pos();
+                    phantom.anchor = Some(BlockPos::new(bp.x, bp.y + 5, bp.z));
+                    phantom.size = 0;
                 }
             }
             if mob_kind.is_sulfur_cube() {
@@ -2488,6 +2604,49 @@ impl ServerLevel {
                         stroll.set(goal);
                         goal.is_some()
                     }
+                    MobGoal::PhantomAttackStrategy => inputs.has_target,
+                    MobGoal::PhantomSweepAttack => {
+                        let mut phantom = self
+                            .entities
+                            .get_comp::<PhantomState>(id)
+                            .map(|p| *p)
+                            .unwrap_or_default();
+                        if !inputs.has_target || phantom.attack_phase != PhantomAttackPhase::Swoop {
+                            return false;
+                        }
+                        if running {
+                            let collider = self
+                                .entities
+                                .get_comp::<Collider>(id)
+                                .map(|c| *c)
+                                .unwrap_or_else(|| Collider::for_mob(kind, false));
+                            if phantom.sweep_cat_search_tick < self.current_tick {
+                                phantom.sweep_cat_search_tick = self.current_tick + 20;
+                                phantom.sweep_scared =
+                                    self.phantom_cat_near(inputs.dim, inputs.pos, collider);
+                            }
+                            if let Some(mut current) =
+                                self.entities.get_comp_mut::<PhantomState>(id)
+                            {
+                                current.sweep_cat_search_tick = phantom.sweep_cat_search_tick;
+                                current.sweep_scared = phantom.sweep_scared;
+                                if phantom.sweep_scared {
+                                    current.attack_phase = PhantomAttackPhase::Circle;
+                                }
+                            }
+                            if phantom.sweep_scared {
+                                return false;
+                            }
+                        }
+                        true
+                    }
+                    MobGoal::PhantomCircleAroundAnchor => {
+                        !inputs.has_target
+                            || self
+                                .entities
+                                .get_comp::<PhantomState>(id)
+                                .is_some_and(|p| p.attack_phase == PhantomAttackPhase::Circle)
+                    }
                     MobGoal::RandomStroll => {
                         !inputs.is_sitting
                             && (!running || kind != MobKind::Witch || !inputs.has_target)
@@ -2764,6 +2923,63 @@ impl ServerLevel {
                             state.eat_start = started;
                         }
                     }
+                    MobGoal::PhantomAttackStrategy => {
+                        let target_pos = self
+                            .mob_target(id)
+                            .flatten()
+                            .and_then(|tid| self.entities.position(tid));
+                        if let Some(mut phantom) = self.entities.get_comp_mut::<PhantomState>(id) {
+                            if started {
+                                phantom.attack_phase = PhantomAttackPhase::Circle;
+                                phantom.next_sweep_tick = reduced_tick_delay(10) as i32;
+                                if let Some(tpos) = target_pos {
+                                    phantom.anchor = phantom_anchor_above_target(
+                                        phantom.anchor,
+                                        tpos,
+                                        inputs.sea_level,
+                                        rng,
+                                    );
+                                }
+                            } else if let Some(anchor) = phantom.anchor {
+                                let y = self
+                                    .phantom_motion_blocking_y(inputs.dim, anchor.x, anchor.z)
+                                    + 10
+                                    + rng.next_u32_bounded(20) as i32;
+                                phantom.anchor = Some(BlockPos::new(anchor.x, y, anchor.z));
+                            }
+                        }
+                    }
+                    MobGoal::PhantomSweepAttack => {
+                        if started {
+                            if let Some(mut phantom) =
+                                self.entities.get_comp_mut::<PhantomState>(id)
+                            {
+                                phantom.sweep_scared = false;
+                                phantom.sweep_cat_search_tick = 0;
+                            }
+                        } else {
+                            if let Some(mut phantom) =
+                                self.entities.get_comp_mut::<PhantomState>(id)
+                            {
+                                phantom.attack_phase = PhantomAttackPhase::Circle;
+                                phantom.sweep_scared = false;
+                            }
+                            if let Some(mut combat) =
+                                self.entities.get_comp_mut::<MobCombatTarget>(id)
+                            {
+                                combat.target_entity = None;
+                            }
+                            state.dropped_target = true;
+                        }
+                    }
+                    MobGoal::PhantomCircleAroundAnchor if started => {
+                        if let Some(mut phantom) = self.entities.get_comp_mut::<PhantomState>(id) {
+                            phantom.circle_distance = 5.0 + rng.next_f32() * 10.0;
+                            phantom.circle_height = -4.0 + rng.next_f32() * 9.0;
+                            phantom.circle_clockwise = if rng.next(1) != 0 { 1.0 } else { -1.0 };
+                            phantom_select_next(&mut phantom, inputs.pos.block_pos());
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -2966,6 +3182,125 @@ impl ServerLevel {
                     if let Some(mut cube) = self.entities.get_comp_mut::<CubeMobState>(id) {
                         cube.move_speed_modifier = 1.0;
                         cube.move_operation = true;
+                    }
+                }
+                MobGoal::PhantomAttackStrategy if core.goal_selector.should_tick(def, full_ai) => {
+                    let target_pos = self
+                        .mob_target(id)
+                        .flatten()
+                        .and_then(|tid| self.entities.position(tid));
+                    if let Some(mut phantom) =
+                        self.entities.get_comp::<PhantomState>(id).map(|p| *p)
+                    {
+                        if phantom.attack_phase == PhantomAttackPhase::Circle {
+                            phantom.next_sweep_tick -= 1;
+                            if phantom.next_sweep_tick <= 0 {
+                                phantom.attack_phase = PhantomAttackPhase::Swoop;
+                                if let Some(tpos) = target_pos {
+                                    phantom.anchor = phantom_anchor_above_target(
+                                        phantom.anchor,
+                                        tpos,
+                                        inputs.sea_level,
+                                        &mut rng.borrow_mut(),
+                                    );
+                                }
+                                let ticks = (8 + rng.borrow_mut().next_u32_bounded(4)) * 20;
+                                phantom.next_sweep_tick = reduced_tick_delay(ticks) as i32;
+                            }
+                        }
+                        if let Some(mut current) = self.entities.get_comp_mut::<PhantomState>(id) {
+                            *current = phantom;
+                        }
+                    }
+                }
+                MobGoal::PhantomSweepAttack if core.goal_selector.should_tick(def, full_ai) => {
+                    let mut phantom = self
+                        .entities
+                        .get_comp::<PhantomState>(id)
+                        .map(|p| *p)
+                        .unwrap_or_default();
+                    if let Some(tid) = self
+                        .entities
+                        .get_comp::<MobCombatTarget>(id)
+                        .and_then(|c| c.target_entity)
+                        && let (Some(tpos), Some(tcol), Some(pcol)) = (
+                            self.entities.position(tid),
+                            self.entities.get_comp::<Collider>(tid).map(|c| *c),
+                            self.entities.get_comp::<Collider>(id).map(|c| *c),
+                        )
+                    {
+                        phantom.move_target = Vec3::new(tpos.x, tpos.y + tcol.height * 0.5, tpos.z);
+                        let pb = pcol.bounding_box(inputs.pos);
+                        let tb = tcol.bounding_box(tpos);
+                        let inflate = 0.2;
+                        let intersects = pb.min_x - inflate < tb.max_x
+                            && pb.max_x + inflate > tb.min_x
+                            && pb.min_y - inflate < tb.max_y
+                            && pb.max_y + inflate > tb.min_y
+                            && pb.min_z - inflate < tb.max_z
+                            && pb.max_z + inflate > tb.min_z;
+                        let horizontal_collision = self
+                            .entities
+                            .get_comp::<MobNavigation>(id)
+                            .is_some_and(|n| n.horizontal_collision);
+                        let hurt_recently = self
+                            .entities
+                            .get_comp::<LivingStats>(id)
+                            .is_some_and(|l| l.invulnerable_ticks > 0);
+                        if intersects {
+                            state.phantom_bite = Some((tid, 6.0 + f32::from(phantom.size)));
+                            phantom.attack_phase = PhantomAttackPhase::Circle;
+                        } else if horizontal_collision || hurt_recently {
+                            phantom.attack_phase = PhantomAttackPhase::Circle;
+                        }
+                    }
+                    if let Some(mut current) = self.entities.get_comp_mut::<PhantomState>(id) {
+                        *current = phantom;
+                    }
+                }
+                MobGoal::PhantomCircleAroundAnchor
+                    if core.goal_selector.should_tick(def, full_ai) =>
+                {
+                    let mut phantom = self
+                        .entities
+                        .get_comp::<PhantomState>(id)
+                        .map(|p| *p)
+                        .unwrap_or_default();
+                    {
+                        let mut r = rng.borrow_mut();
+                        if r.next_u32_bounded(reduced_tick_delay(350)) == 0 {
+                            phantom.circle_height = -4.0 + r.next_f32() * 9.0;
+                        }
+                        if r.next_u32_bounded(reduced_tick_delay(250)) == 0 {
+                            phantom.circle_distance += 1.0;
+                            if phantom.circle_distance > 15.0 {
+                                phantom.circle_distance = 5.0;
+                                phantom.circle_clockwise = -phantom.circle_clockwise;
+                            }
+                        }
+                        if r.next_u32_bounded(reduced_tick_delay(450)) == 0 {
+                            phantom.circle_angle = r.next_f32() * std::f32::consts::TAU;
+                            phantom_select_next(&mut phantom, inputs.pos.block_pos());
+                        }
+                    }
+                    if phantom.move_target.distance_squared(inputs.pos) < 4.0 {
+                        phantom_select_next(&mut phantom, inputs.pos.block_pos());
+                    }
+                    let feet = inputs.pos.block_pos();
+                    let below_air =
+                        self.get_world_block_sync(inputs.dim, feet.offset(0, -1, 0)) == 0;
+                    let above_air =
+                        self.get_world_block_sync(inputs.dim, feet.offset(0, 1, 0)) == 0;
+                    if phantom.move_target.y < inputs.pos.y && !below_air {
+                        phantom.circle_height = phantom.circle_height.max(1.0);
+                        phantom_select_next(&mut phantom, feet);
+                    }
+                    if phantom.move_target.y > inputs.pos.y && !above_air {
+                        phantom.circle_height = phantom.circle_height.min(-1.0);
+                        phantom_select_next(&mut phantom, feet);
+                    }
+                    if let Some(mut current) = self.entities.get_comp_mut::<PhantomState>(id) {
+                        *current = phantom;
                     }
                 }
                 MobGoal::Float if core.goal_selector.should_tick(def, full_ai) => {
@@ -3987,7 +4322,15 @@ impl ServerLevel {
             }
             // Mob.isSunBurnTick checks eye brightness, random burn gate, water/rain/powder snow,
             // and sky visibility at eye height. The helmet still blocks this ignition if it breaks.
-            if self.monsters_burn_in(&dim_id) && mob_kind.burns_in_daylight() {
+            let should_burn_in_day = if mob_kind == MobKind::Phantom {
+                self.entities
+                    .get_comp::<PhantomState>(mob_id)
+                    .is_none_or(|p| p.should_burn_in_day)
+            } else {
+                true
+            };
+            if self.monsters_burn_in(&dim_id) && mob_kind.burns_in_daylight() && should_burn_in_day
+            {
                 let eye = Vec3::new(
                     mob_pos.x,
                     mob_pos.y + mob_kind.eye_height() * collider.height / mob_kind.dimensions().1,
@@ -4153,7 +4496,16 @@ impl ServerLevel {
                 }
                 _ => mob_kind.is_hostile() && !TargetGoal::registrations(mob_kind).is_empty(),
             };
-            let range = follow_range;
+            let range = if mob_kind == MobKind::Phantom {
+                64.0
+            } else {
+                follow_range
+            };
+            let live_range = if mob_kind == MobKind::Phantom {
+                128.0
+            } else {
+                range
+            };
             let mut eye = mob_pos;
             eye.y += mob_kind.eye_height() * (collider.height / mob_kind.dimensions().1);
 
@@ -4214,7 +4566,7 @@ impl ServerLevel {
                     };
                     let live_target = |id| {
                         live_target_any_range(id)
-                            .filter(|(_, pos)| within_follow_range(mob_pos, *pos, range))
+                            .filter(|(_, pos)| within_follow_range(mob_pos, *pos, live_range))
                     };
                     nearest = previous_target
                         .and_then(live_target)
@@ -4331,6 +4683,40 @@ impl ServerLevel {
                                     )
                                     .and_then(live_target_any_range)
                                     .filter(|(id, pos)| eligible(*id, *pos, false, false)),
+                                    TargetGoal::PhantomAttackPlayer => {
+                                        let only_insomniacs = self
+                                            .dimensions
+                                            .get(&dim_id)
+                                            .and_then(|d| d.runtime.phantoms_only_attack_insomniacs)
+                                            .unwrap_or(true);
+                                        let insomnia_ticks = self
+                                            .dimensions
+                                            .get(&dim_id)
+                                            .and_then(|d| d.runtime.player_insomnia_start_ticks)
+                                            .unwrap_or(72_000);
+                                        perception.players.get(&dim_id).and_then(|grid| {
+                                            grid.phantom_attack_players(
+                                                mob_kind,
+                                                mob_pos,
+                                                collider.half_width,
+                                                collider.height,
+                                                range,
+                                                |id, pos| {
+                                                    let insomniac =
+                                                        self.entities.player(id).is_some_and(|p| {
+                                                            insomnia_ticks > 0
+                                                                && i32::try_from(
+                                                                    p.time_since_rest.max(1),
+                                                                )
+                                                                .unwrap_or(i32::MAX)
+                                                                    >= insomnia_ticks
+                                                        });
+                                                    (!only_insomniacs || insomniac)
+                                                        && eligible(id, pos, true, false)
+                                                },
+                                            )
+                                        })
+                                    }
                                     TargetGoal::Nearest(TargetClass::Player) => {
                                         perception.players.get(&dim_id).and_then(|grid| {
                                             grid.nearest_attackable_player(
@@ -4393,6 +4779,9 @@ impl ServerLevel {
                             |def| {
                                 if def.goal == TargetGoal::ResetUniversalAnger {
                                     return false;
+                                }
+                                if def.goal == TargetGoal::PhantomAttackPlayer {
+                                    return retained.is_some();
                                 }
                                 if def.goal == TargetGoal::EndermanLookForPlayer {
                                     if let Some(pid) = em_pending_now {
@@ -4805,6 +5194,11 @@ impl ServerLevel {
                 if action_state.dropped_target {
                     nearest = None;
                     active_waypoint = None;
+                }
+                if let Some((tid, damage)) = action_state.phantom_bite
+                    && self.valid_mob_attack(mob_id, tid)
+                {
+                    melee_attacks.push((mob_id, tid, damage));
                 }
                 if let Some(door_pos) = action_state.door_stop {
                     self.broadcast_destruction(&dim_id, door_pos, mob_id, 255);
@@ -6310,17 +6704,27 @@ impl ServerLevel {
                 .boxes(feet_state)
                 .iter()
                 .any(|b| mob_pos.y < f64::from(feet_bp.y) + b[4]);
-            if let Some((tf, nav, controls, intent, ent_vel, cube_opt, size_opt, sulfur_opt)) =
-                self.entities.query_handle_mut::<(
-                    &mut Transform,
-                    &MobNavigation,
-                    &mut MobControls,
-                    &mut MoveIntent,
-                    &mut Velocity,
-                    Option<&mut CubeMobState>,
-                    Option<&CubeSize>,
-                    Option<&SulfurCubeState>,
-                )>(mob_handle)
+            if let Some((
+                tf,
+                nav,
+                controls,
+                intent,
+                ent_vel,
+                cube_opt,
+                size_opt,
+                sulfur_opt,
+                phantom_opt,
+            )) = self.entities.query_handle_mut::<(
+                &mut Transform,
+                &MobNavigation,
+                &mut MobControls,
+                &mut MoveIntent,
+                &mut Velocity,
+                Option<&mut CubeMobState>,
+                Option<&CubeSize>,
+                Option<&SulfurCubeState>,
+                Option<&mut PhantomState>,
+            )>(mob_handle)
             {
                 let old_yaw = tf.yaw;
                 let old_pitch = tf.pitch;
@@ -6382,6 +6786,16 @@ impl ServerLevel {
                         }
                         vel
                     }
+                } else if let Some(phantom) = phantom_opt {
+                    phantom_move_control(
+                        phantom,
+                        mob_pos,
+                        nav.horizontal_collision,
+                        &mut tf.yaw,
+                        &mut tf.pitch,
+                        &mut controls.body_yaw,
+                        &mut controls.head_yaw,
+                    )
                 } else if let Some((max_turn, hovers_in_place)) = flying_control_params(mob_kind) {
                     let vel = controls.move_control.tick_flying(
                         mob_pos,
@@ -8371,7 +8785,16 @@ impl ServerLevel {
                 }
                 _ => mob_kind.is_hostile() && !TargetGoal::registrations(mob_kind).is_empty(),
             };
-            let range = follow_range;
+            let range = if mob_kind == MobKind::Phantom {
+                64.0
+            } else {
+                follow_range
+            };
+            let live_range = if mob_kind == MobKind::Phantom {
+                128.0
+            } else {
+                range
+            };
             let mut eye = mob_pos;
             eye.y += mob_kind.eye_height() * (collider.height / mob_kind.dimensions().1);
             let can_float = goal_due && goals_for_mob(mob_kind).contains(&MobGoal::Float) && {
@@ -8534,7 +8957,7 @@ impl ServerLevel {
                 };
                 let live_target = |id| {
                     live_target_any_range(id)
-                        .filter(|(_, pos)| within_follow_range(mob_pos, *pos, range))
+                        .filter(|(_, pos)| within_follow_range(mob_pos, *pos, live_range))
                 };
                 let mut nearest = previous_target
                     .and_then(live_target)
@@ -8607,6 +9030,40 @@ impl ServerLevel {
                                             |id, pos, _| {
                                                 (angry_at == Some(id) || is_universally_angry)
                                                     && eligible(id, pos, false, false)
+                                            },
+                                        )
+                                    })
+                                }
+                                TargetGoal::PhantomAttackPlayer => {
+                                    let only_insomniacs = self
+                                        .dimensions
+                                        .get(&dim_id)
+                                        .and_then(|d| d.runtime.phantoms_only_attack_insomniacs)
+                                        .unwrap_or(true);
+                                    let insomnia_ticks = self
+                                        .dimensions
+                                        .get(&dim_id)
+                                        .and_then(|d| d.runtime.player_insomnia_start_ticks)
+                                        .unwrap_or(72_000);
+                                    perception.players.get(&dim_id).and_then(|grid| {
+                                        grid.phantom_attack_players(
+                                            mob_kind,
+                                            mob_pos,
+                                            collider.half_width,
+                                            collider.height,
+                                            range,
+                                            |id, pos| {
+                                                let insomniac =
+                                                    self.entities.player(id).is_some_and(|p| {
+                                                        insomnia_ticks > 0
+                                                            && i32::try_from(
+                                                                p.time_since_rest.max(1),
+                                                            )
+                                                            .unwrap_or(i32::MAX)
+                                                                >= insomnia_ticks
+                                                    });
+                                                (!only_insomniacs || insomniac)
+                                                    && eligible(id, pos, true, false)
                                             },
                                         )
                                     })
@@ -8763,6 +9220,61 @@ impl ServerLevel {
                 );
             }
         }
+    }
+}
+
+impl ServerLevel {
+    fn phantom_cat_near(&self, dim: &str, pos: Vec3, collider: Collider) -> bool {
+        let bb = collider.bounding_box(pos);
+        let scan = crate::core::Aabb::new(
+            bb.min_x - 16.0,
+            bb.min_y - 16.0,
+            bb.min_z - 16.0,
+            bb.max_x + 16.0,
+            bb.max_y + 16.0,
+            bb.max_z + 16.0,
+        );
+        let cat_type_id = GameRegistries::global()
+            .entity_types
+            .id_of(&crate::core::Identifier::parse("minecraft:cat").unwrap())
+            .unwrap_or(0);
+        let cat = Collider::for_mob(MobKind::Cat, false);
+        self.entities
+            .query::<(&EntityIdentity, &Transform, &LivingStats)>()
+            .iter()
+            .any(|(ident, tf, living)| {
+                ident.dimension == dim
+                    && !living.dead
+                    && ident.kind == EntityKind::Mob
+                    && ident.entity_type_id == cat_type_id
+                    && scan.intersects(&cat.bounding_box(tf.position))
+            })
+    }
+
+    fn phantom_motion_blocking_y(&self, dim: &str, x: i32, z: i32) -> i32 {
+        let Some(world) = self.dimensions.get(dim) else {
+            return 0;
+        };
+        let min_y = world.dimension_type.min_y;
+        let max_y = world.dimension_type.max_y();
+        let regs = GameRegistries::global();
+        let tags = crate::core::TagRegistry::global();
+        for y in (min_y..max_y).rev() {
+            let state = self.get_world_block_sync(dim, BlockPos::new(x, y, z));
+            if state == 0 {
+                continue;
+            }
+            if regs.is_fluid_state(state)
+                || regs
+                    .block_name_static_from_state(state)
+                    .is_some_and(|name| {
+                        tags.has_block_tag("minecraft:blocks_motion_in_heightmap", name)
+                    })
+            {
+                return y + 1;
+            }
+        }
+        min_y
     }
 }
 

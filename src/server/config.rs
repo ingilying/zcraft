@@ -179,6 +179,12 @@ pub struct WorldDefaultsConfig {
     pub slime_surface_spawn_max_y: i32,
     /// Paper `entities.spawning.slime-spawn-height.slime-chunk.maximum`.
     pub slime_chunk_spawn_max_y: i32,
+    /// Paper `entities.behavior.phantoms-only-attack-insomniacs` (default `true`).
+    pub phantoms_only_attack_insomniacs: bool,
+    /// Paper `entities.behavior.player-insomnia-start-ticks` (default `72000`).
+    pub player_insomnia_start_ticks: i32,
+    /// Paper `entities.behavior.phantoms-do-not-spawn-on-creative-players` (default `true`).
+    pub phantoms_do_not_spawn_on_creative_players: bool,
     pub zombies_target_turtle_eggs: bool,
     pub zombie_door_breaking_difficulties: Vec<u8>,
     /// Paper `entities.mob-effects.spiders-immune-to-poison-effect` (default `true`).
@@ -214,6 +220,9 @@ impl Default for WorldDefaultsConfig {
             slime_surface_spawn_min_y: 50,
             slime_surface_spawn_max_y: 70,
             slime_chunk_spawn_max_y: 40,
+            phantoms_only_attack_insomniacs: true,
+            player_insomnia_start_ticks: 72_000,
+            phantoms_do_not_spawn_on_creative_players: true,
             zombies_target_turtle_eggs: true,
             zombie_door_breaking_difficulties: vec![3],
             spiders_immune_to_poison_effect: true,
@@ -245,6 +254,9 @@ pub struct WorldOverrideConfig {
     pub slime_surface_spawn_min_y: Option<i32>,
     pub slime_surface_spawn_max_y: Option<i32>,
     pub slime_chunk_spawn_max_y: Option<i32>,
+    pub phantoms_only_attack_insomniacs: Option<bool>,
+    pub player_insomnia_start_ticks: Option<i32>,
+    pub phantoms_do_not_spawn_on_creative_players: Option<bool>,
     pub zombies_target_turtle_eggs: Option<bool>,
     pub zombie_door_breaking_difficulties: Option<Vec<u8>>,
     pub spiders_immune_to_poison_effect: Option<bool>,
@@ -314,6 +326,15 @@ impl WorldDefaultsConfig {
             slime_chunk_spawn_max_y: ov
                 .slime_chunk_spawn_max_y
                 .unwrap_or(self.slime_chunk_spawn_max_y),
+            phantoms_only_attack_insomniacs: ov
+                .phantoms_only_attack_insomniacs
+                .unwrap_or(self.phantoms_only_attack_insomniacs),
+            player_insomnia_start_ticks: ov
+                .player_insomnia_start_ticks
+                .unwrap_or(self.player_insomnia_start_ticks),
+            phantoms_do_not_spawn_on_creative_players: ov
+                .phantoms_do_not_spawn_on_creative_players
+                .unwrap_or(self.phantoms_do_not_spawn_on_creative_players),
             inactive_mob_goal_selector_throttle_rate: ov
                 .inactive_mob_goal_selector_throttle_rate
                 .or(self.inactive_mob_goal_selector_throttle_rate),

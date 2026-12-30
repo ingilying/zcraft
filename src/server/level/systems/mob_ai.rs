@@ -144,6 +144,60 @@ impl PlayerGrid {
         })
     }
 
+    /// Paper `PhantomAttackPlayerTargetGoal`: nearby players in the phantom's
+    /// `boundingBox.inflate(16, 64, 16)` scanned by their highest Y first.
+    /// Range is `TargetingConditions.forCombat().range(64)` from mob feet.
+    #[allow(clippy::too_many_arguments)]
+    pub fn phantom_attack_players(
+        &self,
+        kind: MobKind,
+        pos: Vec3,
+        half_width: f64,
+        height: f64,
+        range: f64,
+        mut predicate: impl FnMut(EntityId, Vec3) -> bool,
+    ) -> Option<(EntityId, Vec3)> {
+        let x_radius = 16.0 + half_width + 0.3;
+        let z_radius = x_radius;
+        let min_y = pos.y - 64.0 - 1.8;
+        let max_y = pos.y + height + 64.0;
+        let mut candidates: Vec<(usize, EntityId, Vec3)> = Vec::new();
+        for nx in cells(pos.x, x_radius) {
+            for nz in cells(pos.z, z_radius) {
+                let Some(players) = self.cells.get(&(nx, nz)) else {
+                    continue;
+                };
+                for player in players {
+                    let p = player.position;
+                    if !player.attackable
+                        || (p.x - pos.x).abs() > x_radius
+                        || (p.z - pos.z).abs() > z_radius
+                        || p.y + 1.8 < min_y
+                        || p.y > max_y
+                    {
+                        continue;
+                    }
+                    let detection = player.detection_range(kind, range);
+                    if p.distance_squared(pos) <= detection * detection {
+                        candidates.push((player.sequence, player.id, p));
+                    }
+                }
+            }
+        }
+        candidates.sort_by(|a, b| {
+            b.2.y
+                .total_cmp(&a.2.y)
+                .then_with(|| a.0.cmp(&b.0))
+                .then_with(|| a.1.cmp(&b.1))
+        });
+        for (_, id, p) in candidates {
+            if predicate(id, p) {
+                return Some((id, p));
+            }
+        }
+        None
+    }
+
     /// TargetingConditions checks distance from the mob's feet. The query
     /// origin used to rank eligible players can instead be at eye height.
     pub fn nearest_matching(
