@@ -38,7 +38,7 @@
 | `enderman` | [Enderman](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Enderman.java) | 枚举 | 对视索敌与冻结、南瓜头伪装、携带/放置方块、末影螨索敌、受水与箭矢瞬移 | [目标与方块交互](../tests/phase6_smoke.rs#L8397)、[对视与南瓜头](../tests/phase6_smoke.rs#L8628)、[专服对照](../tests/phase6_smoke.rs#L11193) |
 | `slime` | [Slime](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/cubemob/Slime.java) | 通用 | 尺寸限制攻击、转向跳跃、分裂 | [目标与尺寸](../tests/phase6_smoke.rs#L11502)、[分裂/NBT/岩浆规则](../tests/phase6_smoke.rs#L11512)、[专服对照](../tests/phase6_smoke.rs#L11662) |
 | `magma_cube` | [MagmaCube](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/cubemob/MagmaCube.java) | 枚举 | 熔岩浮动、跳跃间隔、分裂 | [目标与尺寸](../tests/phase6_smoke.rs#L11507)、[分裂/NBT/岩浆规则](../tests/phase6_smoke.rs#L11512)、[专服对照](../tests/phase6_smoke.rs#L11662) |
-| `sulfur_cube` | [SulfurCube](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/cubemob/SulfurCube.java) | 通用 | 搜索物品、吞食、引信状态与交互中断 | 待核 |
+| `sulfur_cube` | [SulfurCube](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/cubemob/SulfurCube.java) | 通用 | 搜索物品、吞食、引信状态与交互中断、浮力与分裂 | [目标与专属机制](../tests/phase6_smoke.rs#L11829) |
 | `phantom` | [Phantom](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Phantom.java) | 枚举 | 盘旋俯冲、怕猫、重新定位 | [部分回归](../tests/phase6_smoke.rs#L2375) |
 | `witch` | [Witch](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Witch.java) | 枚举 | 喝药与投掷互斥、袭击中治疗队友 | 待核 |
 

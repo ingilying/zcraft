@@ -296,6 +296,13 @@
 - 对齐岩浆怪熔岩与火焰规则：`jumpFromGround` 按尺寸增加跳跃初速、`jumpInLiquid(LAVA)` 垂直速度 `0.22 + size*0.05`、熔岩浮力与 `CubeMobFloatGoal`，以及 `#minecraft:fall_damage_immune` 与 `fireImmune` 免疫；补全史莱姆与岩浆怪自然生成规则（难度、沼泽地表高度与月相概率、史莱姆区块种子与 Paper/Spigot 配置项 `allChunksAreSlimeChunks`/`seed-slime`/高度上限）。
 - [专服快照](../tests/fixtures/ai/a5_cubes.json)核验尺寸生命值与 `Size` NBT、铁傀儡接触伤害与微小史莱姆无伤/微小岩浆怪伤害、死亡分裂、摔落与熔岩免疫及岩浆怪熔岩浮力（[专服回归](../tests/phase6_smoke.rs#L11662)）。Rust 场景另覆盖目标与 `|dy|<=4` 过滤、和平难度、目标/转向/跳跃/挤压、NBT 重载、自然生成尺寸与生成规则。运行 `cargo test --locked --test phase6_smoke a5_slime_cube_goals_targeting_and_sizes`、`cargo test --locked --test phase6_smoke a5_magma_cube_goals_targeting_and_sizes`、`cargo test --locked --test phase6_smoke a5_cube_split_nbt_persistence_spawn_and_magma_rules`、`cargo test --locked --test phase6_smoke a5_cubes_match_dedicated_paper` 与 `python3 tools/check_ai_parity.py --source-only`。
 
+### A5 第九批　硫磺立方体
+
+- [硫磺立方体](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/cubemob/SulfurCube.java)的 6 条目标与索敌注册全部升级为 `pass`，对齐 `SulfurCubeTemptGoal`（优先级 2，`LOOK`，非寻路 `TemptGoal.ForNonPathfinders`，成体以 `#minecraft:sulfur_cube_swallowable`、幼体以 `#minecraft:sulfur_cube_food` 为饵且 `TEMPT_RANGE=8`、停距 1.0）、`SulfurCubeSearchForItemsGoal`（优先级 3，`LOOK`，成体且拾取冷却为 0 时搜索自身碰撞箱外扩 8 格内无拾取延迟的可吞物品）、继承 `AbstractCubeMob` 的 `CubeMobFloatGoal`（优先级 1，`MOVE|JUMP`）、`CubeMobRandomDirectionGoal`（优先级 4，`LOOK`）与 `CubeMobKeepOnJumpingGoal`（优先级 5，`MOVE|JUMP`），以及 zcraft 既有最近玩家索敌行。
+- 对齐硫磺立方体专属机制：尺寸限制 `MIN_SIZE=1`/`MAX_SIZE=2` 与 `4 * size` 生命值、自然生成固定为成体尺寸 2 或幼体尺寸 1、死亡仅分裂 2 个半尺寸幼体（已引信时为 0）、被剪/吐物设置 100 刻拾取冷却；`BODY` 装备槽吞食物品、按 `sulfur_cube_archetype` 标签刷新浮力/爆炸/热接触/击退与音效参数，穿戴 `BODY` 后清空全部目标并停止移动、锁定 90° 偏航，卸下后恢复目标；10 种原型标签匹配与 `sulfur_cube_content` 桶组件、`Age`/`AgeLocked`/`fuse`/`pickup_timer`/`from_bucket`/装备 NBT 持久化及入桶/放生保留。
+- 对齐伤害与交互顺序：穿戴 `BODY` 时按 `sulfur_cube_with_block_immune_to` 免疫箭矢、近战、爆炸、仙人掌、摔落、冰冻、热地板、甜浆果、三叉戟与风弹，火焰或燃烧箭使爆炸原型按普通引信点燃、爆炸伤害按短引信 `fuse/8 + rand(fuse/4)` 点燃；`TNT_EXPLODES=false` 阻断点燃与爆炸；`mob_griefing` 决定爆炸破坏方块；引信归零在 `y+0.0625` 触发爆炸并移除实体；剪刀/吞食/引火/水桶交互顺序、幼体喂食与成年尺寸切换、热接触伤害、流体振动浮力与 `travelInFluid`、非上浮原型沉降。
+- [专服快照](../tests/fixtures/ai/a5_sulfur_cubes.json)核验尺寸与生命值、物品吞食入体、红石块引信与爆炸破方块、`tnt_explodes=false` 负例、死亡双幼体分裂与浮力（[专服回归](../tests/phase6_smoke.rs#L12433)）。Rust 场景另覆盖引诱/搜寻/随机转向/跳跃/浮水目标、目标索敌、吞食/剪毛/水桶捕获放生与 NBT 保留、引信与伤害免疫、热接触、幼体喂食与浮力对照。运行 `cargo test --locked --test phase6_smoke a5_sulfur_cube_goals_and_mechanics`、`cargo test --locked --test phase6_smoke a5_sulfur_cube_interactions_fuse_bucket_and_fluid`、`cargo test --locked --test phase6_smoke a5_sulfur_cubes_match_dedicated_paper` 与 `python3 tools/check_ai_parity.py --source-only`。
+
 ### A4–A10　逐族接入
 
 | 批次 | 数量 | 该批必须交付的共用机制与联动 |
