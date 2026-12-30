@@ -222,6 +222,7 @@ pub enum DamageKind {
     Arrow,
     Trident,
     WindCharge,
+    Magic,
 }
 
 /// Fired before damage is applied to a living entity. Listeners may alter `amount` or cancel.

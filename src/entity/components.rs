@@ -360,6 +360,17 @@ pub struct BoggedState {
     pub sheared: bool,
 }
 
+/// Runtime-only state for Silverfish goals (`SilverfishWakeUpFriendsGoal`,
+/// `SilverfishMergeWithStoneGoal`, `ClimbOnTopOfPowderSnowGoal`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct SilverfishState {
+    pub in_powder_snow: bool,
+    pub wake_friends_ticks: u8,
+    pub merge_pos: Option<BlockPos>,
+    pub stroll: Option<BlockPos>,
+    pub admitted: bool,
+}
+
 /// Armadillo.state from Paper NBT. Only idle armadillos repel spiders.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ArmadilloState {
@@ -987,6 +998,9 @@ pub fn build_mob_entity(
         }
         super::ai::BOGGED => {
             builder.add(BoggedState::default());
+        }
+        super::ai::SILVERFISH => {
+            builder.add(SilverfishState::default());
         }
         super::ai::ARMADILLO => {
             builder.add(ArmadilloState::Idle);

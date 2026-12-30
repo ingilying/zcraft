@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -22,6 +22,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
             raise RuntimeError("Unloaded A4 probe chunk")
     animals = ["cow", "mooshroom", "sheep", "pig", "chicken"]
     console.command("fill 0 79 -16 47 79 31 dirt")
+    if silverfish:
+        return silverfish_scene(console)
     if skeletons:
         return skeleton_scene(console)
     if spiders:
@@ -74,6 +76,69 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
             "escaped": escaped if tick == 60 else None,
         })
     return frames
+
+
+def silverfish_scene(console):
+    # Part 1: mob_griefing true -> merge into stone & wake infested_stone into air + new silverfish.
+    # Keep merge and wake pens >16 blocks apart so HurtByTargetGoal.setAlertOthers() does not alert sf_merge_on.
+    console.command(
+        "fill 0 79 -16 47 79 31 dirt",
+        "gamerule minecraft:mob_griefing true",
+        "fill 3 79 3 5 81 5 stone", "setblock 4 80 4 air",
+        'summon silverfish 4.5 80 4.5 {PersistenceRequired:1b,Tags:["sf_merge_on"]}',
+        "setblock 26 80 4 infested_stone",
+        'summon silverfish 24.5 80 4.5 {PersistenceRequired:1b,Tags:["sf_wake_on"]}',
+        'summon cow 24.5 80 8.5 {NoAI:1b,PersistenceRequired:1b,Tags:["sf_cow"]}',
+        "damage @e[tag=sf_wake_on,limit=1] 1 minecraft:generic by @e[tag=sf_cow,limit=1]",
+    )
+    console.step(120)
+    out = console.command(
+        "data modify storage zcraft:a5 sf set value {merged_gone:0,infested_made:0,woke_air:0,wake_count:0}",
+        "execute unless entity @e[tag=sf_merge_on] run data modify storage zcraft:a5 sf.merged_gone set value 1",
+        "execute if block 4 79 4 infested_stone run data modify storage zcraft:a5 sf.infested_made set value 1",
+        "execute if block 4 81 4 infested_stone run data modify storage zcraft:a5 sf.infested_made set value 1",
+        "execute if block 3 80 4 infested_stone run data modify storage zcraft:a5 sf.infested_made set value 1",
+        "execute if block 5 80 4 infested_stone run data modify storage zcraft:a5 sf.infested_made set value 1",
+        "execute if block 4 80 3 infested_stone run data modify storage zcraft:a5 sf.infested_made set value 1",
+        "execute if block 4 80 5 infested_stone run data modify storage zcraft:a5 sf.infested_made set value 1",
+        "execute if block 26 80 4 air run data modify storage zcraft:a5 sf.woke_air set value 1",
+        "execute store result storage zcraft:a5 sf.wake_count int 1 if entity @e[type=silverfish]",
+        "data get storage zcraft:a5 sf",
+    )
+    on = {k: int(v) for k, v in re.findall(r"\b(merged_gone|infested_made|woke_air|wake_count): (\d+)", out)}
+    if len(on) != 4:
+        raise RuntimeError(out)
+
+    # Part 2: mob_griefing false -> no merge; wake converts infested_deepslate[axis=x] to deepslate[axis=x] with no extra spawn.
+    console.command(
+        "kill @e[type=silverfish]",
+        "gamerule minecraft:mob_griefing false",
+        "fill 3 79 11 5 81 13 stone", "setblock 4 80 12 air",
+        'summon silverfish 4.5 80 12.5 {PersistenceRequired:1b,Tags:["sf_merge_off"]}',
+        "setblock 30 80 4 infested_deepslate[axis=x]",
+        'summon silverfish 28.5 80 4.5 {PersistenceRequired:1b,Tags:["sf_wake_off"]}',
+        "damage @e[tag=sf_wake_off,limit=1] 1 minecraft:generic by @e[tag=sf_cow,limit=1]",
+    )
+    console.step(120)
+    out = console.command(
+        "data modify storage zcraft:a5 sf2 set value {merge_kept:0,woke_deepslate_x:0,total:0}",
+        "execute if entity @e[tag=sf_merge_off] run data modify storage zcraft:a5 sf2.merge_kept set value 1",
+        "execute if block 30 80 4 deepslate[axis=x] run data modify storage zcraft:a5 sf2.woke_deepslate_x set value 1",
+        "execute store result storage zcraft:a5 sf2.total int 1 if entity @e[type=silverfish]",
+        "data get storage zcraft:a5 sf2",
+    )
+    off = {k: int(v) for k, v in re.findall(r"\b(merge_kept|woke_deepslate_x|total): (\d+)", out)}
+    if len(off) != 3:
+        raise RuntimeError(out)
+
+    return [{
+        "grief_on_merged": on["merged_gone"] == 1 and on["infested_made"] == 1,
+        "grief_on_woke_block": on["woke_air"] == 1,
+        "grief_on_spawned_friend": on["wake_count"] >= 2,
+        "grief_off_no_merge": off["merge_kept"] == 1,
+        "grief_off_woke_to_host_axis": off["woke_deepslate_x"] == 1,
+        "grief_off_no_extra_spawn": off["total"] == 2,
+    }]
 
 
 def skeleton_scene(console):
@@ -317,4 +382,5 @@ if __name__ == "__main__":
                 "--endermites" in sys.argv[2:],
                 "--spiders" in sys.argv[2:],
                 "--skeletons" in sys.argv[2:],
+                "--silverfish" in sys.argv[2:],
             ), indent=2))

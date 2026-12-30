@@ -9424,3 +9424,414 @@ async fn a5_skeleton_variants_match_dedicated_paper() {
         assert_eq!(expected["sunburn"][name], burned[name], "{name}");
     }
 }
+
+#[tokio::test]
+async fn a5_silverfish_combat_alert_and_jump() {
+    let sf_kind = MobKind::by_name("minecraft:silverfish").unwrap();
+    let regs = GameRegistries::global();
+    let water = regs.block_state_id("minecraft:water").unwrap();
+    let snow = regs.block_state_id("minecraft:powder_snow").unwrap();
+    let stone = regs.block_state_id("minecraft:stone").unwrap();
+
+    // 1. Player targeting, melee damage (1.0), Creative disengagement, and HurtBy alertOthers.
+    let (mut level, _rx) = zombie_scene("Target").await;
+    level.level_data.mob_griefing = false;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(7.5, -48., 8.5), None, None, true);
+    let sf1 = level.spawn_mob(sf_kind, Vec3::new(8.5, -48., 8.5)).unwrap();
+    let sf2 = level
+        .spawn_mob(sf_kind, Vec3::new(11.5, -48., 8.5))
+        .unwrap();
+    level.remove_mob_goal(sf1, MobGoal::SilverfishMergeWithStone);
+    level.remove_mob_goal(sf2, MobGoal::SilverfishMergeWithStone);
+    tick_until_target(&mut level, sf1, 1).await;
+    tick_until_goal(&mut level, sf1, MobGoal::MeleeChase).await;
+    for _ in 0..40 {
+        level.tick().await;
+        if level.entity_health(1).unwrap() < 20.0 {
+            break;
+        }
+    }
+    assert!(level.entity_health(1).unwrap() < 20.0);
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    tick_until_no_target(&mut level, sf1).await;
+    tick_until_no_target(&mut level, sf2).await;
+    let cow = level
+        .spawn_mob(MobKind::Cow, Vec3::new(6.5, -48., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(cow, true);
+    assert!(level.hurt(sf1, Some(cow), zcraft::api::DamageKind::Generic, 1.0));
+    tick_until_target(&mut level, sf1, cow).await;
+    tick_until_target(&mut level, sf2, cow).await;
+
+    // 2. FloatGoal in water and ClimbOnTopOfPowderSnowGoal (air/snow above vs solid roof).
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    for x in 6..=10 {
+        for z in 6..=10 {
+            level.set_world_block(BlockPos::new(x, -48, z), water).await;
+        }
+    }
+    let swimmer = level.spawn_mob(sf_kind, Vec3::new(8.5, -48., 8.5)).unwrap();
+    tick_until_goal(&mut level, swimmer, MobGoal::Float).await;
+
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    level.set_world_block(BlockPos::new(8, -48, 8), snow).await;
+    let climber = level.spawn_mob(sf_kind, Vec3::new(8.5, -48., 8.5)).unwrap();
+    tick_until_goal(&mut level, climber, MobGoal::ClimbPowderSnow).await;
+    level.set_world_block(BlockPos::new(8, -47, 8), stone).await;
+    level.set_entity_transform(climber, Vec3::new(8.5, -48., 8.5), None, None, true);
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    assert!(!level.mob_is_goal_running(climber, MobGoal::ClimbPowderSnow));
+}
+
+#[tokio::test]
+async fn a5_silverfish_merges_and_strolls_respecting_mob_griefing() {
+    let sf_kind = MobKind::by_name("minecraft:silverfish").unwrap();
+    let regs = GameRegistries::global();
+    let table = zcraft::core::BlockStateTable::global();
+    let deepslate_x = table.with_property(
+        regs.block_state_id("minecraft:deepslate").unwrap(),
+        "axis",
+        "x",
+    );
+    let infested_deepslate_x = table.with_property(
+        regs.block_state_id("minecraft:infested_deepslate").unwrap(),
+        "axis",
+        "x",
+    );
+
+    // 1. mob_griefing = true: merges into adjacent deepslate[axis=x], preserving axis, and despawns.
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    level.level_data.mob_griefing = true;
+    for x in 3..=5 {
+        for y in -49..=-47 {
+            for z in 3..=5 {
+                if (x, y, z) != (4, -48, 4) {
+                    level
+                        .set_world_block(BlockPos::new(x, y, z), deepslate_x)
+                        .await;
+                }
+            }
+        }
+    }
+    let sf = level.spawn_mob(sf_kind, Vec3::new(4.5, -48., 4.5)).unwrap();
+    for _ in 0..160 {
+        level.tick().await;
+        if !level.has_entity(sf) {
+            break;
+        }
+    }
+    assert!(
+        !level.has_entity(sf),
+        "silverfish must merge into deepslate"
+    );
+    let neighbors = [
+        BlockPos::new(4, -49, 4),
+        BlockPos::new(4, -47, 4),
+        BlockPos::new(3, -48, 4),
+        BlockPos::new(5, -48, 4),
+        BlockPos::new(4, -48, 3),
+        BlockPos::new(4, -48, 5),
+    ];
+    assert!(
+        neighbors.iter().any(
+            |&p| level.get_world_block_sync(zcraft::world::DIM_OVERWORLD, p)
+                == infested_deepslate_x
+        ),
+        "merged block must become infested_deepslate[axis=x]"
+    );
+
+    // 2. mob_griefing = false: never merges into stone, instead runs RandomStroll branch.
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    level.level_data.mob_griefing = false;
+    let stone = regs.block_state_id("minecraft:stone").unwrap();
+    for x in 2..=14 {
+        for z in 2..=14 {
+            level.set_world_block(BlockPos::new(x, -49, z), stone).await;
+        }
+    }
+    let sf = level.spawn_mob(sf_kind, Vec3::new(8.5, -48., 8.5)).unwrap();
+    let mut strolled = false;
+    for _ in 0..120 {
+        level.tick().await;
+        assert!(
+            level.has_entity(sf),
+            "must not merge with mob_griefing=false"
+        );
+        if level.mob_is_goal_running(sf, MobGoal::SilverfishMergeWithStone) {
+            strolled = true;
+            break;
+        }
+    }
+    assert!(strolled, "silverfish must stroll when mob_griefing=false");
+}
+
+#[tokio::test]
+async fn a5_silverfish_wakes_infested_friends_with_and_without_griefing() {
+    let sf_kind = MobKind::by_name("minecraft:silverfish").unwrap();
+    let regs = GameRegistries::global();
+    let table = zcraft::core::BlockStateTable::global();
+    let infested_stone = regs.block_state_id("minecraft:infested_stone").unwrap();
+    let deepslate_x = table.with_property(
+        regs.block_state_id("minecraft:deepslate").unwrap(),
+        "axis",
+        "x",
+    );
+    let infested_deepslate_x = table.with_property(
+        regs.block_state_id("minecraft:infested_deepslate").unwrap(),
+        "axis",
+        "x",
+    );
+
+    // 1. Environmental non-magic damage without attacker does NOT wake friends; Magic damage DOES.
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    level.level_data.mob_griefing = true;
+    let block_pos = BlockPos::new(10, -48, 8);
+    level.set_world_block(block_pos, infested_stone).await;
+    let sf = level.spawn_mob(sf_kind, Vec3::new(8.5, -48., 8.5)).unwrap();
+    level.remove_mob_goal(sf, MobGoal::SilverfishMergeWithStone);
+    assert!(level.hurt(sf, None, zcraft::api::DamageKind::Fall, 1.0));
+    for _ in 0..30 {
+        level.tick().await;
+    }
+    assert_eq!(
+        level.get_world_block_sync(zcraft::world::DIM_OVERWORLD, block_pos),
+        infested_stone,
+        "fall damage without attacker must not wake infested blocks"
+    );
+    assert!(level.hurt(sf, None, zcraft::api::DamageKind::Magic, 1.0));
+    for _ in 0..30 {
+        level.tick().await;
+        if level.get_world_block_sync(zcraft::world::DIM_OVERWORLD, block_pos) == 0 {
+            break;
+        }
+    }
+    assert_eq!(
+        level.get_world_block_sync(zcraft::world::DIM_OVERWORLD, block_pos),
+        0,
+        "magic damage must wake and break infested_stone when mob_griefing=true"
+    );
+    assert!(
+        level.find_mobs_by_kind(sf_kind).len() >= 2,
+        "waking infested_stone with mob_griefing=true must spawn a friend"
+    );
+
+    // 2. mob_griefing = false converts infested_deepslate[axis=x] back to deepslate[axis=x] without spawning.
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    level.level_data.mob_griefing = false;
+    let block_pos = BlockPos::new(10, -48, 8);
+    level.set_world_block(block_pos, infested_deepslate_x).await;
+    let sf = level.spawn_mob(sf_kind, Vec3::new(8.5, -48., 8.5)).unwrap();
+    level.remove_mob_goal(sf, MobGoal::SilverfishMergeWithStone);
+    let cow = level
+        .spawn_mob(MobKind::Cow, Vec3::new(6.5, -48., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(cow, true);
+    assert!(level.hurt(sf, Some(cow), zcraft::api::DamageKind::Generic, 1.0));
+    for _ in 0..30 {
+        level.tick().await;
+        if level.get_world_block_sync(zcraft::world::DIM_OVERWORLD, block_pos) == deepslate_x {
+            break;
+        }
+    }
+    assert_eq!(
+        level.get_world_block_sync(zcraft::world::DIM_OVERWORLD, block_pos),
+        deepslate_x
+    );
+    assert_eq!(
+        level.find_mobs_by_kind(sf_kind).len(),
+        1,
+        "mob_griefing=false must not spawn an extra silverfish"
+    );
+
+    // 3. Silverfish is immune to minecraft:infested (#minecraft:immune_to_infested).
+    let (mut level, mut rx) = zombie_scene("Observer").await;
+    let sf = level.spawn_mob(sf_kind, Vec3::new(8.5, -48., 8.5)).unwrap();
+    drain(&mut rx);
+    level.apply_effect(sf, "minecraft:infested", 200, 0);
+    assert!(
+        !drain(&mut rx)
+            .iter()
+            .any(|p| p.id == ids::PLAY_CB_UPDATE_MOB_EFFECT),
+        "silverfish must be immune to minecraft:infested"
+    );
+
+    // 4. Mining an infested block without Silk Touch spawns a silverfish; with Silk Touch does not.
+    let (mut level, h) = make_level();
+    let _rx = join(&mut level, &h, 1, "Miner").await;
+    level.level_data.mob_griefing = false;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48., 8.5), None, None, true);
+    let p_plain = BlockPos::new(10, -48, 8);
+    let p_silk = BlockPos::new(11, -48, 8);
+    level.set_world_block(p_plain, infested_stone).await;
+    level.set_world_block(p_silk, infested_stone).await;
+    let pick = ItemStack::from_name("minecraft:diamond_pickaxe", 1).unwrap();
+    level
+        .with_player_mut(1, |p| {
+            p.game_mode = GameMode::Survival;
+            let slot = p.inventory.selected_slot_index();
+            p.inventory.set(slot, pick.clone());
+        })
+        .unwrap();
+    for (seq, pos, silk) in [(1, p_plain, false), (2, p_silk, true)] {
+        if silk {
+            let mut stack = pick.clone();
+            let silk_id = zcraft::core::GameplayTables::global()
+                .enchantment_id("minecraft:silk_touch")
+                .unwrap() as u16;
+            stack.components_mut().enchantments.push((silk_id, 1));
+            level
+                .with_player_mut(1, |p| {
+                    let slot = p.inventory.selected_slot_index();
+                    p.inventory.set(slot, stack);
+                })
+                .unwrap();
+        }
+        h.send(LevelAction::PlayerBreakBlock {
+            entity_id: 1,
+            action: zcraft::protocol::packets::ServerboundPlayerAction::START_DESTROY_BLOCK,
+            pos,
+            sequence: seq * 2 - 1,
+        });
+        for _ in 0..10 {
+            level.tick().await;
+        }
+        h.send(LevelAction::PlayerBreakBlock {
+            entity_id: 1,
+            action: zcraft::protocol::packets::ServerboundPlayerAction::STOP_DESTROY_BLOCK,
+            pos,
+            sequence: seq * 2,
+        });
+        level.tick().await;
+        assert_eq!(
+            level.get_world_block_sync(zcraft::world::DIM_OVERWORLD, pos),
+            0,
+            "infested_stone at {pos:?} must be broken"
+        );
+    }
+    assert_eq!(
+        level.find_mobs_by_kind(sf_kind).len(),
+        1,
+        "only non-silk mining of infested_stone must spawn a silverfish"
+    );
+}
+
+#[tokio::test]
+async fn a5_silverfish_matches_dedicated_paper() {
+    let frames = paper_ai_frames(
+        include_str!("fixtures/ai/a5_silverfish.json"),
+        &["--silverfish"],
+    );
+    let expected = &frames[0];
+    let sf_kind = MobKind::by_name("minecraft:silverfish").unwrap();
+    let regs = GameRegistries::global();
+    let table = zcraft::core::BlockStateTable::global();
+    let stone = regs.block_state_id("minecraft:stone").unwrap();
+    let infested_stone = regs.block_state_id("minecraft:infested_stone").unwrap();
+    let deepslate_x = table.with_property(
+        regs.block_state_id("minecraft:deepslate").unwrap(),
+        "axis",
+        "x",
+    );
+    let infested_deepslate_x = table.with_property(
+        regs.block_state_id("minecraft:infested_deepslate").unwrap(),
+        "axis",
+        "x",
+    );
+
+    // Part 1: mob_griefing = true. Keep merge and wake pens >16 blocks apart so alertOthers() does not cross-alert.
+    let (mut level, _rx) = a4_scene().await;
+    level.level_data.mob_griefing = true;
+    for x in 3..=5 {
+        for y in 79..=81 {
+            for z in 3..=5 {
+                if (x, y, z) != (4, 80, 4) {
+                    level.set_world_block(BlockPos::new(x, y, z), stone).await;
+                }
+            }
+        }
+    }
+    let sf_merge = level.spawn_mob(sf_kind, Vec3::new(4.5, 80., 4.5)).unwrap();
+    level
+        .set_world_block(BlockPos::new(26, 80, 4), infested_stone)
+        .await;
+    let sf_wake = level.spawn_mob(sf_kind, Vec3::new(24.5, 80., 4.5)).unwrap();
+    let cow = level
+        .spawn_mob(MobKind::Cow, Vec3::new(24.5, 80., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(cow, true);
+    assert!(level.hurt(sf_wake, Some(cow), zcraft::api::DamageKind::Generic, 1.0));
+    for _ in 0..160 {
+        level.tick().await;
+    }
+    let neighbors = [
+        BlockPos::new(4, 79, 4),
+        BlockPos::new(4, 81, 4),
+        BlockPos::new(3, 80, 4),
+        BlockPos::new(5, 80, 4),
+        BlockPos::new(4, 80, 3),
+        BlockPos::new(4, 80, 5),
+    ];
+    let infested_made = neighbors
+        .iter()
+        .any(|&p| level.get_world_block_sync(zcraft::world::DIM_OVERWORLD, p) == infested_stone);
+    assert_eq!(
+        expected["grief_on_merged"],
+        !level.has_entity(sf_merge) && infested_made
+    );
+    assert_eq!(
+        expected["grief_on_woke_block"],
+        level.get_world_block_sync(zcraft::world::DIM_OVERWORLD, BlockPos::new(26, 80, 4)) == 0
+    );
+    assert_eq!(
+        expected["grief_on_spawned_friend"],
+        level.find_mobs_by_kind(sf_kind).len() >= 2
+    );
+
+    // Part 2: mob_griefing = false.
+    let (mut level, _rx) = a4_scene().await;
+    level.level_data.mob_griefing = false;
+    for x in 3..=5 {
+        for y in 79..=81 {
+            for z in 11..=13 {
+                if (x, y, z) != (4, 80, 12) {
+                    level.set_world_block(BlockPos::new(x, y, z), stone).await;
+                }
+            }
+        }
+    }
+    let sf_keep = level.spawn_mob(sf_kind, Vec3::new(4.5, 80., 12.5)).unwrap();
+    level
+        .set_world_block(BlockPos::new(30, 80, 4), infested_deepslate_x)
+        .await;
+    let sf_wake = level.spawn_mob(sf_kind, Vec3::new(28.5, 80., 4.5)).unwrap();
+    let cow = level
+        .spawn_mob(MobKind::Cow, Vec3::new(28.5, 80., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(cow, true);
+    assert!(level.hurt(sf_wake, Some(cow), zcraft::api::DamageKind::Generic, 1.0));
+    for _ in 0..120 {
+        level.tick().await;
+    }
+    assert_eq!(expected["grief_off_no_merge"], level.has_entity(sf_keep));
+    assert_eq!(
+        expected["grief_off_woke_to_host_axis"],
+        level.get_world_block_sync(zcraft::world::DIM_OVERWORLD, BlockPos::new(30, 80, 4))
+            == deepslate_x
+    );
+    assert_eq!(
+        expected["grief_off_no_extra_spawn"],
+        level.find_mobs_by_kind(sf_kind).len() == 2
+    );
+}

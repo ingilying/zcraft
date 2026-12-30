@@ -706,7 +706,8 @@ impl ServerLevel {
             | DamageKind::OnFire
             | DamageKind::InWall
             | DamageKind::Freeze
-            | DamageKind::FlyIntoWall => {
+            | DamageKind::FlyIntoWall
+            | DamageKind::Magic => {
                 if let Some(player) = self.entities.player(victim_id) {
                     let resistance =
                         crate::entity::effect_amplifier(&player.effects, "minecraft:resistance");
@@ -749,6 +750,7 @@ impl ServerLevel {
             DamageKind::FlyIntoWall => "minecraft:fly_into_wall",
             DamageKind::Explosion => "minecraft:explosion",
             DamageKind::LightningBolt => "minecraft:lightning_bolt",
+            DamageKind::Magic => "minecraft:magic",
         };
         // `Player.actuallyHurt` adds the damage type's exhaustion for players only.
         let exhaustion = if self.entities.player(victim_id).is_some() {
@@ -1046,6 +1048,28 @@ impl ServerLevel {
                     age.panic_ticks = 80;
                 }
             }
+        }
+
+        // Paper `Silverfish.hurtServer`: wake nearby infested blocks when hurt by an entity or
+        // any damage type in `#minecraft:always_triggers_silverfish` (e.g. `minecraft:magic`).
+        if !died
+            && self.mob_kind(victim_id) == Some(crate::entity::ai::SILVERFISH)
+            && (attacker_id.is_some() || {
+                let tags = if self.gameplay_data.tags.is_empty() {
+                    crate::world::TagRegistry::global()
+                } else {
+                    &self.gameplay_data.tags
+                };
+                tags.has_damage_tag("minecraft:always_triggers_silverfish", damage_type_id)
+                    || kind == DamageKind::Magic
+            })
+            && let Some(mut sf) = self
+                .entities
+                .get_comp_mut::<crate::entity::components::SilverfishState>(victim_id)
+            && sf.wake_friends_ticks == 0
+        {
+            // SilverfishWakeUpFriendsGoal.notifyHurt(): adjustedTickDelay(20) = 10.
+            sf.wake_friends_ticks = 10;
         }
 
         if matches!(

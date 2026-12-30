@@ -62,6 +62,12 @@ impl ServerLevel {
                     return;
                 }
             }
+            if effect_name == "minecraft:infested"
+                && crate::core::TagRegistry::global()
+                    .has_entity_tag("minecraft:immune_to_infested", kind.entity_type_name())
+            {
+                return;
+            }
             if matches!(effect_name, "minecraft:poison" | "minecraft:regeneration")
                 && crate::core::TagRegistry::global().has_entity_tag(
                     "minecraft:ignores_poison_and_regen",

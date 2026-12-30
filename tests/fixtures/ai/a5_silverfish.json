@@ -1,0 +1,10 @@
+[
+  {
+    "grief_on_merged": true,
+    "grief_on_woke_block": true,
+    "grief_on_spawned_friend": true,
+    "grief_off_no_merge": true,
+    "grief_off_woke_to_host_axis": true,
+    "grief_off_no_extra_spawn": true
+  }
+]

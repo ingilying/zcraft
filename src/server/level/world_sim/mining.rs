@@ -605,6 +605,28 @@ impl ServerLevel {
                         self.spawn_block_drop(dim, stack, drop_pos);
                     }
                 } else {
+                    let has_silk =
+                        crate::entity::mining::enchantment_level(&tool, "minecraft:silk_touch")
+                            .is_some_and(|l| l > 0);
+                    if crate::server::level::mob_ai::is_infested_block_name(&block_name)
+                        && !has_silk
+                    {
+                        if let Some(sf) = self.spawn_mob_in(
+                            dim,
+                            crate::entity::ai::SILVERFISH,
+                            Vec3::new(pos.x as f64 + 0.5, pos.y as f64, pos.z as f64 + 0.5),
+                        ) {
+                            self.broadcast_to_observers(
+                                dim,
+                                sf,
+                                false,
+                                OutboundPacket::new(
+                                    ids::PLAY_CB_ENTITY_EVENT,
+                                    crate::protocol::packets::encode_entity_event(sf, 60),
+                                ),
+                            );
+                        }
+                    }
                     let can_harvest = crate::entity::mining::can_harvest_block(
                         previous_block,
                         &block_name,
@@ -619,9 +641,6 @@ impl ServerLevel {
                         for stack in drops {
                             self.spawn_block_drop(dim, stack, drop_pos);
                         }
-                        let has_silk =
-                            crate::entity::mining::enchantment_level(&tool, "minecraft:silk_touch")
-                                .is_some_and(|l| l > 0);
                         if !has_silk {
                             let xp = ore_experience(&block_name);
                             if xp > 0 {

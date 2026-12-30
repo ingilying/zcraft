@@ -457,6 +457,7 @@ impl MobKind {
         match self {
             CAVE_SPIDER => 0.16,
             BOGGED | STRAY | PARCHED => 0.14,
+            SILVERFISH => 0.13,
             Self::Generic(_) => 0.10,
             Self::Enderman | Self::Spider | Self::Piglin | Self::Wolf | Self::Cat => 0.16,
             Self::Zombie
@@ -788,6 +789,8 @@ pub enum MobGoal {
     RandomStroll,
     Float,
     ClimbPowderSnow,
+    SilverfishWakeUpFriends,
+    SilverfishMergeWithStone,
     LeapAtTarget,
     FollowParent,
     Panic,
@@ -869,6 +872,8 @@ pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
         MobGoal::RandomLookAround => GOAL_MOVE | GOAL_LOOK,
         MobGoal::EatBlock => GOAL_MOVE | GOAL_LOOK | GOAL_JUMP,
         MobGoal::Float | MobGoal::ClimbPowderSnow => GOAL_JUMP,
+        MobGoal::SilverfishWakeUpFriends => 0,
+        MobGoal::SilverfishMergeWithStone => GOAL_MOVE,
         MobGoal::LeapAtTarget => GOAL_MOVE | GOAL_JUMP,
         MobGoal::FollowParent => 0,
         MobGoal::Panic
@@ -929,6 +934,8 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
         MobGoal::EatBlock => 5,
         MobGoal::Float => 0,
         MobGoal::ClimbPowderSnow => 1,
+        MobGoal::SilverfishWakeUpFriends => 3,
+        MobGoal::SilverfishMergeWithStone => 5,
         MobGoal::LeapAtTarget => 3,
         MobGoal::FollowParent => 4,
         MobGoal::Panic | MobGoal::EndermanAnger => 1,
@@ -970,6 +977,7 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
         (
             "minecraft:creeper"
             | "minecraft:endermite"
+            | "minecraft:silverfish"
             | "minecraft:spider"
             | "minecraft:cave_spider",
             MobGoal::Float,
@@ -1117,6 +1125,7 @@ pub(crate) const CAVE_SPIDER: MobKind = generic_kind("minecraft:cave_spider");
 pub(crate) const BOGGED: MobKind = generic_kind("minecraft:bogged");
 pub(crate) const STRAY: MobKind = generic_kind("minecraft:stray");
 pub(crate) const PARCHED: MobKind = generic_kind("minecraft:parched");
+pub(crate) const SILVERFISH: MobKind = generic_kind("minecraft:silverfish");
 const SLIME: MobKind = generic_kind("minecraft:slime");
 const VEX: MobKind = generic_kind("minecraft:vex");
 const RAVAGER: MobKind = generic_kind("minecraft:ravager");
@@ -1363,7 +1372,7 @@ impl TargetGoal {
             MobKind::Generic(_) if kind.entity_type_name() == "minecraft:ender_dragon" => &[],
             MobKind::Creeper => &CREEPER_TABLE,
             MobKind::Enderman => &ENDERMAN_TABLE,
-            MobKind::Endermite => &ENDERMITE_TABLE,
+            MobKind::Endermite | SILVERFISH => &ENDERMITE_TABLE,
             MobKind::Zombie => &ZOMBIE_TURTLE,
             MobKind::ZombieVillager | MobKind::Drowned | MobKind::Illusioner => &ZOMBIE_TABLE,
             MobKind::Skeleton | BOGGED | STRAY | PARCHED => &SKELETON_TURTLE,
@@ -1647,6 +1656,13 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::RandomStroll,
             MobGoal::LookAtPlayer,
             MobGoal::RandomLookAround,
+        ],
+        SILVERFISH => &[
+            MobGoal::Float,
+            MobGoal::ClimbPowderSnow,
+            MobGoal::SilverfishWakeUpFriends,
+            MobGoal::MeleeChase,
+            MobGoal::SilverfishMergeWithStone,
         ],
         MobKind::Skeleton | MobKind::WitherSkeleton | BOGGED | STRAY | PARCHED => &[
             MobGoal::RangedBow,
@@ -3359,6 +3375,8 @@ mod tests {
 
             MobGoal::Float => "Float",
             MobGoal::ClimbPowderSnow => "ClimbPowderSnow",
+            MobGoal::SilverfishWakeUpFriends => "SilverfishWakeUpFriends",
+            MobGoal::SilverfishMergeWithStone => "SilverfishMergeWithStone",
             MobGoal::LeapAtTarget => "LeapAtTarget",
             MobGoal::FollowParent => "FollowParent",
             MobGoal::RandomStroll => "RandomStroll",
@@ -3392,6 +3410,8 @@ mod tests {
             MobGoal::EatBlock,
             MobGoal::Float,
             MobGoal::ClimbPowderSnow,
+            MobGoal::SilverfishWakeUpFriends,
+            MobGoal::SilverfishMergeWithStone,
             MobGoal::LeapAtTarget,
             MobGoal::AvoidEntity(AvoidSpecies::Armadillo),
             MobGoal::FollowParent,

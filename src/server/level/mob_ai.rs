@@ -15,7 +15,7 @@ use crate::entity::ai::{
     TargetGoal, active_mob_goal_definitions, goals_for_mob, mob_goal_definitions,
     reduced_tick_delay, rotate_towards, target_goal_interval, target_goal_unseen_ticks,
 };
-use crate::entity::components::{EndermiteState, Retaliation};
+use crate::entity::components::{EndermiteState, Retaliation, SilverfishState};
 use crate::entity::physics::{Fluid, body_fluid};
 use crate::entity::{
     ActivationState, Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind,
@@ -259,6 +259,65 @@ fn endermite_can_climb(
     is_snow(above) || BlockCollisionTable::global().boxes(above).is_empty()
 }
 
+pub(super) fn is_infested_block_name(name: &str) -> bool {
+    matches!(
+        name,
+        "minecraft:infested_stone"
+            | "minecraft:infested_cobblestone"
+            | "minecraft:infested_stone_bricks"
+            | "minecraft:infested_mossy_stone_bricks"
+            | "minecraft:infested_cracked_stone_bricks"
+            | "minecraft:infested_chiseled_stone_bricks"
+            | "minecraft:infested_deepslate"
+    )
+}
+
+fn infested_state_by_host(state: u32) -> Option<u32> {
+    let regs = GameRegistries::global();
+    let name = regs.block_name_static_from_state(state)?;
+    let infested_name = match name {
+        "minecraft:stone" => "minecraft:infested_stone",
+        "minecraft:cobblestone" => "minecraft:infested_cobblestone",
+        "minecraft:stone_bricks" => "minecraft:infested_stone_bricks",
+        "minecraft:mossy_stone_bricks" => "minecraft:infested_mossy_stone_bricks",
+        "minecraft:cracked_stone_bricks" => "minecraft:infested_cracked_stone_bricks",
+        "minecraft:chiseled_stone_bricks" => "minecraft:infested_chiseled_stone_bricks",
+        "minecraft:deepslate" => "minecraft:infested_deepslate",
+        _ => return None,
+    };
+    let mut out = regs.block_state_id(infested_name)?;
+    if name == "minecraft:deepslate" {
+        let table = crate::core::BlockStateTable::global();
+        if let Some(axis) = table.get_property(state, "axis") {
+            out = table.with_property(out, "axis", axis);
+        }
+    }
+    Some(out)
+}
+
+fn host_state_by_infested(state: u32) -> Option<u32> {
+    let regs = GameRegistries::global();
+    let name = regs.block_name_static_from_state(state)?;
+    let host_name = match name {
+        "minecraft:infested_stone" => "minecraft:stone",
+        "minecraft:infested_cobblestone" => "minecraft:cobblestone",
+        "minecraft:infested_stone_bricks" => "minecraft:stone_bricks",
+        "minecraft:infested_mossy_stone_bricks" => "minecraft:mossy_stone_bricks",
+        "minecraft:infested_cracked_stone_bricks" => "minecraft:cracked_stone_bricks",
+        "minecraft:infested_chiseled_stone_bricks" => "minecraft:chiseled_stone_bricks",
+        "minecraft:infested_deepslate" => "minecraft:deepslate",
+        _ => return None,
+    };
+    let mut out = regs.block_state_id(host_name)?;
+    if name == "minecraft:infested_deepslate" {
+        let table = crate::core::BlockStateTable::global();
+        if let Some(axis) = table.get_property(state, "axis") {
+            out = table.with_property(out, "axis", axis);
+        }
+    }
+    Some(out)
+}
+
 fn leap_velocity(pos: Vec3, target: Vec3, old: Vec3) -> Vec3 {
     let mut dx = target.x - pos.x;
     let mut dz = target.z - pos.z;
@@ -306,6 +365,8 @@ struct ActionGoalState {
     parent: Option<EntityId>,
     floating: bool,
     climbing_snow: bool,
+    silverfish_wake: bool,
+    silverfish_merge: Option<BlockPos>,
     dropped_target: bool,
     creeper_swell: bool,
     escape: Option<(EntityId, BlockPos, bool)>,
@@ -1637,6 +1698,8 @@ impl ServerLevel {
         if full_ai {
             let disengaged = Cell::new(false);
             let leap_target = Cell::new(None);
+            let sf_merge = Cell::new(None);
+            let sf_stroll = Cell::new(None);
             let watching = Cell::new(look.look_player);
             let remaining = look.look_ticks;
             let stroll = Cell::new(None);
@@ -1883,6 +1946,86 @@ impl ServerLevel {
                     }
                     MobGoal::Float => inputs.can_float,
                     MobGoal::ClimbPowderSnow => inputs.can_climb_snow,
+                    MobGoal::SilverfishWakeUpFriends => self
+                        .entities
+                        .get_comp::<SilverfishState>(id)
+                        .is_some_and(|s| s.wake_friends_ticks > 0),
+                    MobGoal::SilverfishMergeWithStone => {
+                        if running {
+                            return self.entities.get_comp::<SilverfishState>(id).is_some_and(
+                                |s| {
+                                    s.merge_pos.is_none()
+                                        && s.stroll.is_some()
+                                        && (!s.admitted
+                                            || self
+                                                .entities
+                                                .get_comp::<MobNavigation>(id)
+                                                .is_some_and(|nav| {
+                                                    !nav.is_done() || nav.delayed_recompute
+                                                }))
+                                },
+                            );
+                        }
+                        if inputs.has_target
+                            || self
+                                .entities
+                                .get_comp::<MobNavigation>(id)
+                                .is_some_and(|nav| !nav.is_done())
+                        {
+                            return false;
+                        }
+                        let mut cache =
+                            OwnedChunkReadCache::new(self.chunks_for_dimension(inputs.dim));
+                        if self.level_data.mob_griefing
+                            && rng.borrow_mut().next_u32_bounded(reduced_tick_delay(10)) == 0
+                        {
+                            // Paper `Direction.getRandom(random)` over `Direction.values()`.
+                            const DIRS: [(i32, i32, i32); 6] = [
+                                (0, -1, 0),
+                                (0, 1, 0),
+                                (0, 0, -1),
+                                (0, 0, 1),
+                                (-1, 0, 0),
+                                (1, 0, 0),
+                            ];
+                            let (dx, dy, dz) = DIRS[rng.borrow_mut().next_u32_bounded(6) as usize];
+                            let pos = Vec3::new(inputs.pos.x, inputs.pos.y + 0.5, inputs.pos.z)
+                                .block_pos()
+                                .offset(dx, dy, dz);
+                            if cache.is_loaded(pos.chunk_pos())
+                                && infested_state_by_host(cache.get_block(pos)).is_some()
+                            {
+                                sf_merge.set(Some(pos));
+                                sf_stroll.set(None);
+                                return true;
+                            }
+                        }
+                        if no_action >= 100
+                            || rng.borrow_mut().next_u32_bounded(reduced_tick_delay(10)) != 0
+                        {
+                            return false;
+                        }
+                        let ambient_light = self
+                            .dimensions
+                            .get(inputs.dim)
+                            .map_or(0.0, |d| d.dimension_type.ambient_light);
+                        let goal = random_ground(
+                            &mut cache,
+                            GroundQuery {
+                                kind,
+                                pos: inputs.pos,
+                                day_time: self.day_time,
+                                ambient_light,
+                            },
+                            &mut rng.borrow_mut(),
+                            10,
+                            7,
+                            false,
+                        );
+                        sf_merge.set(None);
+                        sf_stroll.set(goal);
+                        goal.is_some()
+                    }
                     MobGoal::FollowParent => {
                         parent.is_some() && (!running || previous_parent == parent)
                     }
@@ -2245,6 +2388,20 @@ impl ServerLevel {
                         look.stroll = if started { stroll.get() } else { None };
                         look.admitted = false;
                     }
+                    MobGoal::SilverfishMergeWithStone => {
+                        if let Some(mut sf) = self.entities.get_comp_mut::<SilverfishState>(id) {
+                            if started {
+                                sf.merge_pos = sf_merge.get();
+                                sf.stroll = sf_stroll.get();
+                                sf.admitted = false;
+                                state.silverfish_merge = sf.merge_pos;
+                            } else {
+                                sf.merge_pos = None;
+                                sf.stroll = None;
+                                sf.admitted = false;
+                            }
+                        }
+                    }
                     MobGoal::LookAtPlayer if started => {
                         look.look_player = watching.get();
                         look.look_ticks = watch_duration(rng);
@@ -2349,6 +2506,27 @@ impl ServerLevel {
                 }
                 MobGoal::ClimbPowderSnow if core.goal_selector.should_tick(def, full_ai) => {
                     state.climbing_snow = true
+                }
+                MobGoal::SilverfishWakeUpFriends
+                    if core.goal_selector.should_tick(def, full_ai) =>
+                {
+                    if let Some(mut sf) = self.entities.get_comp_mut::<SilverfishState>(id)
+                        && sf.wake_friends_ticks > 0
+                    {
+                        sf.wake_friends_ticks -= 1;
+                        if sf.wake_friends_ticks == 0 {
+                            state.silverfish_wake = true;
+                        }
+                    }
+                }
+                MobGoal::SilverfishMergeWithStone if state.idle_goal.is_none() => {
+                    if let Some(sf) = self.entities.get_comp::<SilverfishState>(id)
+                        && sf.merge_pos.is_none()
+                        && sf.stroll.is_some()
+                    {
+                        state.idle_goal = Some(def.goal);
+                        state.stroll = sf.stroll;
+                    }
                 }
                 MobGoal::Float if core.goal_selector.should_tick(def, full_ai) => {
                     state.floating = true
@@ -2707,6 +2885,17 @@ impl ServerLevel {
                     mob_pos,
                     collider,
                     &mut mite.in_powder_snow,
+                );
+            } else if mob_kind == crate::entity::ai::SILVERFISH
+                && let Some(sf) = self
+                    .entities
+                    .query_handle_mut::<&mut SilverfishState>(mob_handle)
+            {
+                can_climb_snow = endermite_can_climb(
+                    dim_cache.for_dim(&dim_id),
+                    mob_pos,
+                    collider,
+                    &mut sf.in_powder_snow,
                 );
             }
             let body_spec = NavigationBody {
@@ -3373,6 +3562,16 @@ impl ServerLevel {
                     self.sheep_graze(mob_id, &dim_id, mob_pos.block_pos(), action_state.eat_start)
                         .await;
                 }
+                if action_state.silverfish_wake {
+                    self.silverfish_wake_friends(&dim_id, mob_pos.block_pos(), &mut target_random)
+                        .await;
+                }
+                if let Some(merge_pos) = action_state.silverfish_merge
+                    && self.silverfish_merge_into(&dim_id, mob_id, merge_pos).await
+                {
+                    expired_mites.push((mob_id, dim_id.clone()));
+                    continue;
+                }
                 if action_state.climbing_snow
                     && let Some(controls) = self
                         .entities
@@ -3915,9 +4114,12 @@ impl ServerLevel {
                     }
                     let active_goal = action_state.idle_goal;
                     let idle_target = action_state.idle_target;
-                    let stroll_goal = (active_goal == Some(MobGoal::RandomStroll))
-                        .then_some(action_state.stroll)
-                        .flatten();
+                    let stroll_goal = matches!(
+                        active_goal,
+                        Some(MobGoal::RandomStroll | MobGoal::SilverfishMergeWithStone)
+                    )
+                    .then_some(action_state.stroll)
+                    .flatten();
                     if let Some(goal) = stroll_goal {
                         nav_speed_modifier = if mob_kind == MobKind::Creeper || mob_kind.is_spider()
                         {
@@ -3940,6 +4142,34 @@ impl ServerLevel {
                                         RequestKey::Stroll,
                                     );
                                     issue_stroll_path = idle.admitted;
+                                } else {
+                                    self.stroll_queue.renew(
+                                        mob_handle,
+                                        &dim_id,
+                                        RequestKey::Stroll,
+                                    );
+                                }
+                            } else if self
+                                .entities
+                                .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                                .is_some_and(|nav| {
+                                    nav.delayed_recompute && nav.target_pos == Some(goal)
+                                })
+                            {
+                                issue_stroll_path = true;
+                            }
+                        } else if let Some(sf) = self
+                            .entities
+                            .query_handle_mut::<&mut SilverfishState>(mob_handle)
+                        {
+                            if !sf.admitted {
+                                if full_ai {
+                                    sf.admitted = self.stroll_queue.admit(
+                                        mob_handle,
+                                        &dim_id,
+                                        RequestKey::Stroll,
+                                    );
+                                    issue_stroll_path = sf.admitted;
                                 } else {
                                     self.stroll_queue.renew(
                                         mob_handle,
@@ -5260,6 +5490,7 @@ impl ServerLevel {
                 | MobKind::ZombifiedPiglin
                 | MobKind::Illusioner
                 | MobKind::Endermite
+                | crate::entity::ai::SILVERFISH
         ) || kind.entity_type_name() == "minecraft:bee")
         {
             return;
@@ -6610,18 +6841,31 @@ impl ServerLevel {
                 )
             };
             let can_climb_snow = goal_due
-                && mob_kind == MobKind::Endermite
-                && self
-                    .entities
-                    .get_comp_mut::<EndermiteState>(mob_id)
-                    .is_some_and(|mut mite| {
-                        endermite_can_climb(
-                            dim_cache.for_dim(&dim_id),
-                            mob_pos,
-                            collider,
-                            &mut mite.in_powder_snow,
-                        )
-                    });
+                && if mob_kind == MobKind::Endermite {
+                    self.entities
+                        .get_comp_mut::<EndermiteState>(mob_id)
+                        .is_some_and(|mut mite| {
+                            endermite_can_climb(
+                                dim_cache.for_dim(&dim_id),
+                                mob_pos,
+                                collider,
+                                &mut mite.in_powder_snow,
+                            )
+                        })
+                } else if mob_kind == crate::entity::ai::SILVERFISH {
+                    self.entities
+                        .get_comp_mut::<SilverfishState>(mob_id)
+                        .is_some_and(|mut sf| {
+                            endermite_can_climb(
+                                dim_cache.for_dim(&dim_id),
+                                mob_pos,
+                                collider,
+                                &mut sf.in_powder_snow,
+                            )
+                        })
+                } else {
+                    false
+                };
             let can_see_sky = goal_due
                 && mob_kind.is_abstract_skeleton()
                 && dim_cache.get_sky_light_if_dim(&dim_id, mob_pos.block_pos()) >= 15;
@@ -8214,6 +8458,93 @@ impl ServerLevel {
             .then_some((below, regs.block_state_id("minecraft:dirt")?))
     }
 
+    async fn silverfish_merge_into(&mut self, dim: &str, mob_id: EntityId, pos: BlockPos) -> bool {
+        if !self.level_data.mob_griefing {
+            return false;
+        }
+        let state = self.get_world_block_sync(dim, pos);
+        let Some(infested) = infested_state_by_host(state) else {
+            return false;
+        };
+        self.set_world_block_in(dim, pos, infested).await;
+        self.broadcast_to_observers(
+            dim,
+            mob_id,
+            false,
+            OutboundPacket::new(
+                ids::PLAY_CB_ENTITY_EVENT,
+                crate::protocol::packets::encode_entity_event(mob_id, 60),
+            ),
+        );
+        true
+    }
+
+    /// Paper `SilverfishWakeUpFriendsGoal.tick`: spiral search `y in [-5..5]`, `x,z in [-10..10]`.
+    async fn silverfish_wake_friends(
+        &mut self,
+        dim: &str,
+        base: BlockPos,
+        rng: &mut LegacyRandomSource,
+    ) {
+        const Y_OFFS: [i32; 11] = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5];
+        const H_OFFS: [i32; 21] = [
+            0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8, -8, 9, -9, 10, -10,
+        ];
+        let chunks = self.chunks_for_dimension(dim);
+        for y in Y_OFFS {
+            for x in H_OFFS {
+                for z in H_OFFS {
+                    let pos = base.offset(x, y, z);
+                    if !chunks.is_loaded_sync(pos.chunk_pos()) {
+                        continue;
+                    }
+                    let state = self.get_world_block_sync(dim, pos);
+                    let Some(host_state) = host_state_by_infested(state) else {
+                        continue;
+                    };
+                    if self.level_data.mob_griefing {
+                        self.broadcast_within_range_in_dimension(
+                            dim,
+                            Vec3::new(pos.x as f64, pos.y as f64, pos.z as f64),
+                            -1,
+                            64. * 64.,
+                            OutboundPacket::new(
+                                ids::PLAY_CB_LEVEL_EVENT,
+                                crate::protocol::packets::encode_level_event(
+                                    2001,
+                                    pos,
+                                    state as i32,
+                                    false,
+                                ),
+                            ),
+                        );
+                        self.set_world_block_in(dim, pos, 0).await;
+                        if let Some(sf) = self.spawn_mob_in(
+                            dim,
+                            crate::entity::ai::SILVERFISH,
+                            Vec3::new(pos.x as f64 + 0.5, pos.y as f64, pos.z as f64 + 0.5),
+                        ) {
+                            self.broadcast_to_observers(
+                                dim,
+                                sf,
+                                false,
+                                OutboundPacket::new(
+                                    ids::PLAY_CB_ENTITY_EVENT,
+                                    crate::protocol::packets::encode_entity_event(sf, 60),
+                                ),
+                            );
+                        }
+                    } else {
+                        self.set_world_block_in(dim, pos, host_state).await;
+                    }
+                    if rng.next_u32_bounded(2) != 0 {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     async fn sheep_graze(&mut self, id: EntityId, dim: &str, pos: BlockPos, start: bool) {
         if start {
             self.broadcast_to_observers(
@@ -8391,7 +8722,7 @@ fn uses_melee_attack_goal(kind: MobKind) -> bool {
         || kind.is_abstract_skeleton()
         || matches!(
             kind,
-            MobKind::Creeper | MobKind::Zombie | MobKind::Endermite
+            MobKind::Creeper | MobKind::Zombie | MobKind::Endermite | crate::entity::ai::SILVERFISH
         )
 }
 
@@ -8546,6 +8877,9 @@ fn light_level_magic_value(light: u8, ambient_light: f32) -> f32 {
 }
 
 fn walk_target_value(kind: MobKind, below_block: u32, light: u8, ambient_light: f32) -> f32 {
+    if kind == crate::entity::ai::SILVERFISH && infested_state_by_host(below_block).is_some() {
+        return 10.0;
+    }
     let light_cost = light_level_magic_value(light, ambient_light) - 0.5;
     if kind.is_hostile() {
         return -light_cost;
