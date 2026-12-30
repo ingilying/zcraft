@@ -1086,6 +1086,12 @@ impl ServerLevel {
         })
     }
 
+    fn has_sun_protection(&self, id: EntityId) -> bool {
+        self.entities
+            .get_comp::<crate::entity::components::HeadEquipment>(id)
+            .is_some_and(|h| !h.0.is_empty())
+    }
+
     fn active_block_goal(&self, id: EntityId) -> Option<BlockPos> {
         self.entities.get_comp::<MobNavigation>(id).and_then(|nav| {
             nav.target_pos
@@ -1745,7 +1751,6 @@ impl ServerLevel {
         let mut beam_attacks = Vec::new();
         let mut explosions: Vec<(String, EntityId, Vec3, f32)> = Vec::new();
         let mut ranged_shots: Vec<(String, EntityId, Vec3, Vec3, ProjectileKind)> = Vec::new();
-        let mut fire_damage: Vec<EntityId> = Vec::new();
         let mut fall_damage: Vec<(EntityId, f32)> = Vec::new();
         let mut metadata_broadcasts: Vec<MetadataBroadcast> = Vec::new();
         let mut particle_broadcasts: Vec<(String, Vec3)> = Vec::new();
@@ -1796,6 +1801,7 @@ impl ServerLevel {
                     nav,
                     combat,
                     mut age,
+                    living,
                     ranged,
                     tame,
                     leash,
@@ -1810,6 +1816,7 @@ impl ServerLevel {
                     &mut MobNavigation,
                     &mut MobCombatTarget,
                     Option<&mut Ageable>,
+                    &LivingStats,
                     Option<&mut SkeletonRangedState>,
                     Option<&Tameable>,
                     Option<&Leashable>,
@@ -1868,10 +1875,7 @@ impl ServerLevel {
                 core.stroll_cooldown = core.stroll_cooldown.saturating_sub(1);
                 intent.velocity = Vec3::ZERO;
                 intent.jump = false;
-                let burning = core.fire_ticks > 0;
-                if core.fire_ticks > 0 {
-                    core.fire_ticks = core.fire_ticks.saturating_sub(1);
-                }
+                let burning = living.fire_ticks > 0;
                 dim_id.clone_from(&ident.dimension);
                 (
                     core.mob_kind,
@@ -1939,23 +1943,71 @@ impl ServerLevel {
                     continue;
                 }
             }
-            // 1. Undead daylight burning (Zombie / Skeleton in Overworld open sky during daytime)
-            if mob_kind.burns_in_daylight() && dim_id == DIM_OVERWORLD && is_daytime {
-                let bp = mob_pos.block_pos();
-                let sky_light = dim_cache.get_sky_light_if_dim(&dim_id, bp);
-                if sky_light == 15 {
-                    if let Some(core) = self.entities.query_handle_mut::<&mut MobCore>(mob_handle) {
-                        core.fire_ticks = 160;
-                    }
-                    if !was_burning {
-                        metadata_broadcasts.push((
-                            dim_id.clone(),
-                            mob_id,
-                            vec![(DATA_SHARED_FLAGS, EntityDataValue::Byte(FLAG_ON_FIRE))],
-                        ));
-                    }
-                    if (self.current_tick + mob_id as u64).is_multiple_of(20) {
-                        fire_damage.push(mob_id);
+            // Mob.isSunBurnTick checks sky exposure at eye height. The helmet
+            // still blocks this ignition when the durability roll breaks it.
+            let daylight = is_daytime && dim_id == DIM_OVERWORLD && !self.level_data.raining;
+            if daylight && mob_kind.burns_in_daylight() {
+                let eye = Vec3::new(
+                    mob_pos.x,
+                    mob_pos.y + mob_kind.eye_height() * collider.height / mob_kind.dimensions().1,
+                    mob_pos.z,
+                )
+                .block_pos();
+                let sky = dim_cache.get_sky_light_if_dim(&dim_id, eye);
+                let cache = dim_cache.for_dim(&dim_id);
+                if sky == 15
+                    && target_random.next_f32() * 30. < (1.0 - 0.4) * 2.
+                    && !body_fluid(collider.bounding_box(mob_pos), |p| cache.get_block(p)).water()
+                    && GameRegistries::global()
+                        .block_name_static_from_state(cache.get_block(mob_pos.block_pos()))
+                        != Some("minecraft:powder_snow")
+                {
+                    if let Some(head) = self
+                        .entities
+                        .query_handle_mut::<&mut crate::entity::components::HeadEquipment>(
+                            mob_handle,
+                        )
+                        && !head.0.is_empty()
+                    {
+                        if let Some(limit) = head.0.max_damage()
+                            && limit > 0
+                            && !head.0.components().unbreakable
+                            && target_random.next_u32_bounded(2) != 0
+                        {
+                            let damage = head
+                                .0
+                                .components()
+                                .damage
+                                .unwrap_or_default()
+                                .saturating_add(1);
+                            if damage >= limit {
+                                head.0 = ItemStack::empty();
+                            } else {
+                                head.0.components_mut().damage = Some(damage);
+                            }
+                            let stack = head.0.clone();
+                            self.broadcast_to_observers(
+                                &dim_id,
+                                mob_id,
+                                false,
+                                OutboundPacket::new(
+                                    ids::PLAY_CB_SET_EQUIPMENT,
+                                    encode_set_equipment(mob_id, &[(5, stack)]),
+                                ),
+                            );
+                        }
+                    } else if let Some(living) = self
+                        .entities
+                        .query_handle_mut::<&mut LivingStats>(mob_handle)
+                    {
+                        living.fire_ticks = living.fire_ticks.max(160);
+                        if !was_burning {
+                            metadata_broadcasts.push((
+                                dim_id.clone(),
+                                mob_id,
+                                vec![(DATA_SHARED_FLAGS, EntityDataValue::Byte(FLAG_ON_FIRE))],
+                            ));
+                        }
                     }
                 }
             }
@@ -2423,7 +2475,7 @@ impl ServerLevel {
                 } else {
                     None
                 };
-                let bright = is_daytime && dim_id == DIM_OVERWORLD && !self.level_data.raining;
+                let bright = daylight && !self.has_sun_protection(mob_id);
                 let (avoid_wolf, shelter) = if mob_kind == MobKind::Skeleton {
                     let cache = dim_cache.for_dim(&dim_id);
                     let wolf = perception
@@ -2451,16 +2503,10 @@ impl ServerLevel {
                             && cache.get_sky_light(mob_pos.block_pos()) == 15
                             && self
                                 .entities
-                                .get_comp::<MobCore>(mob_id)
+                                .get_comp::<LivingStats>(mob_id)
                                 .is_some_and(|c| c.fire_ticks > 0)
                         {
-                            find_shade(
-                                cache,
-                                body_spec,
-                                mob_pos.block_pos(),
-                                self.current_tick,
-                                mob_id,
-                            )
+                            find_shade(cache, body_spec, mob_pos.block_pos(), &mut target_random)
                         } else {
                             None
                         }
@@ -3895,9 +3941,6 @@ impl ServerLevel {
             if self.valid_mob_attack(guardian_id, target_id) {
                 self.hurt(target_id, Some(guardian_id), DamageKind::Generic, 7.0);
             }
-        }
-        for eid in fire_damage {
-            self.hurt(eid, None, DamageKind::Generic, 1.0);
         }
         for (eid, damage) in fall_damage {
             self.hurt(eid, None, DamageKind::Fall, damage);
@@ -5541,7 +5584,10 @@ impl ServerLevel {
                         avoid_ocelot: None,
                         avoid_cat: None,
                         avoid_wolf: None,
-                        bright: is_daytime && dim_id == DIM_OVERWORLD && !self.level_data.raining,
+                        bright: is_daytime
+                            && dim_id == DIM_OVERWORLD
+                            && !self.level_data.raining
+                            && !self.has_sun_protection(mob_id),
                         shelter: None,
                     },
                     true,
@@ -6100,29 +6146,19 @@ fn find_shade(
     cache: &mut OwnedChunkReadCache,
     body: NavigationBody,
     pos: BlockPos,
-    tick: u64,
-    id: EntityId,
+    rng: &mut LegacyRandomSource,
 ) -> Option<BlockPos> {
-    let mut rng =
-        LegacyRandomSource::new(
-            crate::world::noise::coord_hash(tick as i64, id, pos.x, pos.z) as i64,
-        );
     for _ in 0..10 {
-        let x = rng.next_u32_bounded(20) as i32 - 10;
-        let z = rng.next_u32_bounded(20) as i32 - 10;
-        for dy in [0, -1, 1, -2, 2, -3] {
-            let p = pos.offset(x, dy, z);
-            if cache.is_loaded(p.chunk_pos())
-                && cache.get_sky_light(p) < 15
-                && cache.get_block(p.offset(0, -1, 0)) != 0
-                && mob_body_clear_at_cached(
-                    cache,
-                    body,
-                    Vec3::new(p.x as f64 + 0.5, p.y as f64, p.z as f64 + 0.5),
-                )
-            {
-                return Some(p);
-            }
+        let p = pos.offset(
+            rng.next_u32_bounded(20) as i32 - 10,
+            rng.next_u32_bounded(6) as i32 - 3,
+            rng.next_u32_bounded(20) as i32 - 10,
+        );
+        if cache.is_loaded(p.chunk_pos())
+            && cache.get_sky_light(p) < 15
+            && mob_can_occupy_feet_cached(cache, body, p).is_some()
+        {
+            return Some(p);
         }
     }
     None

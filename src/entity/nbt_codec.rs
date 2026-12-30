@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::core::{BlockPos, Vec3};
 use crate::nbt::{NbtCompound, NbtTag};
 
-use super::components::CubeSize;
+use super::components::{CubeSize, HeadEquipment};
 use super::{
     Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind, HandEquipment,
     ItemBundle, ItemEntityData, ItemStack, LivingStats, MobCombatTarget, MobCore, MobKind,
@@ -108,6 +108,13 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
         );
         tag.insert("ignited", NbtTag::Byte(i8::from(creeper.ignited)));
         tag.insert("powered", NbtTag::Byte(i8::from(creeper.powered)));
+    }
+    if let Some(head) = entity.get::<&HeadEquipment>()
+        && !head.0.is_empty()
+    {
+        let mut equipment = NbtCompound::new();
+        equipment.insert("head", NbtTag::Compound(head.0.to_nbt()));
+        tag.insert("equipment", NbtTag::Compound(equipment));
     }
     if let Some(hand) = entity.get::<&HandEquipment>() {
         tag.insert(
@@ -338,6 +345,18 @@ pub fn entity_from_nbt_at(
         creeper.max_fuse = tag.get_short("Fuse").unwrap_or(30).max(0) as u16;
         creeper.explosion_radius = tag.get_byte("ExplosionRadius").unwrap_or(3).max(0) as u8;
         creeper.powered = tag.get_byte("powered").unwrap_or(0) != 0;
+    }
+    if let Some(head) = tag
+        .get_compound("equipment")
+        .and_then(|e| e.get_compound("head"))
+        .or_else(|| match tag.get_list("ArmorItems")?.get(3)? {
+            NbtTag::Compound(c) => Some(c),
+            _ => None,
+        })
+        .and_then(ItemStack::from_nbt)
+        .filter(|s| !s.is_empty())
+    {
+        out.add(HeadEquipment(head));
     }
     if let Some(NbtTag::List(hands)) = tag.get("HandItems") {
         let main_hand = hands

@@ -5720,7 +5720,9 @@ async fn skeleton_seeks_shade_and_avoids_wolves() {
     let id = level
         .spawn_mob(MobKind::Skeleton, Vec3::new(5.5, -48., 8.5))
         .unwrap();
-    for _ in 0..16 {
+    level.remove_mob_goal(id, MobGoal::RandomStroll);
+    // Both sunlight ignition and shelter selection use random gates.
+    for _ in 0..240 {
         level.tick().await;
         if level.mob_is_goal_running(id, MobGoal::FleeSun) {
             break;
@@ -5958,8 +5960,9 @@ async fn zombie_visits_occupied_village_home_at_night() {
         .block_state_id("minecraft:red_bed")
         .unwrap();
     level.set_world_block(bed, bed_state).await;
+    // Keep the resident outside attack range during the entire walk.
     let villager = level
-        .spawn_mob(MobKind::Villager, Vec3::new(22.5, -48., 2.5))
+        .spawn_mob(MobKind::Villager, Vec3::new(54.5, -48., 2.5))
         .unwrap();
     level.set_mob_no_ai(villager, true);
     assert!(level.set_mob_brain_memory(
@@ -6354,5 +6357,65 @@ async fn a4_strolls_request_and_release_ground_paths() {
         assert!(!level.mob_path(id).unwrap().is_empty(), "{name}");
         assert!(level.remove_mob_goal(id, MobGoal::RandomStroll));
         assert!(level.mob_path(id).unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a4_sun_protection_persists_until_helmet_breaks() {
+    use zcraft::nbt::{NbtCompound, NbtTag};
+    for (kind, breaks) in [
+        (MobKind::Skeleton, false),
+        (MobKind::Skeleton, true),
+        (MobKind::Zombie, false),
+    ] {
+        let (mut level, _rx) = zombie_scene("Observer").await;
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+            .unwrap();
+        level.day_time = 6000;
+        let id = level.spawn_mob(kind, Vec3::new(8.5, -48., 8.5)).unwrap();
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        level.remove_entity(id);
+        let mut item = ItemStack::from_name(
+            if breaks {
+                "minecraft:iron_helmet"
+            } else {
+                "minecraft:carved_pumpkin"
+            },
+            1,
+        )
+        .unwrap();
+        if breaks {
+            item.components_mut().damage = Some(item.max_damage().unwrap() - 1);
+        }
+        let mut equipment = NbtCompound::new();
+        equipment.insert("head", NbtTag::Compound(item.to_nbt()));
+        tag.insert("equipment", NbtTag::Compound(equipment));
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+        level.remove_mob_goal(id, MobGoal::RandomStroll);
+        let equipped = |level: &ServerLevel| {
+            level
+                .entity_to_nbt(id)
+                .unwrap()
+                .get_compound("equipment")
+                .is_some_and(|e| e.get_compound("head").is_some())
+        };
+        assert!(equipped(&level));
+        for _ in 0..400 {
+            level.tick().await;
+            if !equipped(&level) {
+                break;
+            }
+            assert!(!level.mob_is_goal_running(id, MobGoal::RestrictSun));
+            assert!(!level.mob_is_goal_running(id, MobGoal::FleeSun));
+            assert_eq!(level.entity_health(id), Some(20.));
+        }
+        assert_eq!(equipped(&level), !breaks);
+        if breaks {
+            for _ in 0..3 {
+                level.tick().await;
+            }
+            assert!(level.mob_is_goal_running(id, MobGoal::RestrictSun));
+        }
     }
 }

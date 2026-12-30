@@ -402,9 +402,16 @@ impl ServerLevel {
                 core.aware,
             )
         };
+        let head = self
+            .entities
+            .get_comp::<crate::entity::components::HeadEquipment>(id)
+            .map(|h| (*h).clone());
         self.entities.despawn(id);
         self.untrack_and_notify_removed(dim, &[id]);
         self.insert_mob(dim, MobKind::Drowned, tf.position, |builder| {
+            if let Some(head) = head {
+                builder.add(head);
+            }
             builder.add(tf);
             builder.add(vel);
             if let Some(hand) = hand {

@@ -369,8 +369,6 @@ pub struct MobCore {
     pub persistence_required: bool,
     pub attack_goal_ticks: u8,
     pub aggressive: bool,
-    /// Remaining ticks of burning (e.g. undead in daylight).
-    pub fire_ticks: u16,
     /// Cooldown until next random stroll pick.
     pub stroll_cooldown: u8,
 }
@@ -397,7 +395,6 @@ impl MobCore {
                 || mob_kind.entity_type_name() == "minecraft:ender_dragon",
             attack_goal_ticks: 0,
             aggressive: false,
-            fire_ticks: 0,
             stroll_cooldown: 40,
         }
     }
@@ -627,6 +624,10 @@ impl MobCombatTarget {
         self.ai_ticks <= 1 || (self.ai_ticks ^ id as u32) & 1 == 0
     }
 }
+
+/// Optional mob head slot, including non-damageable sun blockers.
+#[derive(Clone, Debug)]
+pub(crate) struct HeadEquipment(pub ItemStack);
 
 /// Layer 2 hand equipment component mounted on equipment-bearing mobs (Skeleton, WitherSkeleton, etc.).
 #[derive(Debug, Clone, Default, PartialEq)]

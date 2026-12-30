@@ -114,7 +114,7 @@ impl ServerLevel {
                 &Collider,
                 &mut LivingStats,
                 Option<&PlayerState>,
-                Option<&mut MobCore>,
+                Option<&MobCore>,
             )>() {
                 if living.dead
                     || (player_opt.is_none() && !act.active)
@@ -174,8 +174,7 @@ impl ServerLevel {
 
                 let mut body_flags = 0;
                 let mut extinguish = false;
-                let burning =
-                    living.fire_ticks > 0 || mob_opt.as_ref().is_some_and(|m| m.fire_ticks > 0);
+                let burning = living.fire_ticks > 0;
                 for bp in fluid_positions(body) {
                     let st = cache.get_block(bp);
                     if st == 0 {
@@ -320,9 +319,6 @@ impl ServerLevel {
 
                 // 3. Fire & Lava
                 let was_on_fire = living.fire_ticks > 0 || extinguish;
-                if extinguish && let Some(core) = mob_opt {
-                    core.fire_ticks = 0;
-                }
                 if in_water || extinguish {
                     living.fire_ticks = 0;
                 } else {

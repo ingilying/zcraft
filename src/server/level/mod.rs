@@ -1984,15 +1984,26 @@ impl ServerLevel {
         } else {
             false
         };
-        if let Some(hand) = hand_opt
-            && !hand.main_hand.is_empty()
+        let mut equipment = Vec::new();
+        if let Some(hand) = hand_opt {
+            if !hand.main_hand.is_empty() {
+                equipment.push((0, hand.main_hand.clone()));
+            }
+            if !hand.off_hand.is_empty() {
+                equipment.push((1, hand.off_hand.clone()));
+            }
+        }
+        if let Some(head) = self
+            .entities
+            .get_comp::<crate::entity::components::HeadEquipment>(target_id)
+            && !head.0.is_empty()
         {
+            equipment.push((5, head.0.clone()));
+        }
+        if !equipment.is_empty() {
             pkts.push(OutboundPacket::new(
                 ids::PLAY_CB_SET_EQUIPMENT,
-                crate::protocol::entity_data::encode_set_equipment(
-                    ident.id,
-                    &[(0, hand.main_hand.clone())],
-                ),
+                crate::protocol::entity_data::encode_set_equipment(ident.id, &equipment),
             ));
         }
         let mut mob_metadata = Vec::new();
