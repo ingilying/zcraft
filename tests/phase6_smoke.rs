@@ -1113,7 +1113,10 @@ async fn creeper_loses_swell_without_sight_and_lightning_doubles_blast_radius() 
     level.tick().await;
     let (fuse, swell_dir, _) = level.mob_creeper_state(creeper).unwrap();
     assert_eq!(swell_dir, -1);
-    assert_eq!(fuse, 14);
+    // Creeper.tick first advances the old direction. The goal reverses it for the next tick.
+    assert_eq!(fuse, 16);
+    level.tick().await;
+    assert_eq!(level.mob_creeper_state(creeper).unwrap().0, 15);
 
     for y in -48..=-46 {
         level.set_world_block(BlockPos::new(9, y, 8), 0).await;
@@ -6754,4 +6757,45 @@ async fn a4_temptation_range_and_navigation_boundaries() {
             assert!(level.mob_path(cow).unwrap().is_empty());
         }
     }
+}
+
+#[tokio::test]
+async fn creeper_swell_locks_move_before_sight_and_advances_the_previous_direction() {
+    let (mut level, _rx) = zombie_scene("Target").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.ai_budget.max_path_searches = 0;
+    let start = Vec3::new(10.5, -48., 8.5);
+    level.set_entity_transform(1, Vec3::new(5.5, -48., 8.5), None, None, true);
+    let id = level.spawn_mob(MobKind::Creeper, start).unwrap();
+    tick_until_target(&mut level, id, 1).await;
+    assert!(!level.mob_is_goal_running(id, MobGoal::CreeperSwell));
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    for y in -48..=-46 {
+        level.set_world_block(BlockPos::new(9, y, 8), stone).await;
+    }
+    level.set_entity_transform(1, Vec3::new(8.5, -48., 8.5), None, None, true);
+    for _ in 0..2 {
+        level.tick().await;
+    }
+    assert!(level.mob_is_goal_running(id, MobGoal::CreeperSwell));
+    assert_eq!(level.mob_creeper_state(id).unwrap(), (0, -1, false));
+    for y in -48..=-46 {
+        level.set_world_block(BlockPos::new(9, y, 8), 0).await;
+    }
+    level.tick().await;
+    assert_eq!(level.mob_creeper_state(id).unwrap(), (0, 1, false));
+    level.set_entity_transform(1, Vec3::new(3.5, -48., 8.5), None, None, true);
+    level.tick().await;
+    assert_eq!(level.mob_creeper_state(id).unwrap(), (1, 1, false));
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.tick().await;
+    assert_eq!(level.mob_creeper_state(id).unwrap(), (2, -1, false));
+    level.tick().await;
+    assert_eq!(level.mob_creeper_state(id).unwrap(), (1, -1, false));
 }

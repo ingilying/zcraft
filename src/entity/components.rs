@@ -690,6 +690,8 @@ pub struct CreeperState {
     pub explosion_radius: u8,
     pub ignited: bool,
     pub swell_dir: i32,
+    /// Captured at SwellGoal.start. Never persisted with the fuse.
+    pub swell_target: Option<EntityId>,
     pub powered: bool,
 }
 
@@ -701,6 +703,7 @@ impl Default for CreeperState {
             explosion_radius: 3,
             ignited: false,
             swell_dir: -1,
+            swell_target: None,
             powered: false,
         }
     }

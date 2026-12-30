@@ -210,6 +210,19 @@ fn turn_duration(rng: &mut LegacyRandomSource) -> (f64, i8) {
     )
 }
 
+fn swell_can_use(direction: i32, live_distance: Option<f64>) -> bool {
+    direction > 0 || live_distance.is_some_and(|d| d < 9.)
+}
+
+fn swell_in_reach(
+    distance_squared: f64,
+    alive: bool,
+    eligible: bool,
+    visible: impl FnOnce() -> bool,
+) -> bool {
+    alive && eligible && distance_squared <= 49. && visible()
+}
+
 fn tempt_speed(kind: MobKind) -> f64 {
     match kind {
         MobKind::Pig => 1.2,
@@ -1073,12 +1086,12 @@ impl ServerLevel {
                     r.bow_see_ticks = 0;
                     r.bow_strafe_ticks = 0;
                 }
-                if stopped_swell
-                    && let Some(c) = creeper
-                    && c.swell_dir != -1
-                {
-                    c.swell_dir = -1;
-                    meta_updates.push((DATA_CREEPER_SWELL_DIR, EntityDataValue::VarInt(-1)));
+                if stopped_swell && let Some(c) = creeper {
+                    c.swell_target = None;
+                    if c.swell_dir != -1 {
+                        c.swell_dir = -1;
+                        meta_updates.push((DATA_CREEPER_SWELL_DIR, EntityDataValue::VarInt(-1)));
+                    }
                 }
                 if stopped_combat {
                     core.attack_goal_ticks = 0;
@@ -1610,6 +1623,15 @@ impl ServerLevel {
                             z.spear = Default::default();
                         }
                     }
+                    MobGoal::CreeperSwell => {
+                        if let Some(mut creeper) = self.entities.get_comp_mut::<CreeperState>(id) {
+                            creeper.swell_target = if started {
+                                self.mob_target(id).flatten()
+                            } else {
+                                None
+                            };
+                        }
+                    }
                     MobGoal::AvoidEntity(_) if started => look.escape = escape.get(),
                     MobGoal::RandomStroll if farm_or_hostile => {
                         look.stroll = if started { stroll.get() } else { None };
@@ -2048,18 +2070,13 @@ impl ServerLevel {
                     .await;
             }
 
-            // Ignition is part of Creeper.tick, independent of awareness and NoAI.
-            let ignited = mob_kind == MobKind::Creeper
-                && self
-                    .entities
-                    .get_comp::<CreeperState>(mob_id)
-                    .is_some_and(|c| c.ignited);
-            if ignited
+            // Creeper.tick consumes the previous direction before super.tick runs AI.
+            // Forced ignition overrides it even on unaware and NoAI creepers.
+            if mob_kind == MobKind::Creeper
                 && self.advance_creeper_fuse(
                     mob_id,
                     &dim_id,
                     mob_pos,
-                    true,
                     &mut metadata_broadcasts,
                     &mut explosions,
                 )
@@ -2530,22 +2547,16 @@ impl ServerLevel {
             if !brain_driven {
                 let (can_swell, avoid_ocelot, avoid_cat) =
                     if mob_kind == crate::entity::MobKind::Creeper {
-                        let was_swelling = self
-                            .entities
-                            .get_comp::<CreeperState>(mob_id)
-                            .is_some_and(|c| c.swell_dir == 1);
-                        let can_swell = ignited
-                            || nearest.is_some_and(|(tid, tpos)| {
-                                let distance = mob_pos.distance_squared(tpos);
-                                if distance > 49.0 || (distance >= 9.0 && !was_swelling) {
-                                    return false;
-                                }
-                                let target_eye = self.target_eye(tid, tpos);
-                                let cache = dim_cache.for_dim(&dim_id);
-                                sensing.has_line_of_sight(tid, || {
-                                    mob_has_line_of_sight_cached(cache, eye, target_eye)
-                                })
-                            });
+                        // SwellGoal checks sight in tick, after locking MOVE and capturing its target.
+                        let can_swell =
+                            self.entities
+                                .get_comp::<CreeperState>(mob_id)
+                                .is_some_and(|c| {
+                                    swell_can_use(
+                                        c.swell_dir,
+                                        nearest.map(|(_, p)| mob_pos.distance_squared(p)),
+                                    )
+                                });
                         let mut feline_visible = |fid: EntityId, fpos: Vec3| {
                             if self.ai_allies(mob_id, fid) {
                                 return false;
@@ -2704,16 +2715,12 @@ impl ServerLevel {
                     );
                 } else if mob_kind == crate::entity::MobKind::Creeper && action_state.creeper_swell
                 {
-                    let target_eye = nearest.map(|(tid, tpos)| self.target_eye(tid, tpos));
                     if let Some((nav, controls)) = self
                         .entities
                         .query_handle_mut::<(&mut MobNavigation, &mut MobControls)>(mob_handle)
                     {
                         nav.stop();
                         controls.move_control.set_wait();
-                        if let Some(target_eye) = target_eye {
-                            controls.look_control.set_look_at(target_eye, 30.0, 30.0);
-                        }
                     }
                     skip_navigation = true;
                 } else if action_state.idle_goal == Some(MobGoal::FleeSun) {
@@ -3623,18 +3630,16 @@ impl ServerLevel {
                 }
             }
             if mob_kind == crate::entity::MobKind::Creeper
-                && (ignited
-                    || self.tick_creeper_swell(
-                        mob_id,
-                        &dim_id,
-                        mob_pos,
-                        eye,
-                        action_state.creeper_swell.then_some(nearest).flatten(),
-                        dim_cache.for_dim(&dim_id),
-                        sensing,
-                        &mut metadata_broadcasts,
-                        &mut explosions,
-                    ))
+                && action_state.creeper_swell
+                && self.tick_creeper_swell(
+                    mob_id,
+                    &dim_id,
+                    mob_pos,
+                    eye,
+                    dim_cache.for_dim(&dim_id),
+                    sensing,
+                    &mut metadata_broadcasts,
+                )
             {
                 if let Some((velocity, controls)) = self
                     .entities
@@ -4587,8 +4592,7 @@ impl ServerLevel {
                 .is_none_or(|p| matches!(p.game_mode, GameMode::Survival | GameMode::Adventure))
     }
 
-    /// Evaluates Creeper swell & fuse countdown via native [`CreeperState`].
-    /// Returns `true` when the creeper is swelling or detonating (halting navigation).
+    /// SwellGoal.tick chooses the direction for the next Creeper.tick.
     #[allow(clippy::too_many_arguments)]
     fn tick_creeper_swell(
         &mut self,
@@ -4596,35 +4600,64 @@ impl ServerLevel {
         dim_id: &str,
         mob_pos: Vec3,
         eye: Vec3,
-        target: Option<(EntityId, Vec3)>,
         cache: &mut OwnedChunkReadCache,
         sensing: &mut MobSensing,
         metadata_broadcasts: &mut Vec<MetadataBroadcast>,
-        explosions: &mut Vec<(String, EntityId, Vec3, f32)>,
     ) -> bool {
-        let was_swelling = self
+        let target = self
             .entities
             .get_comp::<CreeperState>(mob_id)
-            .is_some_and(|c| c.swell_dir == 1);
-        let can_swell = target.is_some_and(|(target_id, target_pos)| {
-            let distance = mob_pos.distance_squared(target_pos);
-            if distance > 49.0 || (distance >= 9.0 && !was_swelling) {
+            .and_then(|c| c.swell_target);
+        let can_swell = target.is_some_and(|target_id| {
+            let mut query = self.entities.query_one::<(
+                &EntityIdentity,
+                &Transform,
+                &LivingStats,
+                Option<&PlayerState>,
+            )>(target_id);
+            let Ok((ident, tf, stats, player)) = query.get() else {
                 return false;
-            }
-            let target_eye = self.target_eye(target_id, target_pos);
-            sensing.has_line_of_sight(target_id, || {
-                mob_has_line_of_sight_cached(cache, eye, target_eye)
-            })
+            };
+            swell_in_reach(
+                mob_pos.distance_squared(tf.position),
+                !stats.dead && stats.health > 0.,
+                ident.dimension == dim_id
+                    && player.is_none_or(|p| {
+                        !matches!(p.game_mode, GameMode::Creative | GameMode::Spectator)
+                    }),
+                || {
+                    sensing.has_line_of_sight(target_id, || {
+                        mob_has_line_of_sight_cached(
+                            cache,
+                            eye,
+                            self.target_eye(target_id, tf.position),
+                        )
+                    })
+                },
+            )
         });
-        self.advance_creeper_fuse(
-            mob_id,
-            dim_id,
-            mob_pos,
-            can_swell,
-            metadata_broadcasts,
-            explosions,
-        );
+        if let Some(c) = self.entities.query_one_mut::<&mut CreeperState>(mob_id) {
+            Self::set_swell_direction(c, mob_id, dim_id, can_swell, metadata_broadcasts);
+        }
         can_swell
+    }
+
+    fn set_swell_direction(
+        creeper: &mut CreeperState,
+        mob_id: EntityId,
+        dim_id: &str,
+        can_swell: bool,
+        metadata_broadcasts: &mut Vec<MetadataBroadcast>,
+    ) {
+        let direction = if can_swell { 1 } else { -1 };
+        if creeper.swell_dir != direction {
+            creeper.swell_dir = direction;
+            metadata_broadcasts.push((
+                dim_id.to_owned(),
+                mob_id,
+                vec![(DATA_CREEPER_SWELL_DIR, EntityDataValue::VarInt(direction))],
+            ));
+        }
     }
 
     pub(super) fn creeper_sound(&self, dim: &str, pos: Vec3, name: &str, pitch: f32) {
@@ -4654,42 +4687,33 @@ impl ServerLevel {
         mob_id: EntityId,
         dim_id: &str,
         mob_pos: Vec3,
-        can_swell: bool,
         metadata_broadcasts: &mut Vec<MetadataBroadcast>,
         explosions: &mut Vec<(String, EntityId, Vec3, f32)>,
     ) -> bool {
-        if can_swell
-            && self
-                .entities
-                .get_comp::<CreeperState>(mob_id)
-                .is_some_and(|c| c.fuse == 0)
-        {
-            self.creeper_sound(dim_id, mob_pos, "minecraft:entity.creeper.primed", 0.5);
-        }
-        let direction = if can_swell { 1 } else { -1 };
         if let Some(creeper) = self.entities.query_one_mut::<&mut CreeperState>(mob_id) {
-            if creeper.swell_dir != direction {
-                creeper.swell_dir = direction;
-                metadata_broadcasts.push((
+            if creeper.ignited {
+                Self::set_swell_direction(creeper, mob_id, dim_id, true, metadata_broadcasts);
+            }
+            let can_swell = creeper.swell_dir > 0;
+            let primed = can_swell && creeper.fuse == 0;
+            creeper.fuse = if can_swell {
+                creeper.fuse.saturating_add(1)
+            } else {
+                creeper.fuse.saturating_sub(1)
+            };
+            let detonated = creeper.fuse >= creeper.max_fuse;
+            if detonated {
+                explosions.push((
                     dim_id.to_owned(),
                     mob_id,
-                    vec![(DATA_CREEPER_SWELL_DIR, EntityDataValue::VarInt(direction))],
+                    mob_pos,
+                    f32::from(creeper.explosion_radius) * if creeper.powered { 2. } else { 1. },
                 ));
             }
-            if can_swell {
-                creeper.fuse = creeper.fuse.saturating_add(1);
-                if creeper.fuse >= creeper.max_fuse {
-                    explosions.push((
-                        dim_id.to_owned(),
-                        mob_id,
-                        mob_pos,
-                        f32::from(creeper.explosion_radius) * if creeper.powered { 2. } else { 1. },
-                    ));
-                    return true;
-                }
-            } else {
-                creeper.fuse = creeper.fuse.saturating_sub(1);
+            if primed {
+                self.creeper_sound(dim_id, mob_pos, "minecraft:entity.creeper.primed", 0.5);
             }
+            return detonated;
         }
         false
     }
@@ -5910,6 +5934,31 @@ mod navigation_tests {
                 _ => PathBlock::Ordinary,
             };
             assert_eq!(path_block(state), expected, "state {state}");
+        }
+    }
+
+    #[test]
+    fn swell_replays_patched_paper() {
+        for row in include_str!("../../../tests/fixtures/ai/swell.txt").lines() {
+            let v: Vec<_> = row.split_whitespace().collect();
+            let distance = v[0].parse::<f64>().unwrap().powi(2);
+            let flags = v[1].parse::<u8>().unwrap();
+            let alive = flags & 2 != 0;
+            assert_eq!(
+                swell_can_use(
+                    if flags & 1 != 0 { 1 } else { -1 },
+                    alive.then_some(distance)
+                ),
+                v[2] == "true",
+                "{row}"
+            );
+            let dir = if swell_in_reach(distance, alive, true, || flags & 4 != 0) {
+                1
+            } else {
+                -1
+            };
+            assert_eq!(dir, v[3].parse::<i32>().unwrap(), "{row}");
+            assert_eq!(swell_can_use(dir, None), v[4] == "true", "{row}");
         }
     }
 

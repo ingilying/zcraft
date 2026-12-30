@@ -17,6 +17,9 @@ import net.minecraft.world.entity.ai.goal.FloatGoal;
 import net.minecraft.world.entity.ai.goal.BreedGoal;
 import net.minecraft.world.entity.ai.goal.TemptGoal;
 import net.minecraft.world.entity.ai.goal.SpearUseGoal;
+import net.minecraft.world.entity.ai.goal.SwellGoal;
+import net.minecraft.world.entity.ai.sensing.Sensing;
+import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.ai.util.RandomPos;
 import net.minecraft.world.entity.ai.goal.LookAtPlayerGoal;
 import net.minecraft.world.entity.ai.goal.RandomLookAroundGoal;
@@ -95,6 +98,7 @@ public class AiRuntimeTrace {
         LookControl looks;
         boolean alive;
         public boolean isAlive() { return alive; }
+        public boolean isDeadOrDying() { return !alive; }
         public LookControl getLookControl() { return looks; }
         RandomSource rng;
         public LivingEntity getControllingPassenger() { return null; }
@@ -282,6 +286,53 @@ public class AiRuntimeTrace {
         protected void breed() { born = true; }
     }
 
+    static class SwellSensing extends Sensing {
+        SwellSensing() { super(null); }
+        boolean visible;
+        public boolean hasLineOfSight(Entity target) { return visible; }
+    }
+
+    static class TestCreeper extends Creeper {
+        TestCreeper() { super(null, null); }
+        int direction;
+        LivingEntity victim;
+        ParentNavigation navigation;
+        SwellSensing sensing;
+        public int getSwellDir() { return direction; }
+        public void setSwellDir(int value) { direction = value; }
+        public LivingEntity getTarget() { return victim; }
+        public Sensing getSensing() { return sensing; }
+        public GroundPathNavigation getNavigation() { return navigation; }
+    }
+
+    static String swell() throws Exception {
+        var lines = new StringBuilder();
+        var mob = fixture(TestCreeper.class);
+        mob.navigation = fixture(ParentNavigation.class);
+        mob.sensing = new SwellSensing();
+        var target = fixture(Body.class);
+        set(Entity.class, mob, "position", Vec3.ZERO);
+        var goal = new SwellGoal(mob);
+        for (double distance : new double[]{2.999, 3, 7, 7.001}) {
+            set(Entity.class, target, "position", new Vec3(distance, 0, 0));
+            for (int flags = 0; flags < 8; flags++) {
+                mob.direction = (flags & 1) != 0 ? 1 : -1;
+                target.alive = (flags & 2) != 0;
+                mob.sensing.visible = (flags & 4) != 0;
+                mob.victim = target;
+                lines.append(distance + " " + flags + " " + goal.canUse());
+                mob.navigation.requested = true;
+                goal.start();
+                if (mob.navigation.requested) throw new AssertionError();
+                mob.victim = null; // A running goal still checks its original target.
+                goal.tick();
+                lines.append(" " + mob.direction + " " + goal.canContinueToUse() + "\n");
+                goal.stop();
+            }
+        }
+        return lines.toString();
+    }
+
     static String temptation() throws Exception {
         var lines = new StringBuilder();
         var cow = fixture(TestCow.class);
@@ -437,6 +488,7 @@ public class AiRuntimeTrace {
         Files.writeString(dir.resolve("looking.txt"), looking());
         Files.writeString(dir.resolve("escape.txt"), escape());
         Files.writeString(dir.resolve("spear.txt"), spear());
+        Files.writeString(dir.resolve("swell.txt"), swell());
         // Bootstrap alone does not load datapack fluid tags.
         var bind = Holder.Reference.class.getDeclaredMethod("bindTags", Collection.class);
         bind.setAccessible(true);
