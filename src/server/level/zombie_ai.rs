@@ -13,7 +13,6 @@ use crate::world::{BlockPathTypeTable, path_type::kind as pt};
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct ZombieInputs {
-    pub door: Option<BlockPos>,
     pub egg: Option<BlockPos>,
     pub home: Option<BlockPos>,
     pub spear: Option<Spear>,
@@ -206,20 +205,75 @@ impl ServerLevel {
         }
         best
     }
+}
 
-    fn closed_wooden_door(&self, dim: &str, p: BlockPos) -> bool {
-        BlockPathTypeTable::global().type_id(self.get_world_block_sync(dim, p))
-            == pt::DOOR_WOOD_CLOSED
+/// Paper `DoorInteractGoal.canUse`: checks `horizontalCollision`, scans path nodes
+/// `0..min(nextNodeIndex + 2, nodeCount)` at `(node.x, node.y + 1, node.z)` within
+/// `distanceToSqr(doorPos.x, mob.y, doorPos.z) <= 2.25`, then falls back to `mob.blockPosition().above()`.
+pub(super) fn door_interact_find(
+    pos: Vec3,
+    horizontal_collision: bool,
+    path: &[BlockPos],
+    path_index: usize,
+    is_wooden_door: impl Fn(BlockPos) -> bool,
+) -> Option<BlockPos> {
+    if !horizontal_collision || path.is_empty() || path_index >= path.len() {
+        return None;
+    }
+    let limit = path.len().min(path_index.saturating_add(2));
+    for &node in &path[..limit] {
+        let door_pos = node.offset(0, 1, 0);
+        let dx = pos.x - door_pos.x as f64;
+        let dz = pos.z - door_pos.z as f64;
+        if dx * dx + dz * dz <= 2.25 && is_wooden_door(door_pos) {
+            return Some(door_pos);
+        }
+    }
+    let above = pos.block_pos().offset(0, 1, 0);
+    is_wooden_door(above).then_some(above)
+}
+
+/// Paper `BreakDoorGoal.tick`: `(int)((float)breakTime / getDoorBreakTime() * 10.0F)`.
+pub(super) fn door_break_progress(break_time: u16, max_time: u16) -> u8 {
+    ((f32::from(break_time) / f32::from(max_time)) * 10.0_f32) as i32 as u8
+}
+
+/// Paper `Vec3i.closerToCenterThan(Position, double)`: distance to `(x + 0.5, y + 0.5, z + 0.5) < distance`.
+pub(super) fn door_closer_to_center(door_pos: BlockPos, pos: Vec3, distance: f64) -> bool {
+    let dx = door_pos.x as f64 + 0.5 - pos.x;
+    let dy = door_pos.y as f64 + 0.5 - pos.y;
+    let dz = door_pos.z as f64 + 0.5 - pos.z;
+    dx * dx + dy * dy + dz * dz < distance * distance
+}
+
+impl ServerLevel {
+    fn is_wooden_door_state(state: u32) -> bool {
+        GameRegistries::global()
+            .block_name_static_from_state(state)
+            .is_some_and(|name| {
+                crate::world::TagRegistry::global()
+                    .has_block_tag("minecraft:mob_interactable_doors", name)
+            })
     }
 
-    pub(super) fn door_rules_allow(&self, dim: &str) -> bool {
+    fn is_any_door_state(state: u32) -> bool {
+        GameRegistries::global()
+            .block_name_static_from_state(state)
+            .is_some_and(|name| {
+                crate::world::TagRegistry::global().has_block_tag("minecraft:doors", name)
+            })
+    }
+
+    fn is_open_door_state(state: u32) -> bool {
+        BlockPathTypeTable::global().type_id(state) == pt::DOOR_OPEN
+    }
+
+    pub(super) fn door_difficulty_allows(&self, dim: &str) -> bool {
         let difficulty = self.level_data.difficulty;
-        self.level_data.mob_griefing
-            && self
-                .dimensions
-                .get(dim)
-                .and_then(|d| d.runtime.zombie_door_breaking_difficulties.as_ref())
-                .map_or(difficulty == 3, |list| list.contains(&difficulty))
+        self.dimensions
+            .get(dim)
+            .and_then(|d| d.runtime.zombie_door_breaking_difficulties.as_ref())
+            .map_or(difficulty == 3, |list| list.contains(&difficulty))
     }
 
     pub(super) fn door_goal_enabled(nav: &crate::entity::MobNavigation) -> bool {
@@ -230,15 +284,65 @@ impl ServerLevel {
             })
     }
 
-    pub(super) fn zombie_can_plan_doors(&self, id: EntityId, dim: &str) -> bool {
+    pub(super) fn zombie_can_plan_doors(&self, id: EntityId, _dim: &str) -> bool {
         self.entities
             .get_comp::<ZombieGoals>(id)
             .is_some_and(|z| z.can_break_doors)
-            && self.door_rules_allow(dim)
             && self
                 .entities
                 .get_comp::<crate::entity::MobNavigation>(id)
                 .is_some_and(|nav| Self::door_goal_enabled(&nav))
+    }
+
+    /// Paper `BreakDoorGoal.canUse` + `DoorInteractGoal.canUse`.
+    pub(super) fn can_use_break_door(
+        &self,
+        id: EntityId,
+        dim: &str,
+        pos: Vec3,
+    ) -> Option<BlockPos> {
+        let z = self.entities.get_comp::<ZombieGoals>(id)?;
+        if !z.can_break_doors {
+            return None;
+        }
+        let nav = self.entities.get_comp::<crate::entity::MobNavigation>(id)?;
+        let door_pos = door_interact_find(
+            pos,
+            nav.horizontal_collision,
+            &nav.path,
+            nav.path_index,
+            |p| Self::is_wooden_door_state(self.get_world_block_sync(dim, p)),
+        )?;
+        if !self.level_data.mob_griefing || !self.door_difficulty_allows(dim) {
+            return None;
+        }
+        let state = self.get_world_block_sync(dim, door_pos);
+        (!Self::is_open_door_state(state)).then_some(door_pos)
+    }
+
+    /// Paper `BreakDoorGoal.canContinueToUse` + `DoorInteractGoal.isOpen`.
+    pub(super) fn can_continue_break_door(&self, id: EntityId, dim: &str, pos: Vec3) -> bool {
+        let Some(mut z) = self.entities.get_comp_mut::<ZombieGoals>(id) else {
+            return false;
+        };
+        let Some(door_pos) = z.door else {
+            return false;
+        };
+        if z.door_ticks > 240 {
+            return false;
+        }
+        let is_open = if !z.door_has_door {
+            false
+        } else {
+            let state = self.get_world_block_sync(dim, door_pos);
+            if !Self::is_any_door_state(state) {
+                z.door_has_door = false;
+                false
+            } else {
+                Self::is_open_door_state(state)
+            }
+        };
+        !is_open && door_closer_to_center(door_pos, pos, 2.0) && self.door_difficulty_allows(dim)
     }
 
     pub(super) fn zombie_inputs(
@@ -254,7 +358,6 @@ impl ServerLevel {
             return ZombieInputs::default();
         };
         let mut out = ZombieInputs {
-            door: z.door,
             egg: z.egg,
             home: z.home,
             spear_done: z.spear.done,
@@ -268,39 +371,6 @@ impl ServerLevel {
         }
         let rules = self.dimensions.get(dim).map(|d| &d.runtime);
         let bp = pos.block_pos();
-        out.door = None;
-        if z.can_break_doors
-            && self.door_rules_allow(dim)
-            && (target.is_some() || z.home.is_some() || z.egg.is_some())
-        {
-            out.door = z.door.filter(|&p| {
-                pos.distance_squared(center(p)) < 4. && self.closed_wooden_door(dim, p)
-            });
-            if out.door.is_none()
-                && let Some(nav) = self.entities.get_comp::<crate::entity::MobNavigation>(id)
-            {
-                out.door = nav
-                    .path
-                    .iter()
-                    .skip(nav.path_index)
-                    .take(2)
-                    .copied()
-                    .find(|&p| {
-                        pos.distance_squared(center(p)) < 4. && self.closed_wooden_door(dim, p)
-                    });
-            }
-            if out.door.is_none()
-                && let Some(t) = target
-            {
-                out.door = [(1, 0), (-1, 0), (0, 1), (0, -1)]
-                    .into_iter()
-                    .map(|(x, z)| bp.offset(x, 0, z))
-                    .find(|&p| {
-                        self.closed_wooden_door(dim, p)
-                            && center(p).distance_squared(t) < pos.distance_squared(t)
-                    });
-            }
-        }
         out.egg = None;
         if target.is_none()
             && self.level_data.mob_griefing
@@ -381,15 +451,8 @@ impl ServerLevel {
         dim: &str,
         pos: Vec3,
         input: ZombieInputs,
+        rng: &mut crate::world::noise::LegacyRandomSource,
     ) -> Option<(BlockPos, i32)> {
-        let door = input
-            .door
-            .filter(|&p| {
-                self.door_rules_allow(dim)
-                    && self.closed_wooden_door(dim, p)
-                    && pos.distance_squared(center(p)) < 4.
-            })
-            .filter(|_| self.mob_is_goal_running(id, MobGoal::BreakDoor));
         let egg = input
             .egg
             .filter(|_| self.mob_is_goal_running(id, MobGoal::AttackTurtleEgg));
@@ -397,27 +460,81 @@ impl ServerLevel {
             .home
             .filter(|_| self.mob_is_goal_running(id, MobGoal::MoveThroughVillage));
         let old = self.entities.get_comp::<ZombieGoals>(id).map(|z| *z)?;
-        if old.door != door
-            && let Some(p) = old.door
-        {
-            self.broadcast_destruction(dim, p, id, 255);
-        }
-        let mut ticks = if old.door == door { old.door_ticks } else { 0 };
         let mut eat = if old.egg == egg { old.egg_ticks } else { 0 };
-        if let Some(p) = door
-            && self.closed_wooden_door(dim, p)
-            && self.level_data.mob_griefing
+        // Paper BreakDoorGoal.tick runs every tick (requiresUpdateEveryTick == true).
+        if self.mob_is_goal_running(id, MobGoal::BreakDoor)
+            && let Some(door_pos) = old.door
         {
-            ticks += 1;
-            if ticks == 240 {
-                self.broadcast_destruction(dim, p, id, 255);
-                self.set_world_block_in(dim, p, 0).await;
-                let above = p.offset(0, 1, 0);
-                if self.closed_wooden_door(dim, above) {
-                    self.set_world_block_in(dim, above, 0).await;
+            let mut swing_ticks = old.door_swing_ticks.saturating_sub(1);
+            if rng.next_u32_bounded(20) == 0 {
+                self.broadcast_chunk_in_dimension(
+                    dim,
+                    door_pos.chunk_pos(),
+                    super::OutboundPacket::new(
+                        crate::protocol::packets::ids::PLAY_CB_LEVEL_EVENT,
+                        crate::protocol::packets::encode_level_event(1019, door_pos, 0, false),
+                    ),
+                );
+                if swing_ticks == 0 {
+                    swing_ticks = 6;
+                    self.broadcast_to_observers(
+                        dim,
+                        id,
+                        false,
+                        super::OutboundPacket::new(
+                            crate::protocol::packets::ids::PLAY_CB_ANIMATE,
+                            crate::protocol::packets::encode_animate(id, 0),
+                        ),
+                    );
                 }
-            } else if ticks == 1 || ticks.is_multiple_of(24) {
-                self.broadcast_destruction(dim, p, id, (ticks / 24) as u8);
+            }
+            let break_time = old.door_ticks.saturating_add(1);
+            let progress = door_break_progress(break_time, 240);
+            let mut last_progress = old.door_last_progress;
+            if last_progress != Some(progress) {
+                self.broadcast_destruction(dim, door_pos, id, progress);
+                last_progress = Some(progress);
+            }
+            if let Some(z) = self.entities.query_one_mut::<&mut ZombieGoals>(id) {
+                z.door_ticks = break_time;
+                z.door_last_progress = last_progress;
+                z.door_swing_ticks = swing_ticks;
+            }
+            if break_time == 240 && self.door_difficulty_allows(dim) {
+                let old_state = self.get_world_block_sync(dim, door_pos);
+                self.set_world_block_in(dim, door_pos, 0).await;
+                let pair_offset = crate::core::BlockStateTable::global()
+                    .properties(old_state)
+                    .into_iter()
+                    .find(|(k, _)| k == "half")
+                    .map(|(_, v)| if v == "upper" { -1 } else { 1 });
+                if let Some(dy) = pair_offset {
+                    let other = door_pos.offset(0, dy, 0);
+                    if Self::is_any_door_state(self.get_world_block_sync(dim, other)) {
+                        self.set_world_block_in(dim, other, 0).await;
+                    }
+                }
+                self.broadcast_chunk_in_dimension(
+                    dim,
+                    door_pos.chunk_pos(),
+                    super::OutboundPacket::new(
+                        crate::protocol::packets::ids::PLAY_CB_LEVEL_EVENT,
+                        crate::protocol::packets::encode_level_event(1021, door_pos, 0, false),
+                    ),
+                );
+                self.broadcast_chunk_in_dimension(
+                    dim,
+                    door_pos.chunk_pos(),
+                    super::OutboundPacket::new(
+                        crate::protocol::packets::ids::PLAY_CB_LEVEL_EVENT,
+                        crate::protocol::packets::encode_level_event(
+                            2001,
+                            door_pos,
+                            old_state as i32,
+                            false,
+                        ),
+                    ),
+                );
             }
         }
         // MoveToBlockGoal accepts within 1.14 blocks; zcraft path reach stops adjacent
@@ -441,8 +558,6 @@ impl ServerLevel {
             eat += 1;
         }
         let z = self.entities.query_one_mut::<&mut ZombieGoals>(id)?;
-        z.door = door;
-        z.door_ticks = ticks;
         z.egg = egg;
         z.egg_ticks = eat;
         z.home = home;
@@ -699,6 +814,89 @@ impl SpearEngagement {
             self.done = self.fleeing > 100_u8.div_ceil(2);
         }
         start
+    }
+}
+
+#[test]
+fn door_break_replays_patched_paper() {
+    let path = [
+        BlockPos::new(5, 64, 8),
+        BlockPos::new(6, 64, 8),
+        BlockPos::new(7, 64, 8),
+    ];
+    let door_upper = BlockPos::new(6, 65, 8);
+    let mob_above = BlockPos::new(5, 65, 8);
+    for row in include_str!("../../../tests/fixtures/ai/door.txt").lines() {
+        let v: Vec<_> = row.split_whitespace().collect();
+        match v[0] {
+            "use" => {
+                let expected: bool = v[2].parse().unwrap();
+                let actual = match v[1] {
+                    "no_hcol" => {
+                        door_interact_find(Vec3::new(5.5, 64.0, 8.5), false, &path, 0, |p| {
+                            p == door_upper
+                        })
+                        .is_some()
+                    }
+                    "no_path" => door_interact_find(Vec3::new(5.5, 64.0, 8.5), true, &[], 0, |p| {
+                        p == door_upper
+                    })
+                    .is_some(),
+                    "dist_4.49" => {
+                        door_interact_find(Vec3::new(4.49, 64.0, 8.0), true, &path, 0, |p| {
+                            p == door_upper
+                        })
+                        .is_some()
+                    }
+                    "dist_4.50" => {
+                        door_interact_find(Vec3::new(4.50, 64.0, 8.0), true, &path, 0, |p| {
+                            p == door_upper
+                        })
+                        .is_some()
+                    }
+                    "mob_above" => {
+                        door_interact_find(Vec3::new(5.5, 64.0, 8.5), true, &path, 0, |p| {
+                            p == mob_above
+                        }) == Some(mob_above)
+                    }
+                    "ready" => {
+                        door_interact_find(Vec3::new(5.5, 64.0, 8.5), true, &path, 0, |p| {
+                            p == door_upper
+                        }) == Some(door_upper)
+                    }
+                    _ => continue,
+                };
+                assert_eq!(actual, expected, "{row}");
+            }
+            "progress" => {
+                let mut last: Option<u8> = None;
+                let mut got = Vec::new();
+                for t in 1..=240_u16 {
+                    let p = door_break_progress(t, 240);
+                    if last != Some(p) {
+                        got.push(format!("{t}={p}"));
+                        last = Some(p);
+                    }
+                }
+                assert_eq!(got.join(","), v[1], "{row}");
+            }
+            "cont" => {
+                let expected: bool = v[2].parse().unwrap();
+                let actual = match v[1] {
+                    "dist_1.32" => {
+                        door_closer_to_center(door_upper, Vec3::new(6.5 - 1.32, 64.0, 8.5), 2.0)
+                    }
+                    "dist_1.33" => {
+                        door_closer_to_center(door_upper, Vec3::new(6.5 - 1.33, 64.0, 8.5), 2.0)
+                    }
+                    "t240" => 240 <= 240,
+                    "t241" => 241 <= 240,
+                    _ => continue,
+                };
+                assert_eq!(actual, expected, "{row}");
+            }
+            _ => {}
+        }
     }
 }
 

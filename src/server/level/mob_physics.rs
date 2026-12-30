@@ -58,6 +58,7 @@ impl ServerLevel {
                             effects,
                             mount,
                             controls,
+                            nav,
                         )) = self.entities.query_one_mut::<(
                             &Collider,
                             &mut Transform,
@@ -68,6 +69,7 @@ impl ServerLevel {
                             Option<&mut super::effects::MobMotionEffects>,
                             Option<&crate::entity::MobMount>,
                             Option<&mut crate::entity::MobControls>,
+                            Option<&mut crate::entity::MobNavigation>,
                         )>(id)
                         else {
                             continue;
@@ -115,10 +117,13 @@ impl ServerLevel {
                         if is_passenger {
                             velocity.0 = Vec3::ZERO;
                             living.fall_distance = 0.0;
+                            if let Some(nav) = nav {
+                                nav.horizontal_collision = false;
+                            }
                         } else if !core.no_ai
                             && core.mob_kind.entity_type_name() != "minecraft:ender_dragon"
                         {
-                            step_mob_inner(
+                            let horiz = step_mob_inner(
                                 cache,
                                 id,
                                 *col,
@@ -131,6 +136,9 @@ impl ServerLevel {
                                 air_hovers,
                                 &mut fall_damage,
                             );
+                            if let Some(nav) = nav {
+                                nav.horizontal_collision = horiz;
+                            }
                             if let Some(controls) = controls {
                                 let old_body_yaw = controls.body_yaw;
                                 let old_head_yaw = controls.head_yaw;
@@ -297,13 +305,13 @@ fn step_mob_inner(
     mut living: Option<&mut LivingStats>,
     air_no_gravity: bool,
     fall_damage: &mut Vec<(EntityId, f32)>,
-) {
+) -> bool {
     let old_pos = tf.position;
     let feet_bp = old_pos.block_pos();
     // Do not integrate gravity or move mobs in unloaded chunks (`get_block` returns air there).
     if !cache.is_loaded(feet_bp.chunk_pos()) {
         velocity.0 = Vec3::ZERO;
-        return;
+        return false;
     }
 
     let nav = navigation_kind(kind);
@@ -494,7 +502,7 @@ fn step_mob_inner(
     // Refuse to cross into an unloaded chunk so active mobs near view borders cannot drop out.
     if !cache.is_loaded(new_pos.block_pos().chunk_pos()) {
         velocity.0 = Vec3::ZERO;
-        return;
+        return false;
     }
 
     let moved = Vec3::new(
@@ -652,6 +660,7 @@ fn step_mob_inner(
         tf.on_ground = on_ground;
         tf.dirty = true;
     }
+    res.horizontal_collision
 }
 
 fn touches_wall(cache: &mut OwnedChunkReadCache, feet: BlockPos) -> bool {

@@ -1,0 +1,20 @@
+use no_hcol false
+use no_path false
+use dist_4.49 false
+use dist_4.50 true
+use no_grief false
+use normal false
+use open_oak false
+use closed_iron false
+use mob_above true
+use ready true
+progress 1=0,24=1,48=2,72=3,96=4,120=5,144=6,168=7,192=8,216=9,240=10
+knocks 12
+cont dist_1.32 true
+cont dist_1.33 false
+cont normal false
+cont open false
+cont air true
+cont t240 true
+cont t241 false
+stop prog:-1:6,65,8

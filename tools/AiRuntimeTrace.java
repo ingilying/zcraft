@@ -14,6 +14,7 @@ import net.minecraft.world.entity.ai.Brain;
 import net.minecraft.world.entity.ai.control.JumpControl;
 import net.minecraft.world.entity.ai.control.LookControl;
 import net.minecraft.world.entity.ai.goal.AvoidEntityGoal;
+import net.minecraft.world.entity.ai.goal.BreakDoorGoal;
 import net.minecraft.world.entity.ai.goal.FleeSunGoal;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
 import net.minecraft.world.entity.ai.goal.MeleeAttackGoal;
@@ -912,6 +913,161 @@ public class AiRuntimeTrace {
         return lines.toString();
     }
 
+    static class DoorLevel extends ServerLevel {
+        DoorLevel() { super(null, null, null, null, null, null, false, 0L, null, false, null, null, null, null, null, null); }
+        final Map<BlockPos, net.minecraft.world.level.block.state.BlockState> blocks = new HashMap<>();
+        net.minecraft.world.Difficulty diff = net.minecraft.world.Difficulty.HARD;
+        boolean mobGriefing = true;
+        final List<String> events = new ArrayList<>();
+        public net.minecraft.world.level.block.state.BlockState getBlockState(BlockPos pos) {
+            return blocks.getOrDefault(pos, Blocks.AIR.defaultBlockState());
+        }
+        public net.minecraft.world.Difficulty getDifficulty() { return diff; }
+        public net.minecraft.world.level.gamerules.GameRules getGameRules() {
+            var rules = new net.minecraft.world.level.gamerules.GameRules(
+                net.minecraft.world.flag.FeatureFlags.VANILLA_SET);
+            rules.set(net.minecraft.world.level.gamerules.GameRules.MOB_GRIEFING, mobGriefing, null);
+            return rules;
+        }
+        public void levelEvent(int type, BlockPos pos, int data) {
+            events.add("ev:" + type + ":" + pos.getX() + "," + pos.getY() + "," + pos.getZ());
+        }
+        public void destroyBlockProgress(int id, BlockPos pos, int progress) {
+            events.add("prog:" + progress + ":" + pos.getX() + "," + pos.getY() + "," + pos.getZ());
+        }
+    }
+
+    static class DoorNav extends GroundPathNavigation {
+        DoorNav() { super(null, null); }
+        Path currentPath;
+        public Path getPath() { return currentPath; }
+    }
+
+    static class DoorZombie extends Zombie {
+        DoorZombie() { super(null, null); }
+        DoorNav nav;
+        RandomSource rng;
+        boolean swung;
+        public GroundPathNavigation getNavigation() { return nav; }
+        public RandomSource getRandom() { return rng; }
+        public boolean isSwinging() { return false; }
+        public void swingForAttack(net.minecraft.world.InteractionHand hand) { swung = true; }
+        public net.minecraft.world.InteractionHand getUsedItemHand() {
+            return net.minecraft.world.InteractionHand.MAIN_HAND;
+        }
+    }
+
+    static String door() throws Exception {
+        var level = fixture(DoorLevel.class);
+        set(DoorLevel.class, level, "blocks", new HashMap<>());
+        set(DoorLevel.class, level, "events", new ArrayList<>());
+        level.diff = net.minecraft.world.Difficulty.HARD;
+        level.mobGriefing = true;
+
+        var zombie = fixture(DoorZombie.class);
+        zombie.nav = fixture(DoorNav.class);
+        zombie.rng = RandomSource.create(1234L);
+        set(Entity.class, zombie, "level", level);
+        set(Entity.class, zombie, "id", 77);
+        set(Entity.class, zombie, "position", new Vec3(5.5, 64.0, 8.5));
+        set(Entity.class, zombie, "blockPosition", new BlockPos(5, 64, 8));
+
+        var closedOak = Blocks.OAK_DOOR.defaultBlockState()
+            .setValue(net.minecraft.world.level.block.DoorBlock.OPEN, false);
+        var openOak = Blocks.OAK_DOOR.defaultBlockState()
+            .setValue(net.minecraft.world.level.block.DoorBlock.OPEN, true);
+        var closedIron = Blocks.IRON_DOOR.defaultBlockState()
+            .setValue(net.minecraft.world.level.block.DoorBlock.OPEN, false);
+        var doorUpper = new BlockPos(6, 65, 8);
+        var path = new Path(
+            List.of(new Node(5, 64, 8), new Node(6, 64, 8), new Node(7, 64, 8)),
+            new BlockPos(7, 64, 8),
+            true
+        );
+
+        var goal = new BreakDoorGoal(zombie, d -> d == net.minecraft.world.Difficulty.HARD);
+        var lines = new StringBuilder();
+
+        // 1. canUse boundary checks
+        level.blocks.put(doorUpper, closedOak);
+        zombie.nav.currentPath = path;
+        zombie.horizontalCollision = false;
+        lines.append("use no_hcol " + goal.canUse() + "\n");
+        zombie.horizontalCollision = true;
+        zombie.nav.currentPath = null;
+        lines.append("use no_path " + goal.canUse() + "\n");
+        zombie.nav.currentPath = path;
+        set(Entity.class, zombie, "position", new Vec3(4.49, 64.0, 8.0));
+        set(Entity.class, zombie, "blockPosition", new BlockPos(4, 64, 8));
+        lines.append("use dist_4.49 " + goal.canUse() + "\n");
+        set(Entity.class, zombie, "position", new Vec3(4.50, 64.0, 8.0));
+        lines.append("use dist_4.50 " + goal.canUse() + "\n");
+        set(Entity.class, zombie, "position", new Vec3(5.5, 64.0, 8.5));
+        set(Entity.class, zombie, "blockPosition", new BlockPos(5, 64, 8));
+        level.mobGriefing = false;
+        lines.append("use no_grief " + goal.canUse() + "\n");
+        level.mobGriefing = true;
+        level.diff = net.minecraft.world.Difficulty.NORMAL;
+        lines.append("use normal " + goal.canUse() + "\n");
+        level.diff = net.minecraft.world.Difficulty.HARD;
+        level.blocks.put(doorUpper, openOak);
+        lines.append("use open_oak " + goal.canUse() + "\n");
+        level.blocks.put(doorUpper, closedIron);
+        lines.append("use closed_iron " + goal.canUse() + "\n");
+        level.blocks.remove(doorUpper);
+        level.blocks.put(new BlockPos(5, 65, 8), closedOak);
+        lines.append("use mob_above " + goal.canUse() + "\n");
+        level.blocks.remove(new BlockPos(5, 65, 8));
+        level.blocks.put(doorUpper, closedOak);
+        lines.append("use ready " + goal.canUse() + "\n");
+
+        // 2. Progress cadence ticks 1..239 + tick 240 progress=10 (diff=NORMAL skips Bukkit event)
+        goal.start();
+        level.events.clear();
+        var progTicks = new StringBuilder();
+        int knocks = 0;
+        for (int t = 1; t <= 240; t++) {
+            if (t == 240) level.diff = net.minecraft.world.Difficulty.NORMAL;
+            level.events.clear();
+            zombie.swung = false;
+            goal.tick();
+            for (String e : level.events) {
+                if (e.startsWith("prog:")) {
+                    if (progTicks.length() > 0) progTicks.append(",");
+                    progTicks.append(t).append("=").append(e.substring(5, e.indexOf(':', 5)));
+                } else if (e.startsWith("ev:1019:")) {
+                    knocks++;
+                    if (!zombie.swung) throw new AssertionError("expected swing on knock");
+                }
+            }
+        }
+        lines.append("progress " + progTicks + "\n");
+        lines.append("knocks " + knocks + "\n");
+
+        // 3. canContinueToUse boundaries (doorUpper center = (6.5, 65.5, 8.5), mob.y = 64.0)
+        level.diff = net.minecraft.world.Difficulty.HARD;
+        set(Entity.class, zombie, "position", new Vec3(6.5 - 1.32, 64.0, 8.5));
+        lines.append("cont dist_1.32 " + goal.canContinueToUse() + "\n");
+        set(Entity.class, zombie, "position", new Vec3(6.5 - 1.33, 64.0, 8.5));
+        lines.append("cont dist_1.33 " + goal.canContinueToUse() + "\n");
+        set(Entity.class, zombie, "position", new Vec3(5.5, 64.0, 8.5));
+        level.diff = net.minecraft.world.Difficulty.NORMAL;
+        lines.append("cont normal " + goal.canContinueToUse() + "\n");
+        level.diff = net.minecraft.world.Difficulty.HARD;
+        level.blocks.put(doorUpper, openOak);
+        lines.append("cont open " + goal.canContinueToUse() + "\n");
+        level.blocks.put(doorUpper, Blocks.AIR.defaultBlockState());
+        lines.append("cont air " + goal.canContinueToUse() + "\n");
+        // breakTime is 240 -> true; tick once to 241 -> false
+        lines.append("cont t240 " + goal.canContinueToUse() + "\n");
+        goal.tick();
+        lines.append("cont t241 " + goal.canContinueToUse() + "\n");
+        level.events.clear();
+        goal.stop();
+        lines.append("stop " + String.join(",", level.events) + "\n");
+        return lines.toString();
+    }
+
     static String grazing() throws Exception {
         var pasture = fixture(Pasture.class);
         var mob = fixture(Grazer.class);
@@ -1182,6 +1338,7 @@ public class AiRuntimeTrace {
         Files.writeString(dir.resolve("melee.txt"), melee());
         Files.writeString(dir.resolve("bow.txt"), bow());
         Files.writeString(dir.resolve("spear_kinetic.txt"), spearKinetic());
+        Files.writeString(dir.resolve("door.txt"), door());
         Files.writeString(dir.resolve("terrain.txt"), lines);
     }
 }

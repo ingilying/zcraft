@@ -5881,8 +5881,26 @@ async fn zombie_door_progress_requires_hard_and_permission() {
             .runtime
             .zombie_door_breaking_difficulties = configured.clone();
         let regs = GameRegistries::global();
+        let states = BlockStateTable::global();
         let stone = regs.block_state_id("minecraft:stone").unwrap();
-        let door_state = regs.block_state_id("minecraft:oak_door").unwrap();
+        let door_lower = states
+            .state_id(
+                "minecraft:oak_door",
+                &[
+                    ("facing".into(), "east".into()),
+                    ("half".into(), "lower".into()),
+                ],
+            )
+            .unwrap();
+        let door_upper = states
+            .state_id(
+                "minecraft:oak_door",
+                &[
+                    ("facing".into(), "east".into()),
+                    ("half".into(), "upper".into()),
+                ],
+            )
+            .unwrap();
         let door = BlockPos::new(6, -48, 8);
         // Without door-aware paths the zombie must stay boxed in beside the door.
         for y in -48..-45 {
@@ -5893,8 +5911,10 @@ async fn zombie_door_progress_requires_hard_and_permission() {
                 level.set_world_block(BlockPos::new(x, y, z), stone).await;
             }
         }
-        level.set_world_block(door, door_state).await;
-        level.set_world_block(door.offset(0, 1, 0), 0).await;
+        level.set_world_block(door, door_lower).await;
+        level
+            .set_world_block(door.offset(0, 1, 0), door_upper)
+            .await;
         level
             .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
             .unwrap();
@@ -5903,6 +5923,7 @@ async fn zombie_door_progress_requires_hard_and_permission() {
             .spawn_mob(MobKind::Zombie, Vec3::new(5.5, -48., 8.5))
             .unwrap();
         let zombie = respawn_zombie(&mut level, spawned, can_break);
+        assert!(level.hurt(zombie, Some(1), DamageKind::Melee, 1.0));
         tick_until_target(&mut level, zombie, 1).await;
         let mut started = None;
         for tick in 0..40 {
@@ -5941,7 +5962,12 @@ async fn zombie_door_progress_requires_hard_and_permission() {
                     .filter(|p| p.id == ids::PLAY_CB_BLOCK_DESTRUCTION)
                     .count();
             }
-            assert_eq!(level.get_world_block(door).await, door_state, "{label}");
+            assert_eq!(level.get_world_block(door).await, door_lower, "{label}");
+            assert_eq!(
+                level.get_world_block(door.offset(0, 1, 0)).await,
+                door_upper,
+                "{label}"
+            );
             assert_eq!(progress, 0, "{label}");
             assert!(!level.mob_is_goal_running(zombie, MobGoal::BreakDoor));
         }
@@ -6621,15 +6647,35 @@ async fn zombie_routes_to_a_closed_door_and_cancels_progress_on_removal() {
     level.set_entity_transform(1, Vec3::new(11.5, -48., 8.5), None, None, true);
     let door = BlockPos::new(7, -48, 8);
     let regs = GameRegistries::global();
-    let wood = regs.block_state_id("minecraft:oak_door").unwrap();
+    let states = BlockStateTable::global();
+    let wood_lower = states
+        .state_id(
+            "minecraft:oak_door",
+            &[
+                ("facing".into(), "east".into()),
+                ("half".into(), "lower".into()),
+            ],
+        )
+        .unwrap();
+    let wood_upper = states
+        .state_id(
+            "minecraft:oak_door",
+            &[
+                ("facing".into(), "east".into()),
+                ("half".into(), "upper".into()),
+            ],
+        )
+        .unwrap();
     let stone = regs.block_state_id("minecraft:stone").unwrap();
     for z in 0..16 {
         for y in -48..=-46 {
             level.set_world_block(BlockPos::new(7, y, z), stone).await;
         }
     }
-    level.set_world_block(door, wood).await;
-    level.set_world_block(door.offset(0, 1, 0), 0).await;
+    level.set_world_block(door, wood_lower).await;
+    level
+        .set_world_block(door.offset(0, 1, 0), wood_upper)
+        .await;
     let id = level
         .spawn_mob(MobKind::Zombie, Vec3::new(3.5, -48., 8.5))
         .unwrap();
@@ -6655,7 +6701,11 @@ async fn zombie_routes_to_a_closed_door_and_cancels_progress_on_removal() {
     for _ in 0..250 {
         level.tick().await;
     }
-    assert_eq!(level.get_world_block(door).await, wood);
+    assert_eq!(level.get_world_block(door).await, wood_lower);
+    assert_eq!(
+        level.get_world_block(door.offset(0, 1, 0)).await,
+        wood_upper
+    );
     assert!(!level.mob_is_goal_running(id, MobGoal::BreakDoor));
 }
 
@@ -7287,5 +7337,172 @@ async fn a4_zombie_spear_pierces_targets_with_mob_reach_and_contact_cooldown() {
         level.entity_health(v_mid).unwrap(),
         10.0,
         "second villager must also be pierced again after the 10-tick contact cooldown"
+    );
+}
+
+#[tokio::test]
+async fn a4_zombie_break_door_requires_collision_and_emits_paper_events() {
+    let (mut level, mut rx) = zombie_scene("DoorObserver").await;
+    level.level_data.difficulty = 3;
+    level.level_data.mob_griefing = true;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(10.5, -48.0, 8.5), None, None, true);
+
+    let regs = GameRegistries::global();
+    let states = BlockStateTable::global();
+    let stone = regs.block_state_id("minecraft:stone").unwrap();
+    let door_lower = states
+        .state_id(
+            "minecraft:oak_door",
+            &[
+                ("facing".into(), "east".into()),
+                ("half".into(), "lower".into()),
+            ],
+        )
+        .unwrap();
+    let door_upper = states
+        .state_id(
+            "minecraft:oak_door",
+            &[
+                ("facing".into(), "east".into()),
+                ("half".into(), "upper".into()),
+            ],
+        )
+        .unwrap();
+    let door_upper_open = states
+        .state_id(
+            "minecraft:oak_door",
+            &[
+                ("facing".into(), "east".into()),
+                ("half".into(), "upper".into()),
+                ("open".into(), "true".into()),
+            ],
+        )
+        .unwrap();
+    let door = BlockPos::new(6, -48, 8);
+    for y in -48..-45 {
+        for z in 7..10 {
+            level.set_world_block(BlockPos::new(6, y, z), stone).await;
+        }
+        for (x, z) in [(4, 8), (5, 7), (5, 9)] {
+            level.set_world_block(BlockPos::new(x, y, z), stone).await;
+        }
+    }
+    level.set_world_block(door, door_lower).await;
+    level
+        .set_world_block(door.offset(0, 1, 0), door_upper)
+        .await;
+
+    let spawned = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(5.5, -48.0, 8.5))
+        .unwrap();
+    let zombie = respawn_zombie(&mut level, spawned, true);
+    assert!(level.hurt(zombie, Some(1), DamageKind::Melee, 1.0));
+    tick_until_target(&mut level, zombie, 1).await;
+    // Wait until zombie walks into the door (`horizontalCollision == true`) and starts BreakDoor.
+    let mut started = false;
+    for _ in 0..40 {
+        level.tick().await;
+        if level.mob_is_goal_running(zombie, MobGoal::BreakDoor) {
+            started = true;
+            break;
+        }
+    }
+    assert!(
+        started,
+        "zombie pressing against 2-block closed wooden door must start BreakDoor"
+    );
+
+    // Part 1: opening the upper half mid-break stops BreakDoor immediately and clears destruction.
+    drain(&mut rx);
+    level
+        .set_world_block(door.offset(0, 1, 0), door_upper_open)
+        .await;
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    assert!(
+        !level.mob_is_goal_running(zombie, MobGoal::BreakDoor),
+        "opening door must stop BreakDoor via !isOpen()"
+    );
+    let cancel_pkts = drain(&mut rx);
+    assert!(
+        cancel_pkts
+            .iter()
+            .any(|p| p.id == ids::PLAY_CB_BLOCK_DESTRUCTION),
+        "stopping BreakDoor must reset block destruction progress"
+    );
+
+    // Part 2: close door again, let full 240-tick break complete, and check events + both halves removed.
+    level
+        .set_world_block(door.offset(0, 1, 0), door_upper)
+        .await;
+    level.set_entity_transform(zombie, Vec3::new(5.5, -48.0, 8.5), None, None, true);
+    let mut restarted = false;
+    for _ in 0..40 {
+        level.tick().await;
+        if level.mob_is_goal_running(zombie, MobGoal::BreakDoor) {
+            restarted = true;
+            break;
+        }
+    }
+    assert!(restarted, "zombie must restart BreakDoor on closed door");
+    drain(&mut rx);
+    let mut saw_knock_1019 = false;
+    let mut saw_crash_1021 = false;
+    let mut saw_destroy_2001 = false;
+    let mut saw_swing = false;
+    let mut progress_pkts = 0usize;
+    for _ in 0..250 {
+        level.tick().await;
+        for pkt in drain(&mut rx) {
+            if pkt.id == ids::PLAY_CB_BLOCK_DESTRUCTION {
+                progress_pkts += 1;
+            } else if pkt.id == ids::PLAY_CB_ANIMATE {
+                saw_swing = true;
+            } else if pkt.id == ids::PLAY_CB_LEVEL_EVENT && pkt.body.len() >= 4 {
+                let ev = i32::from_be_bytes([pkt.body[0], pkt.body[1], pkt.body[2], pkt.body[3]]);
+                if ev == 1019 {
+                    saw_knock_1019 = true;
+                } else if ev == 1021 {
+                    saw_crash_1021 = true;
+                } else if ev == 2001 {
+                    saw_destroy_2001 = true;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        level.get_world_block(door).await,
+        0,
+        "lower door half must be removed"
+    );
+    assert_eq!(
+        level.get_world_block(door.offset(0, 1, 0)).await,
+        0,
+        "upper door half must be removed"
+    );
+    assert!(
+        saw_knock_1019,
+        "must emit LevelEvent.SOUND_ZOMBIE_WOODEN_DOOR (1019)"
+    );
+    assert!(saw_swing, "knock must broadcast PLAY_CB_ANIMATE arm swing");
+    assert!(
+        saw_crash_1021,
+        "break must emit LevelEvent.SOUND_ZOMBIE_DOOR_CRASH (1021)"
+    );
+    assert!(
+        saw_destroy_2001,
+        "break must emit LevelEvent.PARTICLES_AND_SOUND_DESTROY_BLOCK (2001)"
+    );
+    assert!(
+        progress_pkts >= 10,
+        "expected destruction stages 1..=10 + stop reset, got {progress_pkts}"
+    );
+    assert!(
+        !level.mob_is_goal_running(zombie, MobGoal::BreakDoor),
+        "BreakDoor must stop after breakTime exceeds 240"
     );
 }

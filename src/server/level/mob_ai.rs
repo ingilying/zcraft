@@ -190,6 +190,7 @@ struct ActionGoalState {
     panic_start: Option<BlockPos>,
     idle_goal: Option<MobGoal>,
     idle_target: Option<(EntityId, Vec3)>,
+    door_stop: Option<BlockPos>,
 }
 
 fn try_stroll(rng: &mut LegacyRandomSource, no_action: u32) -> bool {
@@ -559,6 +560,15 @@ fn mob_can_occupy_feet_cached(
     body_spec: NavigationBody,
     pos: BlockPos,
 ) -> Option<u32> {
+    mob_can_occupy_feet_with_doors(cache, body_spec, pos, can_open_wooden_door(body_spec.kind))
+}
+
+fn mob_can_occupy_feet_with_doors(
+    cache: &mut OwnedChunkReadCache,
+    body_spec: NavigationBody,
+    pos: BlockPos,
+    allow_wood_doors: bool,
+) -> Option<u32> {
     let feet = cache.get_block(pos);
     let nav = match navigation_kind(body_spec.kind) {
         NavigationKind::Amphibious if path_block(feet) == PathBlock::Water => NavigationKind::Water,
@@ -578,7 +588,7 @@ fn mob_can_occupy_feet_cached(
                 | path_type::DAMAGING
                 | path_type::DOOR_IRON_CLOSED
                 | path_type::LEAVES
-        ) || (pt == path_type::DOOR_WOOD_CLOSED && !can_open_wooden_door(body_spec.kind))
+        ) || (pt == path_type::DOOR_WOOD_CLOSED && !allow_wood_doors)
         {
             return None;
         }
@@ -598,7 +608,6 @@ fn mob_can_occupy_feet_cached(
     let max_z = (body.max_z - 0.001).floor() as i32;
     let min_y = body.min_y.floor() as i32;
     let max_y = (body.max_y - 0.001).floor() as i32;
-    let opens_wood_door = can_open_wooden_door(body_spec.kind);
     for x in min_x..=max_x {
         for z in min_z..=max_z {
             if !cache.is_loaded(BlockPos::new(x, pos.y, z).chunk_pos()) {
@@ -611,7 +620,7 @@ fn mob_can_occupy_feet_cached(
                 } else {
                     cache.get_block(block)
                 };
-                let passable_door = opens_wood_door
+                let passable_door = allow_wood_doors
                     && matches!(
                         path_types.type_id(state),
                         path_type::DOOR_WOOD_CLOSED | path_type::DOOR_OPEN
@@ -1169,6 +1178,8 @@ impl ServerLevel {
             match goal {
                 MobGoal::BreakDoor => {
                     z.door_ticks = 0;
+                    z.door_has_door = false;
+                    z.door_swing_ticks = 0;
                     if let Some(p) = z.door.take() {
                         self.broadcast_destruction(&dim, p, id, 255);
                     }
@@ -1300,7 +1311,6 @@ impl ServerLevel {
             scratch.path_queue.renew(handle, dim, key);
             return;
         }
-        let allow_breaking = self.door_rules_allow(dim);
         let Some((nav, core, tf, collider, zombie)) = self.entities.query_handle_mut::<(
             &mut MobNavigation,
             &MobCore,
@@ -1333,9 +1343,8 @@ impl ServerLevel {
                 .is_running_in(mob_goal_definitions(core.mob_kind), MobGoal::RestrictSun),
             reach,
         );
-        cfg.can_open_doors |= allow_breaking
-            && zombie.is_some_and(|z| z.can_break_doors)
-            && Self::door_goal_enabled(nav);
+        cfg.can_open_doors |=
+            zombie.is_some_and(|z| z.can_break_doors) && Self::door_goal_enabled(nav);
         let start = self.profile.start_path();
         let path = create_mob_path(cache, cfg, goal, scratch);
         self.profile.end_path(start);
@@ -1475,6 +1484,7 @@ impl ServerLevel {
             let shelter = Cell::new(None);
             let escape = Cell::new(None);
             let panic_start = Cell::new(None);
+            let break_door = Cell::new(None);
             let no_action = core.no_action_ticks;
             let baby = age.as_ref().is_some_and(|a| a.is_baby);
             let evaluate = |def: &GoalDefinition<MobGoal>, running: bool| {
@@ -1550,7 +1560,15 @@ impl ServerLevel {
                                     .is_some()
                         }
                     }
-                    MobGoal::BreakDoor => inputs.zombie.door.is_some(),
+                    MobGoal::BreakDoor => {
+                        if running {
+                            self.can_continue_break_door(id, inputs.dim, inputs.pos)
+                        } else {
+                            let found = self.can_use_break_door(id, inputs.dim, inputs.pos);
+                            break_door.set(found);
+                            found.is_some()
+                        }
+                    }
                     MobGoal::SpearUse => {
                         inputs.has_target
                             && inputs.zombie.spear.is_some()
@@ -1854,6 +1872,24 @@ impl ServerLevel {
                     continue;
                 }
                 match d.goal {
+                    MobGoal::BreakDoor => {
+                        if let Some(mut z) = self
+                            .entities
+                            .get_comp_mut::<crate::entity::components::ZombieGoals>(id)
+                        {
+                            if started {
+                                z.door = break_door.get();
+                                z.door_has_door = z.door.is_some();
+                                z.door_ticks = 0;
+                                z.door_swing_ticks = 0;
+                            } else {
+                                state.door_stop = z.door.take();
+                                z.door_has_door = false;
+                                z.door_ticks = 0;
+                                z.door_swing_ticks = 0;
+                            }
+                        }
+                    }
                     MobGoal::SpearUse => {
                         if let Some(mut z) = self
                             .entities
@@ -2943,6 +2979,9 @@ impl ServerLevel {
                     &mut target_random,
                 );
 
+                if let Some(door_pos) = action_state.door_stop {
+                    self.broadcast_destruction(&dim_id, door_pos, mob_id, 255);
+                }
                 if action_state.eat_start || action_state.eat_now {
                     self.sheep_graze(mob_id, &dim_id, mob_pos.block_pos(), action_state.eat_start)
                         .await;
@@ -2962,8 +3001,9 @@ impl ServerLevel {
                 combat_goal = action_state.combat_goal;
 
                 if mob_kind == MobKind::Zombie
-                    && let Some((goal, reach)) =
-                        self.zombie_blocks(mob_id, &dim_id, mob_pos, zombie).await
+                    && let Some((goal, reach)) = self
+                        .zombie_blocks(mob_id, &dim_id, mob_pos, zombie, &mut target_random)
+                        .await
                 {
                     self.tick_block_path(
                         mob_handle,
@@ -3760,10 +3800,14 @@ impl ServerLevel {
                                 mob_pos.y + dy / dist * step_speed,
                                 mob_pos.z + dz / dist * step_speed,
                             );
-                            if mob_can_occupy_feet_cached(
+                            let allow_wood_doors = can_open_wooden_door(mob_kind)
+                                || (mob_kind == MobKind::Zombie
+                                    && self.zombie_can_plan_doors(mob_id, &dim_id));
+                            if mob_can_occupy_feet_with_doors(
                                 dim_cache.for_dim(&dim_id),
                                 body_spec,
                                 navigation_node(probe, nav_kind),
+                                allow_wood_doors,
                             )
                             .is_some()
                             {
@@ -3812,9 +3856,15 @@ impl ServerLevel {
                                 });
                             }
                         }
-                        if let Some(feet_state) =
-                            mob_can_occupy_feet_cached(dim_cache.for_dim(&dim_id), body_spec, wp)
-                        {
+                        let allow_wood_doors = can_open_wooden_door(mob_kind)
+                            || (mob_kind == MobKind::Zombie
+                                && self.zombie_can_plan_doors(mob_id, &dim_id));
+                        if let Some(feet_state) = mob_can_occupy_feet_with_doors(
+                            dim_cache.for_dim(&dim_id),
+                            body_spec,
+                            wp,
+                            allow_wood_doors,
+                        ) {
                             water_landing = path_block(feet_state) == PathBlock::Water;
                             let stuck = self
                                 .entities

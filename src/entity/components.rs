@@ -475,6 +475,8 @@ pub struct MobNavigation {
     pub(crate) inactive_goal_throttle_counter: u32,
     /// Active single-target steering request `(wanted_pos, speed_multiplier)` driven by `navigation.tick()`.
     pub(crate) direct_move: Option<(Vec3, f64)>,
+    /// Paper `Entity.horizontalCollision` from the last physics step.
+    pub(crate) horizontal_collision: bool,
 }
 
 impl MobNavigation {
@@ -1028,7 +1030,10 @@ pub(crate) struct ZombieGoals {
     pub in_water_time: i32,
     pub conversion: Option<i32>,
     pub door: Option<BlockPos>,
+    pub door_has_door: bool,
     pub door_ticks: u16,
+    pub door_last_progress: Option<u8>,
+    pub door_swing_ticks: u8,
     pub egg: Option<BlockPos>,
     pub egg_ticks: u8,
     pub scan_delay: u16,
