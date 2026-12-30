@@ -1,5 +1,8 @@
 //! Zombie-specific block targets, door progress and spear engagement.
-use super::{ServerLevel, brain_ai::is_bed_block};
+use super::{
+    ServerLevel,
+    brain_ai::{is_bed_block, is_bell_block, is_workstation_block},
+};
 use crate::core::{BlockPos, ChunkPos, GameRegistries, Vec3};
 use crate::entity::{
     EntityId, HandEquipment, MemoryModuleType, MemoryValue, MobBrain, MobKind, ai::MobGoal,
@@ -112,6 +115,35 @@ impl ServerLevel {
             == pt::DOOR_WOOD_CLOSED
     }
 
+    pub(super) fn door_rules_allow(&self, dim: &str) -> bool {
+        let difficulty = self.level_data.difficulty;
+        self.level_data.mob_griefing
+            && self
+                .dimensions
+                .get(dim)
+                .and_then(|d| d.runtime.zombie_door_breaking_difficulties.as_ref())
+                .map_or(difficulty == 3, |list| list.contains(&difficulty))
+    }
+
+    pub(super) fn door_goal_enabled(nav: &crate::entity::MobNavigation) -> bool {
+        crate::entity::ai::mob_goal_definitions(MobKind::Zombie)
+            .iter()
+            .any(|def| {
+                def.goal == MobGoal::BreakDoor && nav.removed_goal_slots & (1u16 << def.slot) == 0
+            })
+    }
+
+    pub(super) fn zombie_can_plan_doors(&self, id: EntityId, dim: &str) -> bool {
+        self.entities
+            .get_comp::<ZombieGoals>(id)
+            .is_some_and(|z| z.can_break_doors)
+            && self.door_rules_allow(dim)
+            && self
+                .entities
+                .get_comp::<crate::entity::MobNavigation>(id)
+                .is_some_and(|nav| Self::door_goal_enabled(&nav))
+    }
+
     pub(super) fn zombie_inputs(
         &self,
         id: EntityId,
@@ -137,16 +169,28 @@ impl ServerLevel {
             return out;
         }
         let rules = self.dimensions.get(dim).map(|d| &d.runtime);
-        let difficulty = self.level_data.difficulty;
-        let breaks = rules
-            .and_then(|r| r.zombie_door_breaking_difficulties.as_ref())
-            .map_or(difficulty == 3, |list| list.contains(&difficulty));
         let bp = pos.block_pos();
         out.door = None;
-        if z.can_break_doors && breaks && self.level_data.mob_griefing && target.is_some() {
+        if z.can_break_doors
+            && self.door_rules_allow(dim)
+            && (target.is_some() || z.home.is_some() || z.egg.is_some())
+        {
             out.door = z.door.filter(|&p| {
                 pos.distance_squared(center(p)) < 4. && self.closed_wooden_door(dim, p)
             });
+            if out.door.is_none()
+                && let Some(nav) = self.entities.get_comp::<crate::entity::MobNavigation>(id)
+            {
+                out.door = nav
+                    .path
+                    .iter()
+                    .skip(nav.path_index)
+                    .take(2)
+                    .copied()
+                    .find(|&p| {
+                        pos.distance_squared(center(p)) < 4. && self.closed_wooden_door(dim, p)
+                    });
+            }
             if out.door.is_none()
                 && let Some(t) = target
             {
@@ -185,25 +229,47 @@ impl ServerLevel {
             if let Some(p) = z.home
                 && pos.distance_squared(center(p)) <= 16.
             {
-                z.last_home = Some(p);
+                z.visited.rotate_right(1);
+                z.visited[0] = Some(p);
             }
-            out.home = self
-                .entities
-                .query::<&MobBrain>()
+            let mut residents = self.entities.query::<(
+                &crate::entity::EntityIdentity,
+                &crate::entity::MobCore,
+                &crate::entity::LivingStats,
+                &MobBrain,
+            )>();
+            out.home = residents
                 .iter()
-                .filter_map(|brain| {
-                    let MemoryValue::GlobalPos(home) = brain.get_memory(MemoryModuleType::Home)?
-                    else {
-                        return None;
-                    };
-                    if home.dimension != dim || Some(home.pos) == z.last_home {
+                .filter(|(ident, core, living, _)| {
+                    ident.dimension == dim && core.mob_kind == MobKind::Villager && !living.dead
+                })
+                .flat_map(|(_, _, _, brain)| {
+                    [
+                        MemoryModuleType::Home,
+                        MemoryModuleType::JobSite,
+                        MemoryModuleType::MeetingPoint,
+                    ]
+                    .into_iter()
+                    .filter_map(move |key| {
+                        let MemoryValue::GlobalPos(poi) = brain.get_memory(key)? else {
+                            return None;
+                        };
+                        (poi.dimension == dim).then_some((key, poi.pos))
+                    })
+                })
+                .filter_map(|(key, p)| {
+                    let d = pos.distance_squared(center(p));
+                    if d <= 16. || d > 32. * 32. || z.visited.contains(&Some(p)) {
                         return None;
                     }
-                    let d = pos.distance_squared(center(home.pos));
-                    (d > 16.
-                        && d <= 32. * 32.
-                        && is_bed_block(self.get_world_block_sync(dim, home.pos)))
-                    .then_some((home.pos, d))
+                    let block = self.get_world_block_sync(dim, p);
+                    let valid = match key {
+                        MemoryModuleType::Home => is_bed_block(block),
+                        MemoryModuleType::JobSite => is_workstation_block(block),
+                        MemoryModuleType::MeetingPoint => is_bell_block(block),
+                        _ => false,
+                    };
+                    valid.then_some((p, d))
                 })
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|e| e.0);
@@ -220,6 +286,11 @@ impl ServerLevel {
     ) -> Option<(BlockPos, i32)> {
         let door = input
             .door
+            .filter(|&p| {
+                self.door_rules_allow(dim)
+                    && self.closed_wooden_door(dim, p)
+                    && pos.distance_squared(center(p)) < 4.
+            })
             .filter(|_| self.mob_is_goal_running(id, MobGoal::BreakDoor));
         let egg = input
             .egg

@@ -91,7 +91,7 @@ pub(super) fn is_bed_block(state: u32) -> bool {
         .is_some_and(|n| n.ends_with("_bed"))
 }
 
-fn is_workstation_block(state: u32) -> bool {
+pub(super) fn is_workstation_block(state: u32) -> bool {
     matches!(
         GameRegistries::global().block_name_static_from_state(state),
         Some(
@@ -115,7 +115,7 @@ fn is_workstation_block(state: u32) -> bool {
     )
 }
 
-fn is_bell_block(state: u32) -> bool {
+pub(super) fn is_bell_block(state: u32) -> bool {
     GameRegistries::global().block_name_static_from_state(state) == Some("minecraft:bell")
 }
 

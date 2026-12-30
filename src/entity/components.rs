@@ -985,7 +985,7 @@ pub(crate) struct ZombieGoals {
     pub egg_ticks: u8,
     pub scan_delay: u16,
     pub home: Option<BlockPos>,
-    pub last_home: Option<BlockPos>,
+    pub visited: [Option<BlockPos>; 15],
     pub spear_ticks: u16,
     pub retreat: Option<Vec3>,
 }

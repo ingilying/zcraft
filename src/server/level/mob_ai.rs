@@ -740,7 +740,7 @@ impl ServerLevel {
         id
     }
 
-    /// Equips a mob and immediately switches a skeleton between bow and melee behavior.
+    /// Reassess active bow, spear and melee goals when a mob changes its main hand.
     pub fn set_mob_main_hand(&mut self, id: EntityId, stack: ItemStack) -> bool {
         let Some((dim, needs_insert, unchanged)) = self
             .entities
@@ -791,7 +791,7 @@ impl ServerLevel {
         )>(id)
             && matches!(
                 core.mob_kind,
-                crate::entity::MobKind::Skeleton | crate::entity::MobKind::Illusioner
+                MobKind::Skeleton | MobKind::Illusioner | MobKind::Zombie
             )
         {
             // reassessWeaponGoal removes the old registration immediately, stopping it once
@@ -800,7 +800,12 @@ impl ServerLevel {
             let mut stopped = false;
             core.goal_selector.remove_matching(
                 defs,
-                |d| matches!(d.goal, MobGoal::MeleeChase | MobGoal::RangedBow),
+                |d| {
+                    matches!(
+                        d.goal,
+                        MobGoal::MeleeChase | MobGoal::RangedBow | MobGoal::SpearUse
+                    )
+                },
                 |_| stopped = true,
             );
             if stopped {
@@ -817,6 +822,13 @@ impl ServerLevel {
                     r.bow_strafe_ticks = 0;
                 }
             }
+        }
+        if let Some(z) = self
+            .entities
+            .query_one_mut::<&mut crate::entity::components::ZombieGoals>(id)
+        {
+            z.spear_ticks = 0;
+            z.retreat = None;
         }
         if needs_insert {
             self.entities.insert_one(
@@ -971,7 +983,7 @@ impl ServerLevel {
                             stopped_ranged = true;
                             stopped_combat = true;
                         }
-                        MobGoal::MeleeChase => stopped_combat = true,
+                        MobGoal::MeleeChase | MobGoal::SpearUse => stopped_combat = true,
                         MobGoal::CreeperSwell => stopped_swell = true,
                         _ => {}
                     }
@@ -1036,6 +1048,29 @@ impl ServerLevel {
                             .push((DATA_MOB_FLAGS, EntityDataValue::Byte(core.synced_flags())));
                     }
                 }
+            }
+        }
+        if let Some(z) = self
+            .entities
+            .query_one_mut::<&mut crate::entity::components::ZombieGoals>(id)
+        {
+            match goal {
+                MobGoal::BreakDoor => {
+                    z.door_ticks = 0;
+                    if let Some(p) = z.door.take() {
+                        self.broadcast_destruction(&dim, p, id, 255);
+                    }
+                }
+                MobGoal::SpearUse => {
+                    z.spear_ticks = 0;
+                    z.retreat = None;
+                }
+                MobGoal::MoveThroughVillage => z.home = None,
+                MobGoal::AttackTurtleEgg => {
+                    z.egg = None;
+                    z.egg_ticks = 0;
+                }
+                _ => {}
             }
         }
         if !meta_updates.is_empty()
@@ -1115,10 +1150,14 @@ impl ServerLevel {
             scratch.path_queue.renew(handle, dim, key);
             return;
         }
-        let Some((nav, core, tf, collider)) =
-            self.entities
-                .query_handle_mut::<(&mut MobNavigation, &MobCore, &Transform, &Collider)>(handle)
-        else {
+        let allow_breaking = self.door_rules_allow(dim);
+        let Some((nav, core, tf, collider, zombie)) = self.entities.query_handle_mut::<(
+            &mut MobNavigation,
+            &MobCore,
+            &Transform,
+            &Collider,
+            Option<&crate::entity::components::ZombieGoals>,
+        )>(handle) else {
             return;
         };
         if nav.target_pos == Some(goal) && !nav.delayed_recompute && !nav.is_done() {
@@ -1131,7 +1170,7 @@ impl ServerLevel {
             return;
         }
         let water = body_fluid(collider.bounding_box(tf.position), |p| cache.get_block(p)).water();
-        let cfg = PathEvalConfig::new(
+        let mut cfg = PathEvalConfig::new(
             core.mob_kind,
             *collider,
             tf.position,
@@ -1144,6 +1183,9 @@ impl ServerLevel {
                 .is_running_in(mob_goal_definitions(core.mob_kind), MobGoal::RestrictSun),
             reach,
         );
+        cfg.can_open_doors |= allow_breaking
+            && zombie.is_some_and(|z| z.can_break_doors)
+            && Self::door_goal_enabled(nav);
         let start = self.profile.start_path();
         let path = create_mob_path(cache, cfg, goal, scratch);
         self.profile.end_path(start);
@@ -2747,13 +2789,15 @@ impl ServerLevel {
                         }
                     }
                     if let Some(away) = retreat {
-                        if let Some(nav) = self
-                            .entities
-                            .query_handle_mut::<&mut MobNavigation>(mob_handle)
-                        {
-                            nav.stop();
-                            nav.direct_move = Some((away, 1.));
-                        }
+                        self.tick_block_path(
+                            mob_handle,
+                            away.block_pos(),
+                            &dim_id,
+                            dim_cache.for_dim(&dim_id),
+                            nav_eval,
+                            full_ai,
+                            0,
+                        );
                     } else if handled_ranged {
                         skip_navigation = true;
                     } else if !using_spear
@@ -2831,7 +2875,7 @@ impl ServerLevel {
                                 |p| cache.get_block(p),
                             )
                             .water();
-                            let eval_cfg = PathEvalConfig::new(
+                            let mut eval_cfg = PathEvalConfig::new(
                                 mob_kind,
                                 collider,
                                 mob_pos,
@@ -2843,6 +2887,10 @@ impl ServerLevel {
                                 avoid_sun,
                                 0,
                             );
+                            if mob_kind == MobKind::Zombie {
+                                eval_cfg.can_open_doors =
+                                    self.zombie_can_plan_doors(mob_id, &dim_id);
+                            }
                             let path_start = self.profile.start_path();
                             let path = create_mob_path(cache, eval_cfg, goal_block, nav_eval);
                             self.profile.end_path(path_start);

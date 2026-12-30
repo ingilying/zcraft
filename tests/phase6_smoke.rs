@@ -736,6 +736,8 @@ async fn zombie_prefers_villager_target_over_nearer_golem() {
         level.tick().await;
     }
     assert_eq!(level.mob_is_aggressive(zombie), Some(true));
+    level.remove_entity(villager);
+    tick_until_target(&mut level, zombie, golem).await;
 }
 
 #[tokio::test]
@@ -5933,6 +5935,9 @@ async fn zombie_switches_spear_and_melee() {
     assert!(!level.mob_is_goal_running(zombie, MobGoal::MeleeChase));
     assert_eq!(level.mob_is_aggressive(zombie), Some(true));
     assert!(level.set_mob_main_hand(zombie, ItemStack::empty()));
+    assert!(!level.mob_is_goal_running(zombie, MobGoal::SpearUse));
+    assert_eq!(level.mob_is_aggressive(zombie), Some(false));
+    assert!(level.mob_path(zombie).unwrap().is_empty());
     for _ in 0..2 {
         level.tick().await;
     }
@@ -6082,6 +6087,16 @@ async fn zombie_conversion_counts_eye_submersion_and_resumes_after_reload() {
         level.set_world_block(BlockPos::new(8, y, 8), water).await;
     }
     let mut tag = level.entity_to_nbt(id).unwrap();
+    let mut equipment = zcraft::nbt::NbtCompound::new();
+    equipment.insert(
+        "head",
+        NbtTag::Compound(
+            ItemStack::from_name("minecraft:iron_helmet", 1)
+                .unwrap()
+                .to_nbt(),
+        ),
+    );
+    tag.insert("equipment", NbtTag::Compound(equipment));
     tag.insert("InWaterTime", NbtTag::Int(599));
     level.remove_entity(id);
     assert!(level.spawn_entity_from_nbt(id, &tag));
@@ -6126,6 +6141,7 @@ async fn zombie_conversion_counts_eye_submersion_and_resumes_after_reload() {
     let out = level.entity_to_nbt(drowned[0]).unwrap();
     assert_eq!(out.get_byte("IsBaby"), Some(1));
     assert_eq!(out.get("HandItems"), tag.get("HandItems"));
+    assert_eq!(out.get("equipment"), tag.get("equipment"));
 }
 
 #[tokio::test]
@@ -6418,4 +6434,98 @@ async fn a4_sun_protection_persists_until_helmet_breaks() {
             assert!(level.mob_is_goal_running(id, MobGoal::RestrictSun));
         }
     }
+}
+
+#[tokio::test]
+async fn zombie_validates_occupied_job_and_meeting_sites() {
+    for (memory, block) in [
+        (MemoryModuleType::JobSite, "minecraft:lectern"),
+        (MemoryModuleType::MeetingPoint, "minecraft:bell"),
+    ] {
+        let (mut level, _rx) = zombie_scene("Observer").await;
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+            .unwrap();
+        let p = BlockPos::new(12, -48, 8);
+        let resident = level
+            .spawn_mob(MobKind::Villager, Vec3::new(54.5, -48., 2.5))
+            .unwrap();
+        level.set_mob_no_ai(resident, true);
+        let id = level
+            .spawn_mob(MobKind::Zombie, Vec3::new(4.5, -48., 8.5))
+            .unwrap();
+        level.remove_mob_goal(id, MobGoal::RandomStroll);
+        assert!(level.set_mob_brain_memory(
+            resident,
+            memory,
+            MemoryValue::GlobalPos(GlobalPos::new("minecraft:overworld", p))
+        ));
+        for _ in 0..3 {
+            level.tick().await;
+        }
+        assert!(!level.mob_is_goal_running(id, MobGoal::MoveThroughVillage));
+        level
+            .set_world_block(p, GameRegistries::global().block_state_id(block).unwrap())
+            .await;
+        for _ in 0..3 {
+            level.tick().await;
+        }
+        assert!(
+            level.mob_is_goal_running(id, MobGoal::MoveThroughVillage),
+            "{block}"
+        );
+        level.erase_mob_brain_memory(resident, memory);
+        for _ in 0..3 {
+            level.tick().await;
+        }
+        assert!(!level.mob_is_goal_running(id, MobGoal::MoveThroughVillage));
+    }
+}
+
+#[tokio::test]
+async fn zombie_routes_to_a_closed_door_and_cancels_progress_on_removal() {
+    let (mut level, mut rx) = zombie_scene("Survivor").await;
+    level.level_data.difficulty = 3;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(11.5, -48., 8.5), None, None, true);
+    let door = BlockPos::new(7, -48, 8);
+    let regs = GameRegistries::global();
+    let wood = regs.block_state_id("minecraft:oak_door").unwrap();
+    let stone = regs.block_state_id("minecraft:stone").unwrap();
+    for z in 0..16 {
+        for y in -48..=-46 {
+            level.set_world_block(BlockPos::new(7, y, z), stone).await;
+        }
+    }
+    level.set_world_block(door, wood).await;
+    level.set_world_block(door.offset(0, 1, 0), 0).await;
+    let id = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(3.5, -48., 8.5))
+        .unwrap();
+    respawn_zombie(&mut level, id, true);
+    assert!(level.hurt(id, Some(1), DamageKind::Melee, 1.));
+    let path = tick_until_path(&mut level, id).await;
+    assert!(path.contains(&door), "{path:?}");
+    for _ in 0..80 {
+        level.tick().await;
+        if level.mob_is_goal_running(id, MobGoal::BreakDoor) {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(id, MobGoal::BreakDoor));
+    assert!(level.entity_position(id).unwrap().x < 7.);
+    drain(&mut rx);
+    assert!(level.remove_mob_goal(id, MobGoal::BreakDoor));
+    assert!(
+        drain(&mut rx)
+            .iter()
+            .any(|p| p.id == ids::PLAY_CB_BLOCK_DESTRUCTION)
+    );
+    for _ in 0..250 {
+        level.tick().await;
+    }
+    assert_eq!(level.get_world_block(door).await, wood);
+    assert!(!level.mob_is_goal_running(id, MobGoal::BreakDoor));
 }
