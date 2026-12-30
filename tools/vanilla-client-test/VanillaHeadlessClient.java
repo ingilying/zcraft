@@ -1514,6 +1514,47 @@ public final class VanillaHeadlessClient {
             conn.disconnect(net.minecraft.network.chat.Component.literal("Phase 5 test complete"));
             return;
         }
+        if (scenario.equals("a4")) {
+            for (String kind : List.of("sheep", "creeper")) {
+                boolean sheep = kind.equals("sheep");
+                addEntities.clear();
+                entityDatas.clear();
+                explodes.clear();
+                var tool = sheep ? net.minecraft.world.item.Items.SHEARS : net.minecraft.world.item.Items.FLINT_AND_STEEL;
+                conn.send(new ServerboundSetCreativeModeSlotPacket(36, new net.minecraft.world.item.ItemStack(tool)));
+                conn.send(new ServerboundChatCommandPacket("summon " + kind));
+                awaitChat(chats, "Summoned minecraft:" + kind, 5000);
+                int mob = -1;
+                long until = System.currentTimeMillis() + 5000;
+                while (System.currentTimeMillis() < until) {
+                    var spawn = addEntities.poll(200, TimeUnit.MILLISECONDS);
+                    if (spawn != null && BuiltInRegistries.ENTITY_TYPE.getKey(spawn.getType()).toString().equals("minecraft:" + kind)) {
+                        mob = spawn.getId();
+                        break;
+                    }
+                }
+                if (mob < 0) throw new AssertionError("Missing spawn for " + kind);
+                conn.send(new net.minecraft.network.protocol.game.ServerboundInteractPacket(
+                    mob, net.minecraft.world.InteractionHand.MAIN_HAND, net.minecraft.world.phys.Vec3.ZERO, false));
+                boolean updated = false;
+                until = System.currentTimeMillis() + 5000;
+                while (!updated && System.currentTimeMillis() < until) {
+                    var data = entityDatas.poll(200, TimeUnit.MILLISECONDS);
+                    if (data == null || data.id() != mob) continue;
+                    for (var entry : data.packedItems()) {
+                        if (entry.id() != 18) continue;
+                        updated = sheep ? entry.value() instanceof Byte wool && (wool & 16) != 0
+                                        : Boolean.TRUE.equals(entry.value());
+                    }
+                }
+                if (!updated) throw new AssertionError("Missing interaction metadata for " + kind);
+                if (!sheep && explodes.poll(5, TimeUnit.SECONDS) == null) {
+                    throw new AssertionError("Ignition did not result in a creeper explosion");
+                }
+            }
+            conn.disconnect(net.minecraft.network.chat.Component.literal("A4 test complete"));
+            return;
+        }
         if (scenario.equals("phase6")) {
             runPhase6Scenario(
                 conn,

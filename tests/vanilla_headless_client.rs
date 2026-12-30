@@ -414,6 +414,17 @@ async fn vanilla_minecraft_classes_phase5_components_containers_signs_and_block_
 }
 
 #[tokio::test]
+async fn vanilla_minecraft_classes_a4_shearing_and_ignition() {
+    let cfg = ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        view_distance: 1,
+        online_mode: false,
+        ..Default::default()
+    };
+    run_vanilla_client_against(cfg, "minecraft:stone", "a4").await;
+}
+
+#[tokio::test]
 async fn vanilla_minecraft_classes_phase6_protocol_and_end_dragon() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let vanilla_data = manifest_dir.join("assets/vanilla/26.3/data");
