@@ -4444,6 +4444,17 @@ impl ServerLevel {
                 }
                 continue;
             }
+            if mob_kind == MobKind::Bat {
+                self.tick_bat(
+                    mob_id,
+                    mob_pos,
+                    &dim_id,
+                    &perception,
+                    dim_cache.for_dim(&dim_id),
+                    &mut target_random,
+                );
+                continue;
+            }
             if mob_kind.entity_type_name() == "minecraft:axolotl"
                 && self.tick_axolotl(
                     mob_id,

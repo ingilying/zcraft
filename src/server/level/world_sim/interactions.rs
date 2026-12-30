@@ -642,7 +642,9 @@ impl ServerLevel {
                     .get(state as usize)
                     .copied()
                     .unwrap_or(TriggerBlock::None);
-                if kind != TriggerBlock::None {
+                if kind != TriggerBlock::None
+                    && self.mob_kind(ident.id) != Some(crate::entity::MobKind::Bat)
+                {
                     triggered.push((ident.dimension.clone(), pos, state, kind));
                 }
             }

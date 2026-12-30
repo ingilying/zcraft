@@ -5,8 +5,7 @@ armadillo	brain	-	-	Armadillo.makeBrain	-	-	-	pending	-
 armadillo	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
 axolotl	brain	-	-	Axolotl.makeBrain	-	-	-	pending	-
 axolotl	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
-bat	none	-	-	Bat	-	-	-	pending	-
-bat	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
+bat	none	-	-	Bat	-	-	-	absent	test:a6_bat_matches_dedicated_paper
 bee	goal	0	BeeAttackGoal	Bee.registerGoals:193	MOVE|LOOK	-	-	pending	-
 bee	goal	1	BeeEnterHiveGoal	Bee.registerGoals:194	-	-	-	pending	-
 bee	goal	2	BreedGoal	Bee.registerGoals:195	MOVE|LOOK	-	-	pending	-

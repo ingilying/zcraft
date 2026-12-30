@@ -61,6 +61,7 @@ impl ServerLevel {
                             controls,
                             nav,
                             sulfur_state,
+                            bat,
                         )) = self.entities.query_one_mut::<(
                             &Collider,
                             &mut Transform,
@@ -73,6 +74,7 @@ impl ServerLevel {
                             Option<&mut crate::entity::MobControls>,
                             Option<&mut crate::entity::MobNavigation>,
                             Option<&crate::entity::components::SulfurCubeState>,
+                            Option<&crate::entity::components::BatState>,
                         )>(id)
                         else {
                             continue;
@@ -188,6 +190,17 @@ impl ServerLevel {
                                 {
                                     tf.dirty = true;
                                 }
+                            }
+                        }
+                        // Bat.tick applies this after travel, even with NoAI.
+                        if let Some(bat) = bat {
+                            living.fall_distance = 0.;
+                            if bat.resting() {
+                                velocity.0 = Vec3::ZERO;
+                                tf.position.y = tf.position.y.floor() + 1. - col.height;
+                                tf.dirty |= old_pos != tf.position;
+                            } else {
+                                velocity.0.y *= 0.6;
                             }
                         }
                         grid.moved(
@@ -362,7 +375,12 @@ fn step_mob_inner(
         return false;
     }
 
-    let nav = navigation_kind(kind);
+    // Bat steers its own velocity, then uses LivingEntity.travelInAir.
+    let nav = if kind == crate::entity::MobKind::Bat {
+        NavigationKind::Ground
+    } else {
+        navigation_kind(kind)
+    };
     let mut intent = move_intent.velocity;
     if !intent.x.is_finite() {
         intent.x = 0.0;

@@ -13188,3 +13188,183 @@ async fn a5_witch_fire_resistance_blocks_damage_until_removed() {
     level.remove_effect(witch, "minecraft:fire_resistance");
     assert!(level.hurt(witch, None, DamageKind::InFire, 1.));
 }
+
+fn bat_flags(level: &ServerLevel, id: i32) -> i8 {
+    level
+        .entity_to_nbt(id)
+        .unwrap()
+        .get_byte("BatFlags")
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a6_bat_matches_dedicated_paper() {
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a6_bat.json"), &["--bat"]);
+    let expected = &frames[0];
+    let (mut level, _rx) = a4_scene().await;
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    for x in 3..=13 {
+        for z in 3..=5 {
+            level.set_world_block(BlockPos::new(x, 83, z), stone).await;
+        }
+    }
+    for (x, block) in [(16, "minecraft:slime_block"), (20, "minecraft:glowstone")] {
+        let state = GameRegistries::global().block_state_id(block).unwrap();
+        level.set_world_block(BlockPos::new(x, 83, 4), state).await;
+    }
+    let [slime, glow, hanger, injured, frozen] = [16.5, 20.5, 4.5, 8.5, 12.5].map(|x| {
+        level
+            .spawn_mob(MobKind::Bat, Vec3::new(x, 82.5, 4.5))
+            .unwrap()
+    });
+    level.set_mob_no_ai(frozen, true);
+    level.tick().await;
+    assert!(zcraft::entity::ai::goals_for_mob(MobKind::Bat).is_empty());
+    assert_eq!(expected["slime_roof"], bat_flags(&level, slime));
+    assert_eq!(expected["glow_roof"], bat_flags(&level, glow));
+    assert_eq!(expected["rest"], bat_flags(&level, hanger));
+    assert!(
+        (level.entity_position(hanger).unwrap().y - expected["y"].as_f64().unwrap()).abs() < 1e-5
+    );
+    assert_eq!(level.entity_velocity(hanger), Some(Vec3::ZERO));
+    assert!(level.hurt(injured, None, DamageKind::Generic, 1.));
+    assert_eq!(expected["damage"], bat_flags(&level, injured));
+    for x in 3..=13 {
+        for z in 3..=5 {
+            level.set_world_block(BlockPos::new(x, 83, z), 0).await;
+        }
+    }
+    level.tick().await;
+    assert_eq!(expected["uncovered"], bat_flags(&level, hanger));
+    assert_eq!(expected["no_ai"], bat_flags(&level, frozen));
+    for _ in 0..20 {
+        level.tick().await;
+    }
+    let pos = level.entity_position(hanger).unwrap();
+    assert_eq!(expected["flew"], (pos.x, pos.z) != (4.5, 4.5));
+}
+
+#[tokio::test]
+async fn a6_bat_checks_sight_and_preserves_flags_on_reload() {
+    use zcraft::protocol::entity_data::{DATA_BAT_FLAGS, EntityDataValue, decode_set_entity_data};
+    let (mut level, mut rx) = a4_scene().await;
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    let pos = Vec3::new(8.5, 80.1, 8.5);
+    level.set_world_block(BlockPos::new(8, 81, 8), stone).await;
+    let bat = level.spawn_mob(MobKind::Bat, pos).unwrap();
+    let mut tag = level.entity_to_nbt(bat).unwrap();
+    tag.insert("BatFlags", zcraft::nbt::NbtTag::Byte(5));
+    level.remove_entity(bat);
+    assert!(level.spawn_entity_from_nbt(bat, &tag));
+    level.set_entity_transform(1, Vec3::new(12.6, 80.1, 8.5), None, None, true);
+    level.tick().await;
+    assert_eq!(bat_flags(&level, bat), 5);
+    for y in 80..=82 {
+        level.set_world_block(BlockPos::new(10, y, 8), stone).await;
+    }
+    level.set_entity_transform(1, Vec3::new(11.5, 80.1, 8.5), None, None, true);
+    level.tick().await;
+    assert_eq!(bat_flags(&level, bat), 5);
+    for y in 80..=82 {
+        level.set_world_block(BlockPos::new(10, y, 8), 0).await;
+    }
+    drain(&mut rx);
+    level.tick().await;
+    assert_eq!(bat_flags(&level, bat), 4);
+    let packets = drain(&mut rx);
+    assert!(packets.iter().any(|p| {
+        p.id == ids::PLAY_CB_SET_ENTITY_DATA
+            && decode_set_entity_data(&p.body).is_ok_and(|(id, data)| {
+                id == bat && data.contains(&(DATA_BAT_FLAGS, EntityDataValue::Byte(4)))
+            })
+    }));
+    assert!(packets.iter().any(|p| p.id == ids::PLAY_CB_LEVEL_EVENT
+        && p.body
+            == zcraft::protocol::packets::encode_level_event(1025, pos.block_pos(), 0, false)));
+}
+
+#[tokio::test]
+async fn a6_bat_flight_collides_with_walls_and_ignores_plates() {
+    let (mut level, mut rx) = a4_scene().await;
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    let plate = BlockStateTable::global()
+        .state_id_from_str_pairs("minecraft:oak_pressure_plate", &[("powered", "false")])
+        .unwrap();
+    let feet = BlockPos::new(5, 80, 5);
+    level.set_world_block(feet, plate).await;
+    for y in 80..=82 {
+        level.set_world_block(BlockPos::new(6, y, 5), stone).await;
+    }
+    let bat = level
+        .spawn_mob(MobKind::Bat, Vec3::new(5.5, 80.1, 5.5))
+        .unwrap();
+    let mut tag = level.entity_to_nbt(bat).unwrap();
+    tag.insert("Silent", zcraft::nbt::NbtTag::Byte(1));
+    level.remove_entity(bat);
+    assert!(level.spawn_entity_from_nbt(bat, &tag));
+    drain(&mut rx);
+    level.tick().await;
+    assert_eq!(level.get_world_block(feet).await, plate);
+    assert_eq!(bat_flags(&level, bat), 0);
+    assert!(
+        !drain(&mut rx)
+            .iter()
+            .any(|p| p.id == ids::PLAY_CB_LEVEL_EVENT
+                && p.body == zcraft::protocol::packets::encode_level_event(1025, feet, 0, false))
+    );
+    level.set_entity_transform(bat, Vec3::new(5.5, 81.1, 5.5), None, None, false);
+    level.set_entity_velocity(bat, Vec3::new(0.9, 0., 0.));
+    level.tick().await;
+    assert!((level.entity_position(bat).unwrap().x - 5.75).abs() < 1e-5);
+    assert_eq!(level.entity_velocity(bat).unwrap().x, 0.);
+}
+
+#[tokio::test]
+async fn a6_bat_returns_to_roost_and_syncs_late_observers() {
+    use zcraft::protocol::entity_data::{DATA_BAT_FLAGS, EntityDataValue, decode_set_entity_data};
+    let (mut level, handle) = make_level();
+    level.level_data.seed = 0;
+    let _rx = join(&mut level, &handle, 1, "Observer").await;
+    level.set_entity_transform(1, Vec3::new(14.5, -48., 14.5), None, None, true);
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    // Keep the bat under one ceiling while the flight AI rerolls its target.
+    for x in 7..=9 {
+        for z in 7..=9 {
+            if x != 8 || z != 8 {
+                level.set_world_block(BlockPos::new(x, -48, z), stone).await;
+            }
+        }
+    }
+    level.set_world_block(BlockPos::new(8, -47, 8), stone).await;
+    let bat = level
+        .spawn_mob(MobKind::Bat, Vec3::new(8.5, -48., 8.5))
+        .unwrap();
+    let mut tag = level.entity_to_nbt(bat).unwrap();
+    tag.remove("BatFlags");
+    level.remove_entity(bat);
+    assert!(level.spawn_entity_from_nbt(bat, &tag));
+    assert_eq!(bat_flags(&level, bat), 0);
+    for _ in 0..1200 {
+        level.tick().await;
+        if bat_flags(&level, bat) == 1 {
+            break;
+        }
+    }
+    assert_eq!(bat_flags(&level, bat), 1);
+    assert_eq!(level.entity_velocity(bat), Some(Vec3::ZERO));
+    let mut late = join(&mut level, &handle, 2, "Late").await;
+    assert!(drain(&mut late).iter().any(|p| {
+        p.id == ids::PLAY_CB_SET_ENTITY_DATA
+            && decode_set_entity_data(&p.body).is_ok_and(|(id, data)| {
+                id == bat && data.contains(&(DATA_BAT_FLAGS, EntityDataValue::Byte(1)))
+            })
+    }));
+}

@@ -349,6 +349,19 @@ pub fn entity_blocks_building(
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BatState {
+    pub flags: u8,
+    pub silent: bool,
+    pub target: Option<BlockPos>,
+}
+
+impl BatState {
+    pub fn resting(&self) -> bool {
+        self.flags & 1 != 0
+    }
+}
+
 #[derive(Default, Debug, Clone, Copy)]
 pub(crate) struct EndermiteState {
     pub lifetime: i32,
@@ -1338,6 +1351,13 @@ pub fn build_mob_entity(
     }
     if mob_kind == MobKind::Enderman {
         builder.add(EndermanState::default());
+    }
+    if mob_kind == MobKind::Bat {
+        builder.add(BatState {
+            flags: 1,
+            silent: false,
+            target: None,
+        });
     }
     if mob_kind == MobKind::Phantom {
         builder.add(PhantomState::default());

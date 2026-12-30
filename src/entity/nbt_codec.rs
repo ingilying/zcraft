@@ -10,7 +10,7 @@ use crate::core::{BlockPos, GameRegistries, Vec3};
 use crate::nbt::{NbtCompound, NbtTag};
 
 use super::components::{
-    ArmadilloState, BoggedState, CubeMobState, CubeSize, EndermiteState, HeadEquipment,
+    ArmadilloState, BatState, BoggedState, CubeMobState, CubeSize, EndermiteState, HeadEquipment,
     PhantomState, SulfurCubeState,
 };
 use super::{
@@ -222,6 +222,12 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
         };
         tag.insert("state", NbtTag::String(name.to_owned()));
     }
+    if let Some(bat) = entity.get::<&BatState>() {
+        tag.insert("BatFlags", NbtTag::Byte(bat.flags as i8));
+        if bat.silent {
+            tag.insert("Silent", NbtTag::Byte(1));
+        }
+    }
     if let Some(mite) = entity.get::<&EndermiteState>() {
         tag.insert("Lifetime", NbtTag::Int(mite.lifetime));
     }
@@ -393,6 +399,10 @@ pub fn entity_from_nbt_at(
             Some("unrolling") => ArmadilloState::Unrolling,
             _ => ArmadilloState::Idle,
         };
+    }
+    if let Some(bat) = out.get_mut::<&mut BatState>() {
+        bat.flags = tag.get_byte("BatFlags").unwrap_or_default() as u8;
+        bat.silent = tag.get_byte("Silent").unwrap_or_default() != 0;
     }
     if let Some(mite) = out.get_mut::<&mut EndermiteState>() {
         mite.lifetime = tag.get_int("Lifetime").unwrap_or_default();

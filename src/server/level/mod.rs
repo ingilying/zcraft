@@ -17,6 +17,7 @@ mod effects;
 mod entity_access;
 mod entity_push;
 pub use entity_push::{CollisionRule, CollisionTeam};
+mod bat_ai;
 mod environment;
 mod explosion;
 mod inventory;
@@ -2014,6 +2015,16 @@ impl ServerLevel {
             ));
         }
         let mut mob_metadata = Vec::new();
+        if mob_opt.is_some_and(|m| m.mob_kind == MobKind::Bat)
+            && let Some(bat) = self
+                .entities
+                .get_comp::<crate::entity::components::BatState>(target_id)
+        {
+            mob_metadata.push((
+                crate::protocol::entity_data::DATA_BAT_FLAGS,
+                crate::protocol::entity_data::EntityDataValue::Byte(bat.flags),
+            ));
+        }
         if mob_opt.is_some_and(|m| m.mob_kind == MobKind::Witch)
             && self
                 .entities

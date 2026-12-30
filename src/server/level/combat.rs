@@ -595,6 +595,9 @@ impl ServerLevel {
             return DamageOutcome::Ignored;
         }
         let mut amount = amount;
+        if self.mob_kind(victim_id) == Some(MobKind::Bat) {
+            self.set_bat_resting(victim_id, false, None);
+        }
         if self.mob_kind(victim_id) == Some(MobKind::Witch) {
             if attacker_id == Some(victim_id) {
                 return DamageOutcome::Ignored;

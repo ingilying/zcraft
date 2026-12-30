@@ -1,4 +1,4 @@
-"""Sample A4 and A5 lifecycle transitions from a frozen, disposable Paper world."""
+"""Sample A4–A6 lifecycle transitions from a frozen, disposable Paper world."""
 from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -22,6 +22,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
             raise RuntimeError("Unloaded A4 probe chunk")
     animals = ["cow", "mooshroom", "sheep", "pig", "chicken"]
     console.command("fill 0 79 -16 47 79 31 dirt")
+    if bat:
+        return bat_scene(console)
     if witch:
         return witch_scene(console)
     if phantom:
@@ -531,6 +533,38 @@ def endermite_scene(console):
     return frames
 
 
+def bat_scene(console):
+    console.command(
+        "fill 3 83 3 13 83 5 stone",
+        "setblock 16 83 4 slime_block",
+        "setblock 20 83 4 glowstone",
+        'summon bat 16.5 82.5 4.5 {BatFlags:1b,Tags:["slime_roof"]}',
+        'summon bat 20.5 82.5 4.5 {BatFlags:1b,Tags:["glow_roof"]}',
+        'summon bat 4.5 82.5 4.5 {BatFlags:1b,Tags:["hanger"]}',
+        'summon bat 8.5 82.5 4.5 {BatFlags:1b,Tags:["injured"]}',
+        'summon bat 12.5 82.5 4.5 {NoAI:1b,BatFlags:1b,Tags:["frozen"]}',
+    )
+
+    def flags(tag):
+        raw = console.command(f"data get entity @e[tag={tag},limit=1] BatFlags")
+        return int(re.search(r"entity data: (-?\d+)", raw).group(1))
+
+    console.step(1)
+    frame = {"rest": flags("hanger"), "y": round(probe_position(console, "hanger")[1], 5)}
+    frame["slime_roof"] = flags("slime_roof")
+    frame["glow_roof"] = flags("glow_roof")
+    console.command("damage @e[tag=injured,limit=1] 1 minecraft:generic",
+                    "fill 3 83 3 13 83 5 air")
+    frame["damage"] = flags("injured")
+    console.step(1)
+    frame["uncovered"] = flags("hanger")
+    frame["no_ai"] = flags("frozen")
+    console.step(20)
+    x, _, z = probe_position(console, "hanger")
+    frame["flew"] = (x, z) != (4.5, 4.5)
+    return [frame]
+
+
 def witch_scene(console):
     console.command("time set midnight", "difficulty normal")
     # Sealed 1x1 water column; idle Witch should drink water breathing.
@@ -959,4 +993,5 @@ if __name__ == "__main__":
                 "--sulfur" in sys.argv[2:],
                 "--phantom" in sys.argv[2:],
                 "--witch" in sys.argv[2:],
+                "--bat" in sys.argv[2:],
             ), indent=2))

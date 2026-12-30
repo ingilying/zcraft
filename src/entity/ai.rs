@@ -1898,7 +1898,8 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::LookAtPlayer,
             MobGoal::RandomLookAround,
         ],
-        MobKind::Bat | MobKind::GlowSquid | MobKind::Villager => &[MobGoal::RandomStroll],
+        MobKind::Bat => &[],
+        MobKind::GlowSquid | MobKind::Villager => &[MobGoal::RandomStroll],
         MobKind::Cat => &[MobGoal::FollowOwner, MobGoal::RandomStroll],
         MobKind::Wolf => &[
             MobGoal::MeleeChase,
