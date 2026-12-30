@@ -289,6 +289,13 @@
 - 对齐末影人专属交互与伤害规则：`carriedBlockState` NBT 持久化、携带方块时阻止自然清除并在死亡时掉落；`#minecraft:gaze_disguise_equipment`（雕刻南瓜）阻断对视；受水/雨 `Drown` 伤害与 90% 单次瞬移；箭矢/三叉戟/风弹免疫并最多 64 次尝试瞬移；瞬移落点需为已加载区块、`#minecraft:entities_can_teleport_to`、非水且非 `#minecraft:enderman_does_not_teleport_to`；水生溅射药水伤害与水敏感触发。
 - [专服快照](../tests/fixtures/ai/a5_enderman.json)核验水中受伤并瞬移、箭矢无伤并瞬移、索敌并攻击末影螨以及 `mob_griefing=true` 时拾取可携带泥土方块（[专服回归](../tests/phase6_smoke.rs#L11193)）。Rust 场景另覆盖互动目标、带/放方块、`mob_griefing=false` 负例、末影螨索敌、注视冻结、南瓜头伪装、近战与受水/箭矢瞬移。运行 `cargo test --locked --test phase6_smoke a5_enderman` 与 `python3 tools/check_ai_parity.py --source-only`。
 
+### A5 第八批　史莱姆与岩浆怪
+
+- [史莱姆](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/cubemob/Slime.java)与[岩浆怪](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/cubemob/MagmaCube.java)的 12 条目标与索敌注册全部升级为 `pass`，对齐 `AbstractCubeMob` 的 `CubeMobFloatGoal`（优先级 1，`MOVE|JUMP`）、`CubeMobAttackGoal`（优先级 2，`LOOK`，150 刻疲劳计时与 `canDealDamage` 方向标记）、`CubeMobRandomDirectionGoal`（优先级 4，`LOOK`，40+rand(60) 刻换向）、`CubeMobKeepOnJumpingGoal`（优先级 5，`MOVE|JUMP`），以及玩家索敌的 `|dy| <= 4` 过滤与铁傀儡索敌（优先级 3）。
+- 对齐方块生物机制：`Size` 属性缩放生命值 `size²`、攻击力（史莱姆 `size`，岩浆怪 `size+2`）、岩浆怪护甲 `size*3`、碰撞箱与移动速度；跳跃移动控制、转向偏航、落地/离地挤压动画（岩浆怪 `decreaseSquish *= 0.9`）；死亡分裂为 `2+rand(3)` 个半尺寸子体，按父体宽度偏移并落在 `y+0.5`；`Size`、`wasOnGround`、`Paper.canWander` 与 `PersistenceRequired` NBT 持久化；自然生成尺寸随难度 `DifficultyInstance.getSpecialMultiplier` 取 1/2/4。
+- 对齐岩浆怪熔岩与火焰规则：`jumpFromGround` 按尺寸增加跳跃初速、`jumpInLiquid(LAVA)` 垂直速度 `0.22 + size*0.05`、熔岩浮力与 `CubeMobFloatGoal`，以及 `#minecraft:fall_damage_immune` 与 `fireImmune` 免疫；补全史莱姆与岩浆怪自然生成规则（难度、沼泽地表高度与月相概率、史莱姆区块种子与 Paper/Spigot 配置项 `allChunksAreSlimeChunks`/`seed-slime`/高度上限）。
+- [专服快照](../tests/fixtures/ai/a5_cubes.json)核验尺寸生命值与 `Size` NBT、铁傀儡接触伤害与微小史莱姆无伤/微小岩浆怪伤害、死亡分裂、摔落与熔岩免疫及岩浆怪熔岩浮力（[专服回归](../tests/phase6_smoke.rs#L11662)）。Rust 场景另覆盖目标与 `|dy|<=4` 过滤、和平难度、目标/转向/跳跃/挤压、NBT 重载、自然生成尺寸与生成规则。运行 `cargo test --locked --test phase6_smoke a5_slime_cube_goals_targeting_and_sizes`、`cargo test --locked --test phase6_smoke a5_magma_cube_goals_targeting_and_sizes`、`cargo test --locked --test phase6_smoke a5_cube_split_nbt_persistence_spawn_and_magma_rules`、`cargo test --locked --test phase6_smoke a5_cubes_match_dedicated_paper` 与 `python3 tools/check_ai_parity.py --source-only`。
+
 ### A4–A10　逐族接入
 
 | 批次 | 数量 | 该批必须交付的共用机制与联动 |
