@@ -1,0 +1,14 @@
+spiral_priority true 15,63,10 delay=10
+bound 10,60,10 true
+bound 10,59,10 false
+bound 10,66,10 true
+bound 10,67,10 false
+bound 33,64,10 true
+bound 34,64,10 false
+blocked_above2 false
+miss false delay=164
+start moves=1 maxStay=1277 target=12.5,65.0,10.5
+repath 40,80
+giveup true false
+stomp 0:-0.3:1,1:0.3:0,2:-0.3:0,3:0.3:0,4:-0.3:0,5:0.3:0,6:-0.3:1,7:0.3:0
+stop fall=1.0

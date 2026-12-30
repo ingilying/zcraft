@@ -16,6 +16,7 @@ import net.minecraft.world.entity.ai.control.LookControl;
 import net.minecraft.world.entity.ai.goal.AvoidEntityGoal;
 import net.minecraft.world.entity.ai.goal.BreakDoorGoal;
 import net.minecraft.world.entity.ai.goal.FleeSunGoal;
+import net.minecraft.world.entity.ai.goal.RemoveBlockGoal;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
 import net.minecraft.world.entity.ai.goal.MeleeAttackGoal;
 import net.minecraft.world.entity.ai.goal.RangedBowAttackGoal;
@@ -1068,6 +1069,188 @@ public class AiRuntimeTrace {
         return lines.toString();
     }
 
+    static class EggChunk extends net.minecraft.world.level.chunk.LevelChunk {
+        EggChunk() { super(null, null); }
+        Map<BlockPos, net.minecraft.world.level.block.state.BlockState> blocks;
+        public net.minecraft.world.level.block.state.BlockState getBlockState(BlockPos pos) {
+            return blocks.getOrDefault(pos, Blocks.AIR.defaultBlockState());
+        }
+    }
+
+    static class EggChunkSource extends net.minecraft.server.level.ServerChunkCache {
+        EggChunkSource() { super(null, null, null, null, null, null, 0, 0, false, null, null); }
+        Set<String> loadedChunks;
+        EggChunk chunk;
+        public net.minecraft.world.level.chunk.LevelChunk getChunkAtIfLoadedImmediately(int cx, int cz) {
+            return loadedChunks.contains(cx + "," + cz) ? chunk : null;
+        }
+    }
+
+    static class EggLevel extends ServerLevel {
+        EggLevel() { super(null, null, null, null, null, null, false, 0L, null, false, null, null, null, null, null, null); }
+        Map<BlockPos, net.minecraft.world.level.block.state.BlockState> blocks;
+        EggChunkSource source;
+        boolean mobGriefing;
+        public net.minecraft.server.level.ServerChunkCache getChunkSource() { return source; }
+        public int getMinY() { return -64; }
+        public int getHeight() { return 384; }
+        public boolean isOutsideBuildHeight(int y) { return false; }
+        public net.minecraft.world.level.block.state.BlockState getBlockState(BlockPos pos) {
+            return blocks.getOrDefault(pos, Blocks.AIR.defaultBlockState());
+        }
+        public net.minecraft.world.level.gamerules.GameRules getGameRules() {
+            var rules = new net.minecraft.world.level.gamerules.GameRules(
+                net.minecraft.world.flag.FeatureFlags.VANILLA_SET);
+            rules.set(net.minecraft.world.level.gamerules.GameRules.MOB_GRIEFING, mobGriefing, null);
+            return rules;
+        }
+        public <T extends net.minecraft.core.particles.ParticleOptions> int sendParticles(
+            T particle, double x, double y, double z, int count, double dx, double dy, double dz, double speed
+        ) { return 0; }
+    }
+
+    static class EggNav extends GroundPathNavigation {
+        EggNav() { super(null, null); }
+        int moves;
+        double lastX, lastY, lastZ;
+        public boolean moveTo(double x, double y, double z, double speed) {
+            moves++;
+            lastX = x; lastY = y; lastZ = z;
+            return true;
+        }
+    }
+
+    static class EggZombie extends Zombie {
+        EggZombie() { super(null, null); }
+        EggNav nav;
+        RandomSource rng;
+        public GroundPathNavigation getNavigation() { return nav; }
+        public RandomSource getRandom() { return rng; }
+        public boolean isWithinHome(BlockPos pos) { return true; }
+    }
+
+    static String turtleEgg() throws Exception {
+        var level = fixture(EggLevel.class);
+        level.blocks = new HashMap<>();
+        level.source = fixture(EggChunkSource.class);
+        level.source.loadedChunks = new HashSet<>();
+        level.source.chunk = fixture(EggChunk.class);
+        level.source.chunk.blocks = level.blocks;
+        for (int cx = -2; cx <= 4; cx++) {
+            for (int cz = -2; cz <= 4; cz++) {
+                level.source.loadedChunks.add(cx + "," + cz);
+            }
+        }
+        level.mobGriefing = true;
+
+        var zombie = fixture(EggZombie.class);
+        zombie.nav = fixture(EggNav.class);
+        zombie.rng = RandomSource.create(77L);
+        set(Entity.class, zombie, "level", level);
+        set(Entity.class, zombie, "posLock", new Object());
+        set(Entity.class, zombie, "position", new Vec3(10.5, 64.0, 10.5));
+        set(Entity.class, zombie, "blockPosition", new BlockPos(10, 64, 10));
+        set(Entity.class, zombie, "deltaMovement", Vec3.ZERO);
+
+        var egg = Blocks.TURTLE_EGG.defaultBlockState();
+        var stone = Blocks.STONE.defaultBlockState();
+        List<Integer> progressTicks = new ArrayList<>();
+        var goal = new RemoveBlockGoal(Blocks.TURTLE_EGG, zombie, 1.0, 3) {
+            public double acceptedDistance() { return 1.14; }
+            public void playDestroyProgressSound(LevelAccessor l, BlockPos p) {
+                progressTicks.add(p.getX() * 10000 + p.getY() * 100 + p.getZ());
+            }
+        };
+        var nextStartField = net.minecraft.world.entity.ai.goal.MoveToBlockGoal.class.getDeclaredField("nextStartTick");
+        nextStartField.setAccessible(true);
+        var blockPosField = net.minecraft.world.entity.ai.goal.MoveToBlockGoal.class.getDeclaredField("blockPos");
+        blockPosField.setAccessible(true);
+        var tryTicksField = net.minecraft.world.entity.ai.goal.MoveToBlockGoal.class.getDeclaredField("tryTicks");
+        tryTicksField.setAccessible(true);
+        var maxStayField = net.minecraft.world.entity.ai.goal.MoveToBlockGoal.class.getDeclaredField("maxStayTicks");
+        maxStayField.setAccessible(true);
+
+        var lines = new StringBuilder();
+        // 1. Spiral priority: y=0 (dy=-1) at r=5 beats y=1 (dy=0) at r=0!
+        level.blocks.put(new BlockPos(15, 63, 10), egg);
+        level.blocks.put(new BlockPos(10, 64, 10), egg);
+        boolean found = goal.canUse();
+        var bp = (BlockPos) blockPosField.get(goal);
+        lines.append("spiral_priority " + found + " " + bp.getX() + "," + bp.getY() + "," + bp.getZ()
+            + " delay=" + nextStartField.getInt(goal) + "\n");
+
+        // 2. Vertical and horizontal search bounds + clearance
+        level.blocks.clear();
+        for (int[] c : new int[][]{
+            {10, 60, 10}, // dy=-4 (y=-3) -> true
+            {10, 59, 10}, // dy=-5 -> false
+            {10, 66, 10}, // dy=+2 (y=3) -> true
+            {10, 67, 10}, // dy=+3 -> false
+            {33, 64, 10}, // dx=23 -> true
+            {34, 64, 10}, // dx=24 -> false
+        }) {
+            level.blocks.clear();
+            level.blocks.put(new BlockPos(c[0], c[1], c[2]), egg);
+            nextStartField.setInt(goal, 0);
+            lines.append("bound " + c[0] + "," + c[1] + "," + c[2] + " " + goal.canUse() + "\n");
+        }
+        level.blocks.clear();
+        level.blocks.put(new BlockPos(10, 64, 10), egg);
+        level.blocks.put(new BlockPos(10, 66, 10), stone); // above(2) blocked
+        nextStartField.setInt(goal, 0);
+        lines.append("blocked_above2 " + goal.canUse() + "\n");
+
+        // 3. Miss cooldown from RNG
+        level.blocks.clear();
+        zombie.rng = RandomSource.create(77L);
+        nextStartField.setInt(goal, 0);
+        boolean miss = goal.canUse();
+        lines.append("miss " + miss + " delay=" + nextStartField.getInt(goal) + "\n");
+
+        // 4. Approach repath cadence + tryTicks=1200/1201 + stomp vy/sound ticks 0..8
+        level.blocks.put(new BlockPos(12, 64, 10), egg);
+        zombie.rng = RandomSource.create(99L);
+        nextStartField.setInt(goal, 0);
+        if (!goal.canUse()) throw new AssertionError();
+        zombie.nav.moves = 0;
+        goal.start();
+        lines.append("start moves=" + zombie.nav.moves + " maxStay=" + maxStayField.getInt(goal)
+            + " target=" + zombie.nav.lastX + "," + zombie.nav.lastY + "," + zombie.nav.lastZ + "\n");
+        var repathTicks = new StringBuilder();
+        for (int t = 1; t <= 85; t++) {
+            zombie.nav.moves = 0;
+            goal.tick();
+            if (zombie.nav.moves > 0) {
+                if (repathTicks.length() > 0) repathTicks.append(",");
+                repathTicks.append(t);
+            }
+        }
+        lines.append("repath " + repathTicks + "\n");
+        tryTicksField.setInt(goal, 1200);
+        boolean c1200 = goal.canContinueToUse();
+        tryTicksField.setInt(goal, 1201);
+        boolean c1201 = goal.canContinueToUse();
+        lines.append("giveup " + c1200 + " " + c1201 + "\n");
+
+        // 5. Standing on top of egg at y=64.4375 -> closerToCenterThan((12,65,10), 1.14)
+        set(Entity.class, zombie, "position", new Vec3(12.5, 64.4375, 10.5));
+        set(Entity.class, zombie, "blockPosition", new BlockPos(12, 64, 10));
+        goal.start();
+        var stomp = new StringBuilder();
+        for (int t = 0; t < 8; t++) {
+            progressTicks.clear();
+            set(Entity.class, zombie, "deltaMovement", Vec3.ZERO);
+            goal.tick();
+            if (t > 0) stomp.append(",");
+            stomp.append(t).append(":").append(zombie.getDeltaMovement().y).append(":").append(progressTicks.size());
+        }
+        lines.append("stomp " + stomp + "\n");
+        zombie.fallDistance = 0.0;
+        goal.stop();
+        lines.append("stop fall=" + zombie.fallDistance + "\n");
+        return lines.toString();
+    }
+
     static String grazing() throws Exception {
         var pasture = fixture(Pasture.class);
         var mob = fixture(Grazer.class);
@@ -1339,6 +1522,7 @@ public class AiRuntimeTrace {
         Files.writeString(dir.resolve("bow.txt"), bow());
         Files.writeString(dir.resolve("spear_kinetic.txt"), spearKinetic());
         Files.writeString(dir.resolve("door.txt"), door());
+        Files.writeString(dir.resolve("turtle_egg.txt"), turtleEgg());
         Files.writeString(dir.resolve("terrain.txt"), lines);
     }
 }

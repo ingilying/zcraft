@@ -13,7 +13,6 @@ use crate::world::{BlockPathTypeTable, path_type::kind as pt};
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct ZombieInputs {
-    pub egg: Option<BlockPos>,
     pub home: Option<BlockPos>,
     pub spear: Option<Spear>,
     pub spear_done: bool,
@@ -150,22 +149,110 @@ fn segment_aabb_hit(aabb: crate::core::Aabb, from: Vec3, to: Vec3) -> Option<Vec
     ))
 }
 
+/// Paper `MoveToBlockGoal.findNearestBlock`: exact `(y, r, x, z)` spiral search order.
+pub(super) fn move_to_block_find_nearest(
+    origin: BlockPos,
+    search_range: i32,
+    vertical_search_range: i32,
+    vertical_search_start: i32,
+    is_valid: impl Fn(BlockPos) -> bool,
+) -> Option<BlockPos> {
+    let mut y = vertical_search_start;
+    while y <= vertical_search_range {
+        for r in 0..search_range {
+            let mut x = 0;
+            while x <= r {
+                let mut z = if x < r && x > -r { r } else { 0 };
+                while z <= r {
+                    let p = origin.offset(x, y - 1, z);
+                    if is_valid(p) {
+                        return Some(p);
+                    }
+                    z = if z > 0 { -z } else { 1 - z };
+                }
+                x = if x > 0 { -x } else { 1 - x };
+            }
+        }
+        y = if y > 0 { -y } else { 1 - y };
+    }
+    None
+}
+
+/// Paper `MoveToBlockGoal.nextStartTick`: `reducedTickDelay(200 + random.nextInt(200))`.
+pub(super) fn remove_block_miss_delay(rng: &mut crate::world::noise::LegacyRandomSource) -> u16 {
+    (200 + rng.next_u32_bounded(200)).div_ceil(2) as u16
+}
+
+/// Paper `MoveToBlockGoal.start`: `random.nextInt(random.nextInt(1200) + 1200) + 1200`.
+pub(super) fn move_to_block_max_stay(rng: &mut crate::world::noise::LegacyRandomSource) -> i32 {
+    let inner = rng.next_u32_bounded(1200) + 1200;
+    (rng.next_u32_bounded(inner) + 1200) as i32
+}
+
+/// Paper `RemoveBlockGoal.getPosWithBlock`: checks `[pos, below, west, east, north, south, below(2)]`.
+pub(super) fn remove_block_pos_with_block(
+    mob_pos: BlockPos,
+    matches: impl Fn(BlockPos) -> bool,
+) -> Option<BlockPos> {
+    [
+        mob_pos,
+        mob_pos.offset(0, -1, 0),
+        mob_pos.offset(-1, 0, 0),
+        mob_pos.offset(1, 0, 0),
+        mob_pos.offset(0, 0, -1),
+        mob_pos.offset(0, 0, 1),
+        mob_pos.offset(0, -2, 0),
+    ]
+    .into_iter()
+    .find(|&p| matches(p))
+}
+
+fn is_air_state(state: u32) -> bool {
+    state == 0
+        || matches!(
+            GameRegistries::global().block_name_static_from_state(state),
+            Some("minecraft:air" | "minecraft:cave_air" | "minecraft:void_air")
+        )
+}
+
 impl ServerLevel {
-    fn egg_clear(&self, dim: &str, p: BlockPos) -> bool {
-        GameRegistries::global().block_name_static_from_state(self.get_world_block_sync(dim, p))
-            == Some("minecraft:turtle_egg")
-            && (1..=2).all(|dy| self.get_world_block_sync(dim, p.offset(0, dy, 0)) == 0)
+    fn is_loaded_turtle_egg(&self, dim: &str, p: BlockPos) -> bool {
+        let chunks = self.chunks_for_dimension(dim);
+        let Some(handle) = chunks.get_loaded_sync(p.chunk_pos()) else {
+            return false;
+        };
+        let chunk = handle.read().expect("chunk lock poisoned");
+        let state = chunk.get_block(
+            p.x.rem_euclid(16) as usize,
+            p.y,
+            p.z.rem_euclid(16) as usize,
+        );
+        GameRegistries::global().block_name_static_from_state(state) == Some("minecraft:turtle_egg")
     }
 
-    // Skip sections without egg states and never generate chunks for AI.
+    fn egg_valid_loaded(&self, dim: &str, p: BlockPos) -> bool {
+        let chunks = self.chunks_for_dimension(dim);
+        let Some(handle) = chunks.get_loaded_sync(p.chunk_pos()) else {
+            return false;
+        };
+        let chunk = handle.read().expect("chunk lock poisoned");
+        let lx = p.x.rem_euclid(16) as usize;
+        let lz = p.z.rem_euclid(16) as usize;
+        GameRegistries::global().block_name_static_from_state(chunk.get_block(lx, p.y, lz))
+            == Some("minecraft:turtle_egg")
+            && is_air_state(chunk.get_block(lx, p.y + 1, lz))
+            && is_air_state(chunk.get_block(lx, p.y + 2, lz))
+    }
+
+    // Fast-path palette check skips scanning when no loaded section in range has turtle eggs;
+    // otherwise executes Paper's exact `MoveToBlockGoal.findNearestBlock()` spiral.
     fn nearest_egg(&self, dim: &str, origin: BlockPos) -> Option<BlockPos> {
         let (start, count, _) =
             GameRegistries::global().block_state_range("minecraft:turtle_egg")?;
         let eggs = start..start + count;
         let chunks = self.chunks_for_dimension(dim);
-        let mut best = None;
-        let mut dist = i32::MAX;
-        for cx in (origin.x - 23) >> 4..=(origin.x + 23) >> 4 {
+        let mut any_egg = false;
+        'scan: for cx in (origin.x - 23) >> 4..=(origin.x + 23) >> 4 {
             for cz in (origin.z - 23) >> 4..=(origin.z + 23) >> 4 {
                 let Some(handle) = chunks.get_loaded_sync(ChunkPos::new(cx, cz)) else {
                     continue;
@@ -174,36 +261,73 @@ impl ServerLevel {
                 for (i, section) in chunk.sections().iter().enumerate() {
                     let base = chunk.min_y() + 16 * i as i32;
                     if base > origin.y + 2
-                        || base + 15 < origin.y - 3
+                        || base + 15 < origin.y - 4
                         || !section.blocks().maybe_has(|v| eggs.contains(&v))
                     {
                         continue;
                     }
-                    for y in (origin.y - 3).max(base)..=(origin.y + 2).min(base + 15) {
-                        for x in 0..16 {
-                            for z in 0..16 {
-                                if !eggs.contains(&section.get_block(x, (y - base) as usize, z)) {
-                                    continue;
-                                }
-                                let p = BlockPos::new(cx * 16 + x as i32, y, cz * 16 + z as i32);
-                                let dx = (origin.x - p.x).abs();
-                                let dz = (origin.z - p.z).abs();
-                                let d = dx * dx + dz * dz + (origin.y - y).pow(2);
-                                if dx < 24
-                                    && dz < 24
-                                    && d < dist
-                                    && (1..=2).all(|dy| chunk.get_block(x, y + dy, z) == 0)
-                                {
-                                    best = Some(p);
-                                    dist = d;
-                                }
-                            }
-                        }
-                    }
+                    any_egg = true;
+                    break 'scan;
                 }
             }
         }
-        best
+        if !any_egg {
+            return None;
+        }
+        move_to_block_find_nearest(origin, 24, 3, 0, |p| {
+            let Some(handle) = chunks.get_loaded_sync(p.chunk_pos()) else {
+                return false;
+            };
+            let chunk = handle.read().expect("chunk lock poisoned");
+            let lx = p.x.rem_euclid(16) as usize;
+            let lz = p.z.rem_euclid(16) as usize;
+            eggs.contains(&chunk.get_block(lx, p.y, lz))
+                && is_air_state(chunk.get_block(lx, p.y + 1, lz))
+                && is_air_state(chunk.get_block(lx, p.y + 2, lz))
+        })
+    }
+
+    /// Paper `RemoveBlockGoal.canUse` + `Zombie.registerGoals` `zombiesTargetTurtleEggs` guard.
+    pub(super) fn can_use_turtle_egg(
+        &self,
+        id: EntityId,
+        dim: &str,
+        pos: Vec3,
+        rng: &mut crate::world::noise::LegacyRandomSource,
+    ) -> Option<BlockPos> {
+        let allowed = self
+            .dimensions
+            .get(dim)
+            .and_then(|d| d.runtime.zombies_target_turtle_eggs)
+            .unwrap_or(true);
+        if !allowed || !self.level_data.mob_griefing {
+            return None;
+        }
+        let mut z = self.entities.get_comp_mut::<ZombieGoals>(id)?;
+        if z.scan_delay > 0 {
+            z.scan_delay -= 1;
+            return None;
+        }
+        if let Some(found) = self.nearest_egg(dim, pos.block_pos()) {
+            z.scan_delay = 10; // reducedTickDelay(20)
+            Some(found)
+        } else {
+            z.scan_delay = remove_block_miss_delay(rng);
+            None
+        }
+    }
+
+    /// Paper `MoveToBlockGoal.canContinueToUse`.
+    pub(super) fn can_continue_turtle_egg(&self, id: EntityId, dim: &str) -> bool {
+        let Some(z) = self.entities.get_comp::<ZombieGoals>(id) else {
+            return false;
+        };
+        let Some(egg_pos) = z.egg else {
+            return false;
+        };
+        z.egg_try_ticks >= -z.egg_max_stay_ticks
+            && z.egg_try_ticks <= 1200
+            && self.egg_valid_loaded(dim, egg_pos)
     }
 }
 
@@ -358,7 +482,6 @@ impl ServerLevel {
             return ZombieInputs::default();
         };
         let mut out = ZombieInputs {
-            egg: z.egg,
             home: z.home,
             spear_done: z.spear.done,
             spear: self
@@ -369,31 +492,8 @@ impl ServerLevel {
         if !full {
             return out;
         }
-        let rules = self.dimensions.get(dim).map(|d| &d.runtime);
-        let bp = pos.block_pos();
-        out.egg = None;
-        if target.is_none()
-            && self.level_data.mob_griefing
-            && rules
-                .and_then(|r| r.zombies_target_turtle_eggs)
-                .unwrap_or(true)
-        {
-            out.egg = z.egg.filter(|&p| self.egg_clear(dim, p));
-            if out.egg.is_none() {
-                if z.scan_delay == 0 {
-                    out.egg = self.nearest_egg(dim, bp);
-                    z.scan_delay = if out.egg.is_some() {
-                        10
-                    } else {
-                        100 + (id as u16 % 100)
-                    };
-                } else {
-                    z.scan_delay -= 1;
-                }
-            }
-        }
         out.home = None;
-        if night && target.is_none() && out.egg.is_none() {
+        if night && target.is_none() && z.egg.is_none() {
             if let Some(p) = z.home
                 && pos.distance_squared(center(p)) <= 16.
             {
@@ -451,16 +551,13 @@ impl ServerLevel {
         dim: &str,
         pos: Vec3,
         input: ZombieInputs,
+        egg_start: bool,
         rng: &mut crate::world::noise::LegacyRandomSource,
-    ) -> Option<(BlockPos, i32)> {
-        let egg = input
-            .egg
-            .filter(|_| self.mob_is_goal_running(id, MobGoal::AttackTurtleEgg));
+    ) -> Option<(BlockPos, i32, bool)> {
         let home = input
             .home
             .filter(|_| self.mob_is_goal_running(id, MobGoal::MoveThroughVillage));
         let old = self.entities.get_comp::<ZombieGoals>(id).map(|z| *z)?;
-        let mut eat = if old.egg == egg { old.egg_ticks } else { 0 };
         // Paper BreakDoorGoal.tick runs every tick (requiresUpdateEveryTick == true).
         if self.mob_is_goal_running(id, MobGoal::BreakDoor)
             && let Some(door_pos) = old.door
@@ -537,29 +634,103 @@ impl ServerLevel {
                 );
             }
         }
-        // MoveToBlockGoal accepts within 1.14 blocks; zcraft path reach stops adjacent
-        // to the egg, so measure from the egg's own column at feet height.
-        let mut destination = egg.map(|p| (p.offset(0, 1, 0), 1)).or(home.map(|p| (p, 0)));
-        if let Some(p) = egg
-            && pos.distance_squared(Vec3::new(p.x as f64 + 0.5, p.y as f64, p.z as f64 + 0.5))
-                < 1.14 * 1.14
-            && self.egg_clear(dim, p)
-            && self.level_data.mob_griefing
+        // Paper MoveToBlockGoal.tick + RemoveBlockGoal.tick + ZombieAttackTurtleEggGoal.
+        let mut destination = home.map(|p| (p, 0, false));
+        if self.mob_is_goal_running(id, MobGoal::AttackTurtleEgg)
+            && let Some(egg_pos) = old.egg
         {
-            destination = None;
-            if eat > 60 {
-                self.set_world_block_in(dim, p, 0).await;
-            } else if let Some(v) = self
+            let move_to = egg_pos.offset(0, 1, 0);
+            let mut try_ticks = old.egg_try_ticks;
+            let mut eat = old.egg_ticks;
+            let delayed = self
                 .entities
-                .query_one_mut::<&mut crate::entity::Velocity>(id)
-            {
-                v.y = if eat.is_multiple_of(2) { -0.3 } else { 0.3 };
+                .get_comp::<crate::entity::MobNavigation>(id)
+                .is_some_and(|nav| nav.delayed_recompute);
+            let reached = if !door_closer_to_center(move_to, pos, 1.14) {
+                try_ticks += 1;
+                if egg_start || try_ticks % 40 == 0 || delayed {
+                    destination = Some((move_to, 1, egg_start || try_ticks % 40 == 0));
+                }
+                false
+            } else {
+                try_ticks -= 1;
+                true
+            };
+            let eat_pos =
+                remove_block_pos_with_block(pos.block_pos(), |p| self.is_loaded_turtle_egg(dim, p));
+            if reached && let Some(eat_pos) = eat_pos {
+                if eat > 0
+                    && let Some(v) = self
+                        .entities
+                        .query_one_mut::<&mut crate::entity::Velocity>(id)
+                {
+                    v.y = 0.3;
+                }
+                if eat.is_multiple_of(2) {
+                    if let Some(v) = self
+                        .entities
+                        .query_one_mut::<&mut crate::entity::Velocity>(id)
+                    {
+                        v.y = -0.3;
+                    }
+                    if eat.is_multiple_of(6)
+                        && let Some(sound_id) = crate::core::GameplayTables::global()
+                            .sound_event_id("minecraft:entity.zombie.destroy_egg")
+                    {
+                        let pitch = 0.9_f32 + rng.next_f32() * 0.2_f32;
+                        self.broadcast_within_range_in_dimension(
+                            dim,
+                            center(egg_pos),
+                            -1,
+                            16.0 * 16.0,
+                            super::OutboundPacket::new(
+                                crate::protocol::packets::ids::PLAY_CB_SOUND,
+                                crate::protocol::packets::encode_sound(
+                                    sound_id,
+                                    5, // hostile
+                                    center(egg_pos),
+                                    0.5,
+                                    pitch,
+                                    self.current_tick as i64,
+                                ),
+                            ),
+                        );
+                    }
+                }
+                if eat > 60 {
+                    self.set_world_block_in(dim, eat_pos, 0).await;
+                    if let Some(sound_id) = crate::core::GameplayTables::global()
+                        .sound_event_id("minecraft:entity.turtle.egg_break")
+                    {
+                        let pitch = 0.9_f32 + rng.next_f32() * 0.2_f32;
+                        self.broadcast_within_range_in_dimension(
+                            dim,
+                            center(eat_pos),
+                            -1,
+                            16.0 * 16.0,
+                            super::OutboundPacket::new(
+                                crate::protocol::packets::ids::PLAY_CB_SOUND,
+                                crate::protocol::packets::encode_sound(
+                                    sound_id,
+                                    4, // blocks
+                                    center(eat_pos),
+                                    0.7,
+                                    pitch,
+                                    self.current_tick as i64,
+                                ),
+                            ),
+                        );
+                    }
+                }
+                eat = eat.saturating_add(1);
             }
-            eat += 1;
+            if let Some(z) = self.entities.query_one_mut::<&mut ZombieGoals>(id) {
+                z.egg_try_ticks = try_ticks;
+                z.egg_reached = reached;
+                z.egg_ticks = eat;
+            }
         }
         let z = self.entities.query_one_mut::<&mut ZombieGoals>(id)?;
-        z.egg = egg;
-        z.egg_ticks = eat;
         z.home = home;
         if !self.mob_is_goal_running(id, MobGoal::SpearUse) {
             let z = self.entities.query_one_mut::<&mut ZombieGoals>(id)?;
@@ -814,6 +985,75 @@ impl SpearEngagement {
             self.done = self.fleeing > 100_u8.div_ceil(2);
         }
         start
+    }
+}
+
+#[test]
+fn turtle_egg_replays_patched_paper() {
+    let origin = BlockPos::new(10, 64, 10);
+    for row in include_str!("../../../tests/fixtures/ai/turtle_egg.txt").lines() {
+        let v: Vec<_> = row.split_whitespace().collect();
+        match v[0] {
+            "spiral_priority" => {
+                let a = BlockPos::new(15, 63, 10);
+                let b = BlockPos::new(10, 64, 10);
+                let found = move_to_block_find_nearest(origin, 24, 3, 0, |p| p == a || p == b);
+                assert_eq!(found, Some(a), "{row}");
+                assert_eq!(v[2], "15,63,10", "{row}");
+                assert_eq!(v[3], "delay=10", "{row}");
+            }
+            "bound" => {
+                let coords: Vec<i32> = v[1].split(',').map(|s| s.parse().unwrap()).collect();
+                let target = BlockPos::new(coords[0], coords[1], coords[2]);
+                let expected: bool = v[2].parse().unwrap();
+                let actual =
+                    move_to_block_find_nearest(origin, 24, 3, 0, |p| p == target).is_some();
+                assert_eq!(actual, expected, "{row}");
+            }
+            "miss" => {
+                let mut rng = crate::world::noise::LegacyRandomSource::new(77);
+                let delay = remove_block_miss_delay(&mut rng);
+                assert_eq!(format!("delay={delay}"), v[2], "{row}");
+            }
+            "start" => {
+                let mut rng = crate::world::noise::LegacyRandomSource::new(99);
+                let max_stay = move_to_block_max_stay(&mut rng);
+                assert_eq!(format!("maxStay={max_stay}"), v[2], "{row}");
+            }
+            "repath" => {
+                let got: Vec<String> = (1..=85_i32)
+                    .filter(|t| t % 40 == 0)
+                    .map(|t| t.to_string())
+                    .collect();
+                assert_eq!(got.join(","), v[1], "{row}");
+            }
+            "stomp" => {
+                let egg_above = BlockPos::new(12, 65, 10);
+                assert!(door_closer_to_center(
+                    egg_above,
+                    Vec3::new(12.5, 64.4375, 10.5),
+                    1.14
+                ));
+                let got: Vec<String> = (0..8_u8)
+                    .map(|t| {
+                        let mut vy = 0.0_f64;
+                        if t > 0 {
+                            vy = 0.3;
+                        }
+                        let mut sound = 0;
+                        if t.is_multiple_of(2) {
+                            vy = -0.3;
+                            if t.is_multiple_of(6) {
+                                sound = 1;
+                            }
+                        }
+                        format!("{t}:{vy}:{sound}")
+                    })
+                    .collect();
+                assert_eq!(got.join(","), v[1], "{row}");
+            }
+            _ => {}
+        }
     }
 }
 

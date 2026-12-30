@@ -191,6 +191,7 @@ struct ActionGoalState {
     idle_goal: Option<MobGoal>,
     idle_target: Option<(EntityId, Vec3)>,
     door_stop: Option<BlockPos>,
+    egg_start: bool,
 }
 
 fn try_stroll(rng: &mut LegacyRandomSource, no_action: u32) -> bool {
@@ -529,24 +530,40 @@ fn mob_node_y_cached(
     let z = f64::from(pos.z) + 0.5;
     let mut support: Option<f64> = None;
     let blocks = BlockCollisionTable::global();
+    let max_step = mob_max_up_step(body_spec.kind);
     for bx in (x - half_width).floor() as i32..=(x + half_width).floor() as i32 {
         for bz in (z - half_width).floor() as i32..=(z + half_width).floor() as i32 {
             let below = BlockPos::new(bx, pos.y - 1, bz);
             let state = cache.get_block(below);
-            if is_hazard_block(state) {
-                continue;
-            }
-            for shape in blocks.boxes(state) {
-                let top = f64::from(below.y) + shape[4];
-                if top > f64::from(pos.y) + 0.001
-                    || f64::from(bx) + shape[3] <= x - half_width
-                    || f64::from(bx) + shape[0] >= x + half_width
-                    || f64::from(bz) + shape[5] <= z - half_width
-                    || f64::from(bz) + shape[2] >= z + half_width
-                {
-                    continue;
+            if !is_hazard_block(state) {
+                for shape in blocks.boxes(state) {
+                    let top = f64::from(below.y) + shape[4];
+                    if top > f64::from(pos.y) + 0.001
+                        || f64::from(bx) + shape[3] <= x - half_width
+                        || f64::from(bx) + shape[0] >= x + half_width
+                        || f64::from(bz) + shape[5] <= z - half_width
+                        || f64::from(bz) + shape[2] >= z + half_width
+                    {
+                        continue;
+                    }
+                    support = Some(support.map_or(top, |old| old.max(top)));
                 }
-                support = Some(support.map_or(top, |old| old.max(top)));
+            }
+            let at = BlockPos::new(bx, pos.y, bz);
+            let at_state = cache.get_block(at);
+            if at_state != 0 && !is_hazard_block(at_state) {
+                for shape in blocks.boxes(at_state) {
+                    if shape[4] > max_step
+                        || f64::from(bx) + shape[3] <= x - half_width
+                        || f64::from(bx) + shape[0] >= x + half_width
+                        || f64::from(bz) + shape[5] <= z - half_width
+                        || f64::from(bz) + shape[2] >= z + half_width
+                    {
+                        continue;
+                    }
+                    let top = f64::from(at.y) + shape[4];
+                    support = Some(support.map_or(top, |old| old.max(top)));
+                }
             }
         }
     }
@@ -1190,7 +1207,12 @@ impl ServerLevel {
                 MobGoal::MoveThroughVillage => z.home = None,
                 MobGoal::AttackTurtleEgg => {
                     z.egg = None;
+                    z.egg_try_ticks = 0;
+                    z.egg_reached = false;
                     z.egg_ticks = 0;
+                    if let Some(mut living) = self.entities.get_comp_mut::<LivingStats>(id) {
+                        living.fall_distance = 1.0;
+                    }
                 }
                 _ => {}
             }
@@ -1485,6 +1507,7 @@ impl ServerLevel {
             let escape = Cell::new(None);
             let panic_start = Cell::new(None);
             let break_door = Cell::new(None);
+            let turtle_egg = Cell::new(None);
             let no_action = core.no_action_ticks;
             let baby = age.as_ref().is_some_and(|a| a.is_baby);
             let evaluate = |def: &GoalDefinition<MobGoal>, running: bool| {
@@ -1575,7 +1598,20 @@ impl ServerLevel {
                             && (!running || !inputs.zombie.spear_done)
                     }
                     MobGoal::MoveThroughVillage => inputs.zombie.home.is_some(),
-                    MobGoal::AttackTurtleEgg => inputs.zombie.egg.is_some(),
+                    MobGoal::AttackTurtleEgg => {
+                        if running {
+                            self.can_continue_turtle_egg(id, inputs.dim)
+                        } else {
+                            let found = self.can_use_turtle_egg(
+                                id,
+                                inputs.dim,
+                                inputs.pos,
+                                &mut rng.borrow_mut(),
+                            );
+                            turtle_egg.set(found);
+                            found.is_some()
+                        }
+                    }
                     MobGoal::RestrictSun => {
                         inputs.bright && navigation_kind(kind) == NavigationKind::Ground
                     }
@@ -1887,6 +1923,32 @@ impl ServerLevel {
                                 z.door_has_door = false;
                                 z.door_ticks = 0;
                                 z.door_swing_ticks = 0;
+                            }
+                        }
+                    }
+                    MobGoal::AttackTurtleEgg => {
+                        if let Some(mut z) = self
+                            .entities
+                            .get_comp_mut::<crate::entity::components::ZombieGoals>(id)
+                        {
+                            if started {
+                                z.egg = turtle_egg.get();
+                                z.egg_try_ticks = 0;
+                                z.egg_max_stay_ticks =
+                                    super::zombie_ai::move_to_block_max_stay(rng);
+                                z.egg_reached = false;
+                                z.egg_ticks = 0;
+                                state.egg_start = z.egg.is_some();
+                            } else {
+                                z.egg = None;
+                                z.egg_try_ticks = 0;
+                                z.egg_reached = false;
+                                z.egg_ticks = 0;
+                                if let Some(mut living) =
+                                    self.entities.get_comp_mut::<LivingStats>(id)
+                                {
+                                    living.fall_distance = 1.0;
+                                }
                             }
                         }
                     }
@@ -3001,8 +3063,15 @@ impl ServerLevel {
                 combat_goal = action_state.combat_goal;
 
                 if mob_kind == MobKind::Zombie
-                    && let Some((goal, reach)) = self
-                        .zombie_blocks(mob_id, &dim_id, mob_pos, zombie, &mut target_random)
+                    && let Some((goal, reach, force_path)) = self
+                        .zombie_blocks(
+                            mob_id,
+                            &dim_id,
+                            mob_pos,
+                            zombie,
+                            action_state.egg_start,
+                            &mut target_random,
+                        )
                         .await
                 {
                     self.tick_block_path(
@@ -3011,7 +3080,7 @@ impl ServerLevel {
                         &dim_id,
                         dim_cache.for_dim(&dim_id),
                         nav_eval,
-                        full_ai,
+                        full_ai || force_path,
                         reach,
                     );
                 } else if mob_kind == crate::entity::MobKind::Creeper && action_state.creeper_swell

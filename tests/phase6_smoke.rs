@@ -7506,3 +7506,74 @@ async fn a4_zombie_break_door_requires_collision_and_emits_paper_events() {
         "BreakDoor must stop after breakTime exceeds 240"
     );
 }
+
+#[tokio::test]
+async fn a4_zombie_turtle_egg_uses_paper_spiral_sounds_and_fall_distance() {
+    let (mut level, mut rx) = zombie_scene("EggObserver").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.level_data.mob_griefing = true;
+    let egg_state = GameRegistries::global()
+        .block_state_id("minecraft:turtle_egg")
+        .unwrap();
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    // Egg at (9, -48, 8) with clear 2-block headroom; closer egg at (6, -48, 9) blocked at above(2).
+    let blocked_egg = BlockPos::new(6, -48, 9);
+    let clear_egg = BlockPos::new(9, -48, 8);
+    level.set_world_block(blocked_egg, egg_state).await;
+    level
+        .set_world_block(blocked_egg.offset(0, 2, 0), stone)
+        .await;
+    level.set_world_block(clear_egg, egg_state).await;
+
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(4.5, -48.0, 8.5))
+        .unwrap();
+    let mut started = false;
+    for _ in 0..4 {
+        level.tick().await;
+        if level.mob_is_goal_running(zombie, MobGoal::AttackTurtleEgg) {
+            started = true;
+            break;
+        }
+    }
+    assert!(started, "zombie must start AttackTurtleEgg on valid egg");
+    drain(&mut rx);
+    let mut sound_packets = 0usize;
+    let mut broke = false;
+    for _ in 0..320 {
+        level.tick().await;
+        sound_packets += drain(&mut rx)
+            .iter()
+            .filter(|p| p.id == ids::PLAY_CB_SOUND)
+            .count();
+        if level.get_world_block(clear_egg).await == 0 {
+            broke = true;
+            break;
+        }
+    }
+    assert!(
+        broke,
+        "zombie must step onto and trample the valid clear egg"
+    );
+    assert_eq!(
+        level.get_world_block(blocked_egg).await,
+        egg_state,
+        "egg with non-air at above(2) must not be targeted or broken"
+    );
+    assert!(
+        sound_packets >= 10,
+        "stomping and breaking must emit ZOMBIE_DESTROY_EGG (every 6 ticks) + TURTLE_EGG_BREAK, got {sound_packets}"
+    );
+    // Once egg is gone, next full selector pass stops the goal and sets fallDistance = 1.0.
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    assert!(
+        !level.mob_is_goal_running(zombie, MobGoal::AttackTurtleEgg),
+        "AttackTurtleEgg must stop after egg is broken"
+    );
+}
