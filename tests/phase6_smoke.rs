@@ -5634,14 +5634,14 @@ async fn a4_look_goals_track_and_release_players() {
 
 #[tokio::test]
 async fn sheep_regrow_wool_with_and_without_griefing() {
-    for enabled in [true, false] {
+    for (enabled, removed) in [(true, false), (false, false), (true, true)] {
         let (mut level, h) = make_level();
         level.level_data.seed = (0..100000)
             .find(|&seed| {
                 zcraft::world::noise::LegacyRandomSource::new(seed).next_u32_bounded(500) == 0
             })
             .unwrap();
-        let _rx = join(&mut level, &h, 1, "Farmer").await;
+        let mut rx = join(&mut level, &h, 1, "Farmer").await;
         level
             .chunks
             .encode_chunk_cached(ChunkPos::ZERO)
@@ -5673,6 +5673,17 @@ async fn sheep_regrow_wool_with_and_without_griefing() {
             level.entity_to_nbt(id).unwrap().get_byte("Sheared"),
             Some(1)
         );
+        let eat = zcraft::protocol::packets::encode_entity_event(id, 10);
+        assert!(
+            drain(&mut rx)
+                .iter()
+                .any(|p| p.id == ids::PLAY_CB_ENTITY_EVENT && p.body[..] == eat)
+        );
+        if removed {
+            level
+                .set_world_block(pos, regs.block_state_id("minecraft:dirt").unwrap())
+                .await;
+        }
         for _ in 0..32 {
             level.tick().await;
         }
@@ -5681,9 +5692,17 @@ async fn sheep_regrow_wool_with_and_without_griefing() {
             Some(1)
         );
         level.tick().await;
-        assert_ne!(
-            level.entity_to_nbt(id).unwrap().get_byte("Sheared"),
-            Some(1)
+        let broken = zcraft::protocol::packets::encode_level_event(2001, pos, grass as i32, false);
+        assert_eq!(
+            drain(&mut rx)
+                .iter()
+                .filter(|p| p.id == ids::PLAY_CB_LEVEL_EVENT && p.body[..] == broken)
+                .count(),
+            usize::from(enabled && !removed)
+        );
+        assert_eq!(
+            level.entity_to_nbt(id).unwrap().get_byte("Sheared") == Some(1),
+            removed
         );
         assert_eq!(
             level.get_world_block(pos).await,

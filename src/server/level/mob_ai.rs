@@ -210,6 +210,20 @@ fn turn_duration(rng: &mut LegacyRandomSource) -> (f64, i8) {
     )
 }
 
+const EAT_GRASS_EVENT: u8 = 10;
+fn try_graze(random: &mut LegacyRandomSource, baby: bool) -> bool {
+    random.next_u32_bounded(reduced_tick_delay(if baby { 50 } else { 1000 })) == 0
+}
+
+fn grazing_duration() -> u8 {
+    reduced_tick_delay(40) as u8
+}
+
+fn grazing_check_due(ticks: &mut u8) -> bool {
+    *ticks = ticks.saturating_sub(1);
+    u32::from(*ticks) == reduced_tick_delay(4)
+}
+
 fn swell_can_use(direction: i32, live_distance: Option<f64>) -> bool {
     direction > 0 || live_distance.is_some_and(|d| d < 9.)
 }
@@ -1103,6 +1117,13 @@ impl ServerLevel {
                 }
             }
         }
+        if goal == MobGoal::EatBlock
+            && let Some(sheep) = self
+                .entities
+                .query_one_mut::<&mut crate::entity::SheepState>(id)
+        {
+            sheep.eat_ticks = 0;
+        }
         if let Some(z) = self
             .entities
             .query_one_mut::<&mut crate::entity::components::ZombieGoals>(id)
@@ -1444,9 +1465,7 @@ impl ServerLevel {
                                 .get_comp::<crate::entity::SheepState>(id)
                                 .is_some_and(|s| s.eat_ticks > 0)
                         } else {
-                            rng.borrow_mut()
-                                .next_u32_bounded(reduced_tick_delay(if baby { 50 } else { 1000 }))
-                                == 0
+                            try_graze(&mut rng.borrow_mut(), baby)
                                 && self
                                     .sheep_food(inputs.dim, inputs.pos.block_pos())
                                     .is_some()
@@ -1649,7 +1668,7 @@ impl ServerLevel {
                         if let Some(mut sheep) =
                             self.entities.get_comp_mut::<crate::entity::SheepState>(id)
                         {
-                            sheep.eat_ticks = if started { 20 } else { 0 };
+                            sheep.eat_ticks = if started { grazing_duration() } else { 0 };
                             state.eat_start = started;
                         }
                     }
@@ -1732,8 +1751,7 @@ impl ServerLevel {
                     if let Some(mut sheep) =
                         self.entities.get_comp_mut::<crate::entity::SheepState>(id)
                     {
-                        sheep.eat_ticks = sheep.eat_ticks.saturating_sub(1);
-                        state.eat_now = sheep.eat_ticks == 2;
+                        state.eat_now = grazing_check_due(&mut sheep.eat_ticks);
                     }
                 }
                 MobGoal::FollowParent => {
@@ -5938,6 +5956,27 @@ mod navigation_tests {
     }
 
     #[test]
+    fn grazing_replays_patched_paper() {
+        for row in include_str!("../../../tests/fixtures/ai/grazing.txt").lines() {
+            let v: Vec<_> = row
+                .split_whitespace()
+                .map(|s| s.parse::<i32>().unwrap())
+                .collect();
+            let mut rng = LegacyRandomSource::new(i64::from(v[0]));
+            for attempt in 1..=v[2] {
+                assert_eq!(try_graze(&mut rng, v[1] < 0), attempt == v[2], "{row}");
+            }
+            assert_eq!(i32::from(EAT_GRASS_EVENT), v[3]);
+            let mut left = grazing_duration();
+            assert_eq!(i32::from(left), v[4]);
+            for tick in 1..=v[4] {
+                assert_eq!(grazing_check_due(&mut left), tick == v[5], "{row}");
+            }
+            assert_eq!(left, 0);
+        }
+    }
+
+    #[test]
     fn swell_replays_patched_paper() {
         for row in include_str!("../../../tests/fixtures/ai/swell.txt").lines() {
             let v: Vec<_> = row.split_whitespace().collect();
@@ -6373,7 +6412,7 @@ impl ServerLevel {
                 false,
                 OutboundPacket::new(
                     ids::PLAY_CB_ENTITY_EVENT,
-                    crate::protocol::packets::encode_entity_event(id, 10),
+                    crate::protocol::packets::encode_entity_event(id, EAT_GRASS_EVENT),
                 ),
             );
             return;
@@ -6382,6 +6421,19 @@ impl ServerLevel {
             return;
         };
         if self.level_data.mob_griefing {
+            // Level.destroyBlock and the grass-to-dirt branch both play event
+            // 2001 with the original state, before sending the replacement.
+            let state = self.get_world_block_sync(dim, block);
+            self.broadcast_within_range_in_dimension(
+                dim,
+                Vec3::new(block.x as f64, block.y as f64, block.z as f64),
+                -1,
+                64. * 64.,
+                OutboundPacket::new(
+                    ids::PLAY_CB_LEVEL_EVENT,
+                    crate::protocol::packets::encode_level_event(2001, block, state as i32, false),
+                ),
+            );
             self.set_world_block_in(dim, block, replacement).await;
         }
         if let Some(sheep) = self

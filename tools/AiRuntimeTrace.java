@@ -18,6 +18,7 @@ import net.minecraft.world.entity.ai.goal.BreedGoal;
 import net.minecraft.world.entity.ai.goal.TemptGoal;
 import net.minecraft.world.entity.ai.goal.SpearUseGoal;
 import net.minecraft.world.entity.ai.goal.SwellGoal;
+import net.minecraft.world.entity.ai.goal.EatBlockGoal;
 import net.minecraft.world.entity.ai.sensing.Sensing;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.ai.util.RandomPos;
@@ -286,6 +287,63 @@ public class AiRuntimeTrace {
         protected void breed() { born = true; }
     }
 
+    // No world is loaded. Report grass for acquisition, then air to exercise
+    // EatBlockGoal's second block check without invoking Bukkit events.
+    static class Pasture extends ServerLevel {
+        Pasture() {
+            super(null, null, null, null, null, null, false, 0L, null, false,
+                null, null, null, null, null, null);
+        }
+        boolean grass;
+        int event;
+        int reads;
+        public void broadcastEntityEvent(Entity mob, byte value) { event = value; }
+        public net.minecraft.world.level.block.state.BlockState getBlockState(BlockPos pos) {
+            reads++;
+            return (grass && pos.getY() < 0 ? Blocks.GRASS_BLOCK : Blocks.AIR).defaultBlockState();
+        }
+    }
+
+    static class Grazer extends TestCow {
+        RandomSource random;
+        public RandomSource getRandom() { return random; }
+        public BlockPos blockPosition() { return BlockPos.ZERO; }
+    }
+
+    static String grazing() throws Exception {
+        var pasture = fixture(Pasture.class);
+        var mob = fixture(Grazer.class);
+        mob.navigation = fixture(ParentNavigation.class);
+        set(Entity.class, mob, "level", pasture);
+        var lines = new StringBuilder();
+        for (int seed : new int[]{1, 42, 73, 1000}) {
+            for (int age : new int[]{0, -1}) {
+                mob.age = age;
+                mob.random = RandomSource.create(seed);
+                var goal = new EatBlockGoal(mob);
+                pasture.grass = true;
+                pasture.event = 0;
+                int attempts = 1;
+                while (!goal.canUse()) {
+                    if (++attempts > 10000) throw new AssertionError();
+                }
+                mob.navigation.requested = true;
+                goal.start();
+                if (mob.navigation.requested) throw new AssertionError();
+                pasture.grass = false;
+                int ticks = 0, checked = 0;
+                while (goal.canContinueToUse()) {
+                    pasture.reads = 0;
+                    goal.tick();
+                    if (++ticks > 40) throw new AssertionError();
+                    if (pasture.reads != 0) checked = ticks;
+                }
+                lines.append(seed + " " + age + " " + attempts + " " + pasture.event + " " + ticks + " " + checked + "\n");
+            }
+        }
+        return lines.toString();
+    }
+
     static class SwellSensing extends Sensing {
         SwellSensing() { super(null); }
         boolean visible;
@@ -489,6 +547,7 @@ public class AiRuntimeTrace {
         Files.writeString(dir.resolve("escape.txt"), escape());
         Files.writeString(dir.resolve("spear.txt"), spear());
         Files.writeString(dir.resolve("swell.txt"), swell());
+        Files.writeString(dir.resolve("grazing.txt"), grazing());
         // Bootstrap alone does not load datapack fluid tags.
         var bind = Holder.Reference.class.getDeclaredMethod("bindTags", Collection.class);
         bind.setAccessible(true);
