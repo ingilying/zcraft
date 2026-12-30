@@ -23,9 +23,9 @@
 
 | 注册名 | Paper 类 | Rust | 重点验收场景 | 进度 |
 |---|---|---|---|---|
-| `husk` | [Husk](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Husk.java) | 通用 | 近战饥饿与水下转化 | 待核 |
+| `husk` | [Husk](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Husk.java) | 通用 | 近战饥饿与水下转化 | [目标与索敌](../tests/phase6_smoke.rs#L9840)、[饥饿与水下转化](../tests/phase6_smoke.rs#L9990)、[专服对照](../tests/phase6_smoke.rs#L10251) |
 | `drowned` | [Drowned](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Drowned.java) | 枚举 | 水陆切换、三叉戟与白天追击限制 | [部分回归](../tests/phase6_smoke.rs#L922) |
-| `zombie_villager` | [ZombieVillager](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/ZombieVillager.java) | 枚举 | 治疗期间目标、转换后职业与仇恨清理 | 待核 |
+| `zombie_villager` | [ZombieVillager](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/ZombieVillager.java) | 枚举 | 治疗期间目标、转换后职业与仇恨清理 | [目标与索敌](../tests/phase6_smoke.rs#L9840)、[治疗与水下豁免](../tests/phase6_smoke.rs#L10088)、[专服对照](../tests/phase6_smoke.rs#L10251) |
 | `giant` | [Giant](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Giant.java) | 枚举 | 召唤后核实无注册目标时的行为，禁止自动追人 | [无目标负例](../tests/phase6_smoke.rs#L1982)、[专服受击对照](../tests/phase6_smoke.rs#L8331) |
 | `bogged` | [Bogged](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Bogged.java) | 通用 | 射毒箭、射击间隔和剪切状态 | [弓箭与换装](../tests/phase6_smoke.rs#L8924)、[日照与免疫](../tests/phase6_smoke.rs#L9020)、[索敌与剪菇](../tests/phase6_smoke.rs#L9170)、[专服对照](../tests/phase6_smoke.rs#L9287) |
 | `stray` | [Stray](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Stray.java) | 通用 | 远程减速与近战切换 | [弓箭与换装](../tests/phase6_smoke.rs#L8924)、[日照与免疫](../tests/phase6_smoke.rs#L9020)、[索敌](../tests/phase6_smoke.rs#L9170)、[专服对照](../tests/phase6_smoke.rs#L9287) |

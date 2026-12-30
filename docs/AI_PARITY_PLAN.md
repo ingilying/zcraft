@@ -270,6 +270,13 @@
 - 对齐方块交互细节：无目标且寻路完成时按 `mob_griefing` 与 `reducedTickDelay(10)` 钻入 7 种可虫蚀宿主方块并保留 `deepslate` 的 `axis` 属性、广播 `EntityEvent(60)` 并移除自身，否则执行 `RandomStroll`；受实体或 `#minecraft:always_triggers_silverfish`（如 `minecraft:magic`）伤害触发 `adjustedTickDelay(20) = 10` 倒计时，按 `y ∈ [-5..5]`、`x,z ∈ [-10..10]` 螺旋扫描唤醒周围虫蚀方块（`mob_griefing = true` 破坏并生成新蠹虫，`false` 还原宿主方块与 `axis` 且不生成新蠹虫）；补全玩家非精准采集挖毁虫蚀方块生成蠹虫、蠹虫宿主方块寻路偏好值 `10.0` 与 `#minecraft:immune_to_infested` 免疫。
 - [专服快照](../tests/fixtures/ai/a5_silverfish.json)分别在 `mob_griefing = true/false` 下核验钻入石头、唤醒虫蚀石头与 `infested_deepslate[axis=x]` 及生成数量（[专服回归](../tests/phase6_smoke.rs#L9731)）。运行 `cargo test --locked --test phase6_smoke a5_silverfish` 与 `python3 tools/check_ai_parity.py --source-only`。
 
+### A5 第五批　尸壳与僵尸村民
+
+- [尸壳](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Husk.java)与[僵尸村民](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/ZombieVillager.java)共 26 条目标与索敌注册全部升级为 `pass`，复用僵尸的踩海龟蛋、注视、环顾、长矛穿刺、近战举臂、夜间入村、避水漫步、破门以及同族反击、玩家、村民、铁傀儡与陆地幼海龟索敌。
+- 对齐尸壳专用规则：正午不惧日晒；空手近战按原版 `DifficultyInstance.calculateDifficulty` 施加 `140 * (int)effectiveDifficulty` 刻饥饿效果，持武器近战不施加饥饿；水下淹没转化生成 `Zombie` 并广播 `SOUND_HUSK_TO_ZOMBIE (1041)`（不跳变为溺尸），且纳入村民感染判定。
+- 对齐僵尸村民治疗周期与水下豁免：`convertsInWater() == false` 永不水下转化；虚弱状态下右键金苹果消耗物品、`3600..=6000` 刻倒计时、移除虚弱并施加力量、同步 `DATA_ZOMBIE_VILLAGER_CONVERTING (19)` 与 `EntityEvent(16)`；治疗期间保留攻击目标并受半径 4 内最多 14 个 `#minecraft:speeds_up_zombie_villager_curing`（铁栏杆/床）加速；治疗中或 `Xp > 0` 豁免远距清除；读档支持 `VillagerData`、`Xp`、`ConversionTime`、`ConversionPlayer`；完成转化后生成 `Villager` 保留类型/职业/等级/经验/幼体、清空战斗目标、施加 200 刻反胃并广播 `SOUND_ZOMBIE_CONVERTED (1027)`。
+- [专服快照](../tests/fixtures/ai/a5_zombies.json)核验尸壳空手/持剑饥饿、正午日晒、水下转僵尸，以及僵尸村民水下不转化、治疗力量、反胃和 `VillagerData`/`Xp` 保留（[专服回归](../tests/phase6_smoke.rs#L10251)）。运行 `cargo test --locked --test phase6_smoke a5_husk`、`cargo test --locked --test phase6_smoke a5_zombie_villager` 与 `python3 tools/check_ai_parity.py --source-only`。
+
 ### A4–A10　逐族接入
 
 | 批次 | 数量 | 该批必须交付的共用机制与联动 |
