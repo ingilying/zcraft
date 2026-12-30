@@ -115,7 +115,7 @@ creaking	custom	-	MeleeChase	zcraft	MOVE|LOOK	-	-	approx:MeleeChase	-
 creaking	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
 creaking	custom	-	NearestPlayer	zcraft	TARGET	-	-	approx:NearestPlayer	-
 creeper	goal	1	FloatGoal	Creeper.registerGoals:66	JUMP	-	-	pass:Float	test:a4_float_runs_alongside_movement_and_stops_on_land
-creeper	goal	2	SwellGoal	Creeper.registerGoals:67	MOVE	-	-	approx:CreeperSwell	test:creeper_swells_and_detonates_with_explode_and_section_blocks_update
+creeper	goal	2	SwellGoal	Creeper.registerGoals:67	MOVE	-	-	pass:CreeperSwell	test:creeper_swell_locks_move_before_sight_and_advances_the_previous_direction
 creeper	goal	3	AvoidEntityGoal	Creeper.registerGoals:68	MOVE	-	-	approx:AvoidOcelot	test:creeper_avoids_ocelot_and_cat_with_equal_priority_and_sight_gate
 creeper	goal	3	AvoidEntityGoal#2	Creeper.registerGoals:69	MOVE	-	-	approx:AvoidCat	test:creeper_avoids_ocelot_and_cat_with_equal_priority_and_sight_gate
 creeper	goal	4	MeleeAttackGoal	Creeper.registerGoals:70	MOVE|LOOK	-	-	approx:MeleeChase	test:a4_hostiles_acquire_players_and_retaliate
