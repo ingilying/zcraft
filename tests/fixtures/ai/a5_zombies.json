@@ -1,0 +1,14 @@
+[
+  {
+    "husk_bare_applies_hunger": true,
+    "husk_sword_no_hunger": true,
+    "husk_no_sunburn": true,
+    "husk_water_converts_to_zombie": true,
+    "zv_no_water_conversion": true,
+    "zv_curing_has_strength": true,
+    "zv_cured_to_villager": true,
+    "zv_preserved_villager_data": true,
+    "zv_preserved_xp": true,
+    "zv_cured_has_nausea": true
+  }
+]

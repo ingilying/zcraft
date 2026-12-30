@@ -817,6 +817,7 @@ pub struct GuardianState {
 /// Layer 4 trade profession/level/XP/uses state mounted on `Villager` and `ZombieVillager`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VillagerState {
+    pub villager_type: i32,
     pub profession: i32,
     pub level: i32,
     pub xp: i32,
@@ -826,11 +827,35 @@ pub struct VillagerState {
 impl Default for VillagerState {
     fn default() -> Self {
         Self {
+            villager_type: 2, // plains
             profession: 0,
             level: 1,
             xp: 0,
             trade_uses: Vec::new(),
         }
+    }
+}
+
+/// Paper `ZombieVillager` curing countdown & starter player UUID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZombieVillagerCuring {
+    pub conversion_time: i32,
+    pub conversion_starter: Option<Uuid>,
+}
+
+impl Default for ZombieVillagerCuring {
+    fn default() -> Self {
+        Self {
+            conversion_time: -1,
+            conversion_starter: None,
+        }
+    }
+}
+
+impl ZombieVillagerCuring {
+    #[inline]
+    pub const fn is_converting(&self) -> bool {
+        self.conversion_time >= 0
     }
 }
 
@@ -849,6 +874,7 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
             | MobKind::Wolf
             | MobKind::Cat
             | MobKind::Zombie
+            | super::ai::HUSK
             | MobKind::Drowned
             | MobKind::ZombifiedPiglin
             | MobKind::Piglin
@@ -948,8 +974,11 @@ pub fn build_mob_entity(
         builder.add(CubeSize(1));
     }
     builder.add(MobCore::new(mob_kind));
-    if mob_kind == MobKind::Zombie {
+    if mob_kind.is_standard_zombie() {
         builder.add(ZombieGoals::default());
+    }
+    if mob_kind == MobKind::ZombieVillager {
+        builder.add(ZombieVillagerCuring::default());
     }
     if super::ai::goals_for_mob(mob_kind).contains(&super::ai::MobGoal::LookAtPlayer) {
         builder.add(IdleLook::default());

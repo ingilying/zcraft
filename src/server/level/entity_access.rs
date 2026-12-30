@@ -184,6 +184,15 @@ impl ServerLevel {
                 .fetch_max(id.saturating_add(9), std::sync::atomic::Ordering::Relaxed);
         }
         self.entities.spawn_builder(id, uuid, &mut builder);
+        if self.mob_kind(id) == Some(MobKind::ZombieVillager)
+            && let Some((starter, time)) = self
+                .entities
+                .get_comp::<crate::entity::components::ZombieVillagerCuring>(id)
+                .filter(|c| c.is_converting())
+                .map(|c| (c.conversion_starter, c.conversion_time))
+        {
+            self.start_zombie_villager_curing(id, starter, time, false);
+        }
         self.refresh_villager_brain(id);
         true
     }

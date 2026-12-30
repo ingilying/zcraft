@@ -399,22 +399,22 @@ impl ServerLevel {
             .map_or(difficulty == 3, |list| list.contains(&difficulty))
     }
 
-    pub(super) fn door_goal_enabled(nav: &crate::entity::MobNavigation) -> bool {
-        crate::entity::ai::mob_goal_definitions(MobKind::Zombie)
+    pub(super) fn door_goal_enabled(kind: MobKind, nav: &crate::entity::MobNavigation) -> bool {
+        crate::entity::ai::mob_goal_definitions(kind)
             .iter()
             .any(|def| {
                 def.goal == MobGoal::BreakDoor && nav.removed_goal_slots & (1u16 << def.slot) == 0
             })
     }
 
-    pub(super) fn zombie_can_plan_doors(&self, id: EntityId, _dim: &str) -> bool {
+    pub(super) fn zombie_can_plan_doors(&self, id: EntityId, kind: MobKind, _dim: &str) -> bool {
         self.entities
             .get_comp::<ZombieGoals>(id)
             .is_some_and(|z| z.can_break_doors)
             && self
                 .entities
                 .get_comp::<crate::entity::MobNavigation>(id)
-                .is_some_and(|nav| Self::door_goal_enabled(&nav))
+                .is_some_and(|nav| Self::door_goal_enabled(kind, &nav))
     }
 
     /// Paper `BreakDoorGoal.canUse` + `DoorInteractGoal.canUse`.
@@ -523,6 +523,7 @@ impl ServerLevel {
     pub(super) fn can_use_move_through_village(
         &self,
         id: EntityId,
+        kind: MobKind,
         dim: &str,
         pos: Vec3,
         collider: crate::entity::Collider,
@@ -569,7 +570,7 @@ impl ServerLevel {
             .get(dim)
             .map_or(0.0, |d| d.dimension_type.ambient_light);
         let query = super::mob_ai::GroundQuery {
-            kind: MobKind::Zombie,
+            kind,
             pos,
             day_time: self.day_time,
             ambient_light,
@@ -599,9 +600,9 @@ impl ServerLevel {
             crate::entity::physics::body_fluid(collider.bounding_box(pos), |p| cache.get_block(p))
                 .water();
         let sea_level = self.dimensions.get(dim).map_or(63, |d| d.sea_level);
-        let can_deal_with_doors = self.zombie_can_plan_doors(id, dim);
+        let can_deal_with_doors = self.zombie_can_plan_doors(id, kind, dim);
         let mut cfg = super::navigation::PathEvalConfig::new(
-            MobKind::Zombie,
+            kind,
             collider,
             pos,
             on_ground,
@@ -1062,9 +1063,11 @@ impl ServerLevel {
                     weapon.evaluate_conditions(elapsed, attacker_speed, rel_speed, 0.2);
                 newly_stabbed.push(other_id);
                 if dismount || knockback || damage {
+                    let base_damage = self
+                        .mob_kind(id)
+                        .map_or(MobKind::Zombie.attack_damage(), MobKind::attack_damage);
                     let dmg = damage.then(|| {
-                        MobKind::Zombie.attack_damage()
-                            + (rel_speed * f64::from(weapon.multiplier)).floor() as f32
+                        base_damage + (rel_speed * f64::from(weapon.multiplier)).floor() as f32
                     });
                     let kb = knockback.then(|| {
                         let horiz = look.x.hypot(look.z).max(1.0e-4);
@@ -1422,7 +1425,7 @@ impl ServerLevel {
         if z.conversion != Some(-1) {
             return false;
         }
-        let (tf, vel, baby, hand, persistent, aware) = {
+        let (tf, vel, baby, hand, persistent, aware, mob_kind, can_break_doors) = {
             let mut q = self.entities.query_one::<(
                 &Transform,
                 &Velocity,
@@ -1430,8 +1433,9 @@ impl ServerLevel {
                 Option<&HandEquipment>,
                 &MobCore,
                 &LivingStats,
+                Option<&ZombieGoals>,
             )>(id);
-            let Ok((tf, vel, age, hand, core, living)) = q.get() else {
+            let Ok((tf, vel, age, hand, core, living, z)) = q.get() else {
                 return false;
             };
             if living.dead {
@@ -1444,7 +1448,14 @@ impl ServerLevel {
                 hand.cloned(),
                 core.persistence_required,
                 core.aware,
+                core.mob_kind,
+                z.is_some_and(|zg| zg.can_break_doors),
             )
+        };
+        let (target_kind, sound_event) = match mob_kind {
+            crate::entity::ai::HUSK => (MobKind::Zombie, 1041),
+            MobKind::Zombie => (MobKind::Drowned, 1040),
+            _ => return false,
         };
         let head = self
             .entities
@@ -1452,7 +1463,7 @@ impl ServerLevel {
             .map(|h| (*h).clone());
         self.entities.despawn(id);
         self.untrack_and_notify_removed(dim, &[id]);
-        self.insert_mob(dim, MobKind::Drowned, tf.position, |builder| {
+        self.insert_mob(dim, target_kind, tf.position, |builder| {
             if let Some(head) = head {
                 builder.add(head);
             }
@@ -1464,10 +1475,13 @@ impl ServerLevel {
             if let Some(age) = builder.get_mut::<&mut Ageable>() {
                 age.is_baby = baby;
             }
-            builder.add(Collider::for_mob(MobKind::Drowned, baby));
+            builder.add(Collider::for_mob(target_kind, baby));
             if let Some(core) = builder.get_mut::<&mut MobCore>() {
                 core.persistence_required = persistent;
                 core.aware = aware;
+            }
+            if let Some(z) = builder.get_mut::<&mut ZombieGoals>() {
+                z.can_break_doors = can_break_doors;
             }
         });
         self.broadcast_chunk_in_dimension(
@@ -1476,7 +1490,234 @@ impl ServerLevel {
             super::OutboundPacket::new(
                 crate::protocol::packets::ids::PLAY_CB_LEVEL_EVENT,
                 crate::protocol::packets::encode_level_event(
-                    1040,
+                    sound_event,
+                    tf.position.block_pos(),
+                    0,
+                    false,
+                ),
+            ),
+        );
+        true
+    }
+
+    /// Paper `DifficultyInstance.calculateDifficulty`: effective difficulty at the current world time.
+    pub(super) fn effective_difficulty(&self) -> f32 {
+        let base = self.level_data.difficulty;
+        if base == 0 {
+            return 0.0;
+        }
+        let global_scale =
+            (((self.day_time as f32) - 72_000.0) / 1_440_000.0).clamp(0.0, 1.0) * 0.25;
+        let mut scale = 0.75 + global_scale;
+        let mut local_scale = 0.0_f32;
+        let moon_phase = ((self.day_time / 24_000) % 8) as usize;
+        const MOON_BRIGHTNESS: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
+        local_scale += (MOON_BRIGHTNESS[moon_phase] * 0.25).clamp(0.0, global_scale);
+        if base == 1 {
+            local_scale *= 0.5;
+        }
+        scale += local_scale;
+        f32::from(base) * scale
+    }
+
+    /// Paper `ZombieVillager.startConverting`: switches metadata, removes Weakness, applies Strength,
+    /// and optionally broadcasts `EntityEvent.ZOMBIE_CONVERTING (16)`.
+    pub(super) fn start_zombie_villager_curing(
+        &mut self,
+        id: EntityId,
+        starter: Option<uuid::Uuid>,
+        time: i32,
+        broadcast_event: bool,
+    ) {
+        let Some(mut cure) = self
+            .entities
+            .get_comp_mut::<crate::entity::components::ZombieVillagerCuring>(id)
+        else {
+            return;
+        };
+        cure.conversion_starter = starter;
+        cure.conversion_time = time;
+        drop(cure);
+        let dim = self.entity_dimension(id).to_owned();
+        if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
+            id,
+            &[(
+                crate::protocol::entity_data::DATA_ZOMBIE_VILLAGER_CONVERTING,
+                crate::protocol::entity_data::EntityDataValue::Boolean(true),
+            )],
+        ) {
+            self.broadcast_to_observers(
+                &dim,
+                id,
+                false,
+                super::OutboundPacket::new(
+                    crate::protocol::packets::ids::PLAY_CB_SET_ENTITY_DATA,
+                    body,
+                ),
+            );
+        }
+        self.remove_effect(id, "minecraft:weakness");
+        // Paper ZombieVillager.startConverting: Math.min(difficulty.getId() - 1, 0), clamped >= 0.
+        let amp = (i32::from(self.level_data.difficulty) - 1).clamp(0, 0);
+        self.apply_effect(id, "minecraft:strength", time, amp);
+        if broadcast_event {
+            self.broadcast_to_observers(
+                &dim,
+                id,
+                false,
+                super::OutboundPacket::new(
+                    crate::protocol::packets::ids::PLAY_CB_ENTITY_EVENT,
+                    crate::protocol::packets::encode_entity_event(id, 16),
+                ),
+            );
+        }
+    }
+
+    /// Paper `ZombieVillager.tick` curing progress and `finishConversion` -> `Villager`.
+    pub(super) fn tick_zombie_villager_curing(
+        &mut self,
+        id: EntityId,
+        dim: &str,
+        pos: Vec3,
+        rng: &mut crate::world::noise::LegacyRandomSource,
+    ) -> bool {
+        use crate::entity::{
+            Ageable, Collider, LivingStats, MobCore, Transform, Velocity, VillagerState,
+        };
+        use crate::protocol::entity_data::{
+            DATA_AGEABLE_BABY, DATA_VILLAGER_DATA, EntityDataValue, encode_set_entity_data,
+        };
+        let converting = self
+            .entities
+            .get_comp::<crate::entity::components::ZombieVillagerCuring>(id)
+            .is_some_and(|c| c.is_converting());
+        if !converting {
+            return false;
+        }
+        // Paper ZombieVillager.getConversionProgress(): 1 + optional 1% scan of up to 14 special blocks.
+        let mut amount = 1;
+        if rng.next_f32() < 0.01 {
+            let mut special_count = 0;
+            let bx = pos.x as i32;
+            let by = pos.y as i32;
+            let bz = pos.z as i32;
+            let chunks = self.chunks_for_dimension(dim);
+            let tags = crate::core::TagRegistry::global();
+            let regs = GameRegistries::global();
+            'outer: for xx in (bx - 4)..(bx + 4) {
+                for yy in (by - 4)..(by + 4) {
+                    for zz in (bz - 4)..(bz + 4) {
+                        let p = BlockPos::new(xx, yy, zz);
+                        if !chunks.is_loaded_sync(p.chunk_pos()) {
+                            continue;
+                        }
+                        let state = self.get_world_block_sync(dim, p);
+                        if regs
+                            .block_name_static_from_state(state)
+                            .is_some_and(|name| {
+                                tags.has_block_tag(
+                                    "minecraft:speeds_up_zombie_villager_curing",
+                                    name,
+                                )
+                            })
+                        {
+                            if rng.next_f32() < 0.3 {
+                                amount += 1;
+                            }
+                            special_count += 1;
+                            if special_count >= 14 {
+                                break 'outer;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let done = if let Some(mut cure) =
+            self.entities
+                .get_comp_mut::<crate::entity::components::ZombieVillagerCuring>(id)
+        {
+            cure.conversion_time -= amount;
+            cure.conversion_time <= 0
+        } else {
+            return false;
+        };
+        if !done {
+            return false;
+        }
+        let (tf, vel, baby, villager, persistent, aware, no_ai) = {
+            let mut q = self.entities.query_one::<(
+                &Transform,
+                &Velocity,
+                Option<&Ageable>,
+                Option<&VillagerState>,
+                &MobCore,
+                &LivingStats,
+            )>(id);
+            let Ok((tf, vel, age, villager, core, living)) = q.get() else {
+                return false;
+            };
+            if living.dead {
+                return false;
+            }
+            (
+                *tf,
+                *vel,
+                age.is_some_and(|a| a.is_baby),
+                villager.cloned().unwrap_or_default(),
+                core.persistence_required,
+                core.aware,
+                core.no_ai,
+            )
+        };
+        self.entities.despawn(id);
+        self.untrack_and_notify_removed(dim, &[id]);
+        let new_id = self.insert_mob(dim, MobKind::Villager, tf.position, |builder| {
+            builder.add(tf);
+            builder.add(vel);
+            if let Some(age) = builder.get_mut::<&mut Ageable>() {
+                age.is_baby = baby;
+            }
+            builder.add(Collider::for_mob(MobKind::Villager, baby));
+            if let Some(v) = builder.get_mut::<&mut VillagerState>() {
+                *v = villager.clone();
+            }
+            if let Some(core) = builder.get_mut::<&mut MobCore>() {
+                core.persistence_required = persistent;
+                core.aware = aware;
+                core.no_ai = no_ai;
+            }
+        });
+        let mut metadata = vec![(
+            DATA_VILLAGER_DATA,
+            EntityDataValue::VillagerData {
+                villager_type: villager.villager_type,
+                profession: villager.profession,
+                level: villager.level,
+            },
+        )];
+        if baby {
+            metadata.push((DATA_AGEABLE_BABY, EntityDataValue::Boolean(true)));
+        }
+        if let Ok(encoded) = encode_set_entity_data(new_id, &metadata) {
+            self.broadcast_to_observers(
+                dim,
+                new_id,
+                false,
+                super::OutboundPacket::new(
+                    crate::protocol::packets::ids::PLAY_CB_SET_ENTITY_DATA,
+                    encoded,
+                ),
+            );
+        }
+        self.apply_effect(new_id, "minecraft:nausea", 200, 0);
+        self.broadcast_chunk_in_dimension(
+            dim,
+            tf.position.block_pos().chunk_pos(),
+            super::OutboundPacket::new(
+                crate::protocol::packets::ids::PLAY_CB_LEVEL_EVENT,
+                crate::protocol::packets::encode_level_event(
+                    1027,
                     tf.position.block_pos(),
                     0,
                     false,

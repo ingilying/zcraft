@@ -100,6 +100,29 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
         );
         tag.insert("CanBreakDoors", NbtTag::Byte(i8::from(z.can_break_doors)));
     }
+    if let Some(v) = entity.get::<&super::components::VillagerState>() {
+        let mut vd = NbtCompound::new();
+        vd.insert(
+            "type",
+            NbtTag::String(villager_type_name(v.villager_type).into()),
+        );
+        vd.insert(
+            "profession",
+            NbtTag::String(villager_profession_name(v.profession).into()),
+        );
+        vd.insert("level", NbtTag::Int(v.level));
+        tag.insert("VillagerData", NbtTag::Compound(vd));
+        tag.insert("Xp", NbtTag::Int(v.xp));
+    }
+    if let Some(cure) = entity.get::<&super::components::ZombieVillagerCuring>() {
+        tag.insert("ConversionTime", NbtTag::Int(cure.conversion_time));
+        if let Some(starter) = cure.conversion_starter {
+            tag.insert(
+                "ConversionPlayer",
+                NbtTag::IntArray(uuid_to_int_array(starter)),
+            );
+        }
+    }
     if let Some(creeper) = entity.get::<&CreeperState>() {
         tag.insert("Fuse", NbtTag::Short(creeper.max_fuse as i16));
         tag.insert(
@@ -484,6 +507,30 @@ pub fn entity_from_nbt_at(
         z.conversion = tag.get_int("DrownedConversionTime").filter(|t| *t >= 0);
         z.can_break_doors = tag.get_byte("CanBreakDoors").unwrap_or(0) != 0;
     }
+    if let Some(v) = out.get_mut::<&mut super::components::VillagerState>() {
+        if let Some(NbtTag::Compound(vd)) = tag.get("VillagerData") {
+            if let Some(t) = vd.get_string("type") {
+                v.villager_type = villager_type_id(t);
+            }
+            if let Some(p) = vd.get_string("profession") {
+                v.profession = villager_profession_id(p);
+            }
+            if let Some(level) = vd.get_int("level") {
+                v.level = level.max(1);
+            }
+        }
+        if let Some(xp) = tag.get_int("Xp") {
+            v.xp = xp.max(0);
+        }
+    }
+    if let Some(cure) = out.get_mut::<&mut super::components::ZombieVillagerCuring>() {
+        let t = tag.get_int("ConversionTime").unwrap_or(-1);
+        cure.conversion_time = if t >= 0 { t } else { -1 };
+        cure.conversion_starter = match tag.get("ConversionPlayer") {
+            Some(NbtTag::IntArray(vals)) => uuid_from_int_array(vals),
+            _ => None,
+        };
+    }
     if let Some(core) = out.get_mut::<&mut MobCore>() {
         core.no_ai = tag.get_byte("NoAI").unwrap_or(0) != 0;
         core.aware = tag.get_byte("Bukkit.Aware").unwrap_or(1) != 0;
@@ -572,6 +619,64 @@ pub(crate) fn uuid_from_int_array(values: &[i32]) -> Option<Uuid> {
     let hi = ((values[0] as u32 as u64) << 32) | (values[1] as u32 as u64);
     let lo = ((values[2] as u32 as u64) << 32) | (values[3] as u32 as u64);
     Some(Uuid::from_u64_pair(hi, lo))
+}
+
+const VILLAGER_TYPES: [&str; 7] = [
+    "minecraft:desert",
+    "minecraft:jungle",
+    "minecraft:plains",
+    "minecraft:savanna",
+    "minecraft:snow",
+    "minecraft:swamp",
+    "minecraft:taiga",
+];
+
+const VILLAGER_PROFESSIONS: [&str; 15] = [
+    "minecraft:none",
+    "minecraft:armorer",
+    "minecraft:butcher",
+    "minecraft:cartographer",
+    "minecraft:cleric",
+    "minecraft:farmer",
+    "minecraft:fisherman",
+    "minecraft:fletcher",
+    "minecraft:leatherworker",
+    "minecraft:librarian",
+    "minecraft:mason",
+    "minecraft:nitwit",
+    "minecraft:shepherd",
+    "minecraft:toolsmith",
+    "minecraft:weaponsmith",
+];
+
+fn villager_type_name(id: i32) -> &'static str {
+    VILLAGER_TYPES
+        .get(usize::try_from(id).unwrap_or(2))
+        .copied()
+        .unwrap_or("minecraft:plains")
+}
+
+fn villager_type_id(name: &str) -> i32 {
+    VILLAGER_TYPES
+        .iter()
+        .position(|&entry| entry == name || entry.strip_prefix("minecraft:") == Some(name))
+        .map(|i| i as i32)
+        .unwrap_or(2)
+}
+
+fn villager_profession_name(id: i32) -> &'static str {
+    VILLAGER_PROFESSIONS
+        .get(usize::try_from(id).unwrap_or(0))
+        .copied()
+        .unwrap_or("minecraft:none")
+}
+
+fn villager_profession_id(name: &str) -> i32 {
+    VILLAGER_PROFESSIONS
+        .iter()
+        .position(|&entry| entry == name || entry.strip_prefix("minecraft:") == Some(name))
+        .map(|i| i as i32)
+        .unwrap_or(0)
 }
 
 fn nbt_double(tag: &NbtTag) -> f64 {

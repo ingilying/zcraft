@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -22,6 +22,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
             raise RuntimeError("Unloaded A4 probe chunk")
     animals = ["cow", "mooshroom", "sheep", "pig", "chicken"]
     console.command("fill 0 79 -16 47 79 31 dirt")
+    if zombies:
+        return zombie_variant_scene(console)
     if silverfish:
         return silverfish_scene(console)
     if skeletons:
@@ -76,6 +78,81 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
             "escaped": escaped if tick == 60 else None,
         })
     return frames
+
+
+def zombie_variant_scene(console):
+    # Part 1: Husk bare-hand melee applies hunger (140t on Normal); sword-holding husk does not.
+    console.command(
+        "fill 1 80 1 7 82 7 glass", "fill 2 80 2 6 82 6 air",
+        "fill 9 80 1 15 82 7 glass", "fill 10 80 2 14 82 6 air",
+        'summon villager 4.5 80 4.5 {NoAI:1b,PersistenceRequired:1b,Tags:["v_bare"]}',
+        'summon husk 3.5 80 4.5 {PersistenceRequired:1b,Tags:["h_bare"]}',
+        "damage @e[tag=h_bare,limit=1] 1 minecraft:generic by @e[tag=v_bare,limit=1]",
+        'summon villager 12.5 80 4.5 {NoAI:1b,PersistenceRequired:1b,Tags:["v_sword"]}',
+        'summon husk 11.5 80 4.5 {PersistenceRequired:1b,equipment:{mainhand:{id:"minecraft:wooden_sword",count:1}},Tags:["h_sword"]}',
+        "damage @e[tag=h_sword,limit=1] 1 minecraft:generic by @e[tag=v_sword,limit=1]",
+    )
+    console.step(60)
+    bare_out = console.command("data get entity @e[tag=v_bare,limit=1] active_effects")
+    sword_out = console.command("data get entity @e[tag=v_sword,limit=1] active_effects")
+    bare_hunger = "minecraft:hunger" in bare_out
+    sword_hunger = "minecraft:hunger" in sword_out
+
+    # Part 2: Husk noon sunlight immunity & water conversion (Husk -> Zombie); ZombieVillager stays unconverted in water.
+    console.command(
+        "kill @e[type=husk]", "kill @e[type=villager]",
+        "time set noon",
+        'summon husk 20.5 80 4.5 {NoAI:1b,PersistenceRequired:1b,Tags:["h_sun"]}',
+        "fill 23 80 3 25 83 5 water",
+        "fill 27 80 3 29 83 5 water",
+        'summon husk 24.5 80 4.5 {DrownedConversionTime:5,PersistenceRequired:1b,Tags:["h_water"]}',
+        'summon zombie_villager 28.5 80 4.5 {InWaterTime:600,DrownedConversionTime:5,PersistenceRequired:1b,Tags:["zv_water"]}',
+    )
+    console.step(40)
+    sun_out = console.command("data get entity @e[tag=h_sun,limit=1] Fire")
+    husk_sun_fire = int(re.search(r"entity data: (-?\d+)", sun_out).group(1)) > 0
+    water_out = console.command(
+        "data modify storage zcraft:a5 zv set value {zombies:0,drowned:0,zv:0}",
+        "execute store result storage zcraft:a5 zv.zombies int 1 if entity @e[type=zombie]",
+        "execute store result storage zcraft:a5 zv.drowned int 1 if entity @e[type=drowned]",
+        "execute store result storage zcraft:a5 zv.zv int 1 if entity @e[type=zombie_villager]",
+        "data get storage zcraft:a5 zv",
+    )
+    w = {k: int(v) for k, v in re.findall(r"\b(zombies|drowned|zv): (\d+)", water_out)}
+
+    # Part 3: ZombieVillager curing retains Strength & aggression during curing, then becomes Villager with preserved VillagerData + Xp + Nausea.
+    console.command(
+        "kill @e[type=husk]", "kill @e[type=zombie]", "kill @e[type=drowned]", "kill @e[type=zombie_villager]",
+        "time set midnight",
+        'summon zombie_villager 4.5 80 12.5 {NoAI:1b,PersistenceRequired:1b,ConversionTime:15,Xp:50,VillagerData:{type:"minecraft:desert",profession:"minecraft:librarian",level:3},Tags:["zv_cure"]}',
+    )
+    console.step(5)
+    curing_fx = console.command("data get entity @e[tag=zv_cure,limit=1] active_effects")
+    curing_has_strength = "minecraft:strength" in curing_fx
+    console.step(20)
+    cured_vd = console.command("data get entity @e[type=villager,limit=1] VillagerData")
+    cured_xp = console.command("data get entity @e[type=villager,limit=1] Xp")
+    cured_fx = console.command("data get entity @e[type=villager,limit=1] active_effects")
+    zv_left = console.command(
+        "data modify storage zcraft:a5 zv2 set value {zv:0,v:0}",
+        "execute store result storage zcraft:a5 zv2.zv int 1 if entity @e[type=zombie_villager]",
+        "execute store result storage zcraft:a5 zv2.v int 1 if entity @e[type=villager]",
+        "data get storage zcraft:a5 zv2",
+    )
+    c = {k: int(v) for k, v in re.findall(r"\b(zv|v): (\d+)", zv_left)}
+
+    return [{
+        "husk_bare_applies_hunger": bare_hunger,
+        "husk_sword_no_hunger": not sword_hunger,
+        "husk_no_sunburn": not husk_sun_fire,
+        "husk_water_converts_to_zombie": w.get("zombies", 0) == 1 and w.get("drowned", 0) == 0,
+        "zv_no_water_conversion": w.get("zv", 0) == 1,
+        "zv_curing_has_strength": curing_has_strength,
+        "zv_cured_to_villager": c.get("zv", 0) == 0 and c.get("v", 0) == 1,
+        "zv_preserved_villager_data": "desert" in cured_vd and "librarian" in cured_vd and "level: 3" in cured_vd,
+        "zv_preserved_xp": "entity data: 50" in cured_xp,
+        "zv_cured_has_nausea": "minecraft:nausea" in cured_fx,
+    }]
 
 
 def silverfish_scene(console):
@@ -383,4 +460,5 @@ if __name__ == "__main__":
                 "--spiders" in sys.argv[2:],
                 "--skeletons" in sys.argv[2:],
                 "--silverfish" in sys.argv[2:],
+                "--zombies" in sys.argv[2:],
             ), indent=2))

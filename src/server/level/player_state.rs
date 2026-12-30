@@ -1761,6 +1761,26 @@ impl ServerLevel {
             }
         }
 
+        // 2d. Curing a weak ZombieVillager with a Golden Apple (Paper `ZombieVillager.mobInteract`).
+        if mob_kind == MobKind::ZombieVillager
+            && item_name == "minecraft:golden_apple"
+            && self.can_act(entity_id)
+            && self.in_interaction_range(entity_id, target_id)
+        {
+            if self.has_effect(target_id, "minecraft:weakness") {
+                self.consume_held_item(entity_id, held_slot);
+                let starter = self.entity_uuid(entity_id);
+                let mut rng = crate::world::noise::LegacyRandomSource::new(
+                    (self.current_tick as i64)
+                        .wrapping_mul(341873128712)
+                        .wrapping_add(i64::from(target_id)),
+                );
+                let time = rng.next_u32_bounded(2401) as i32 + 3600;
+                self.start_zombie_villager_curing(target_id, starter, time, true);
+            }
+            return;
+        }
+
         // 3. Feeding / breeding passive animals (marks persistent + spawns baby if partner in love)
         let axolotl_food = mob_kind.entity_type_name() == "minecraft:axolotl"
             && item_name == "minecraft:tropical_fish_bucket";

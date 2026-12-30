@@ -2053,9 +2053,9 @@ impl ServerLevel {
         if let Some(mob) = mob_opt
             && matches!(mob.mob_kind, MobKind::Villager | MobKind::ZombieVillager)
         {
-            let (profession, level) = villager_opt
-                .map(|v| (v.profession, v.level))
-                .unwrap_or((0, 1));
+            let (villager_type, profession, level) = villager_opt
+                .map(|v| (v.villager_type, v.profession, v.level))
+                .unwrap_or((2, 0, 1));
             mob_metadata.push((
                 if mob.mob_kind == MobKind::Villager {
                     crate::protocol::entity_data::DATA_VILLAGER_DATA
@@ -2063,11 +2063,22 @@ impl ServerLevel {
                     crate::protocol::entity_data::DATA_ZOMBIE_VILLAGER_DATA
                 },
                 crate::protocol::entity_data::EntityDataValue::VillagerData {
-                    villager_type: 2, // plains
+                    villager_type,
                     profession,
                     level,
                 },
             ));
+            if mob.mob_kind == MobKind::ZombieVillager
+                && self
+                    .entities
+                    .get_comp::<crate::entity::components::ZombieVillagerCuring>(target_id)
+                    .is_some_and(|c| c.is_converting())
+            {
+                mob_metadata.push((
+                    crate::protocol::entity_data::DATA_ZOMBIE_VILLAGER_CONVERTING,
+                    crate::protocol::entity_data::EntityDataValue::Boolean(true),
+                ));
+            }
         }
         if age_opt.is_some_and(|a| a.is_baby) {
             let baby_data_id = if mob_opt.is_some_and(|m| m.mob_kind == MobKind::Piglin) {

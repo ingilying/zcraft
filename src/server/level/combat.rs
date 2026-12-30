@@ -1136,7 +1136,12 @@ impl ServerLevel {
                     attacker_id.is_some_and(|aid| {
                         matches!(
                             self.mob_kind(aid),
-                            Some(MobKind::Zombie | MobKind::ZombieVillager | MobKind::Drowned)
+                            Some(
+                                MobKind::Zombie
+                                    | MobKind::ZombieVillager
+                                    | MobKind::Drowned
+                                    | crate::entity::ai::HUSK
+                            )
                         )
                     }) && infection_chance > 0
                         && coord_hash(
@@ -1163,7 +1168,7 @@ impl ServerLevel {
                     let mut metadata = vec![(
                         DATA_ZOMBIE_VILLAGER_DATA,
                         EntityDataValue::VillagerData {
-                            villager_type: 2,
+                            villager_type: villager.villager_type,
                             profession: villager.profession,
                             level: villager.level,
                         },

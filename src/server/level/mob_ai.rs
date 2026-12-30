@@ -1102,7 +1102,8 @@ impl ServerLevel {
             Option<&mut SkeletonRangedState>,
         )>(id)
             && (core.mob_kind.is_abstract_skeleton()
-                || matches!(core.mob_kind, MobKind::Illusioner | MobKind::Zombie))
+                || core.mob_kind.is_standard_zombie()
+                || core.mob_kind == MobKind::Illusioner)
         {
             // reassessWeaponGoal removes the old registration immediately, stopping it once
             // and clearing residual navigation/controller/ranged input.
@@ -1559,8 +1560,8 @@ impl ServerLevel {
                 .is_running_in(mob_goal_definitions(core.mob_kind), MobGoal::RestrictSun),
             reach,
         );
-        cfg.can_open_doors |=
-            zombie.is_some_and(|z| z.can_break_doors) && Self::door_goal_enabled(nav);
+        cfg.can_open_doors |= zombie.is_some_and(|z| z.can_break_doors)
+            && Self::door_goal_enabled(core.mob_kind, nav);
         let start = self.profile.start_path();
         let path = create_mob_path(cache, cfg, goal, scratch);
         self.profile.end_path(start);
@@ -1819,6 +1820,7 @@ impl ServerLevel {
                                 .is_some_and(|tf| tf.on_ground);
                             let plan = self.can_use_move_through_village(
                                 id,
+                                kind,
                                 inputs.dim,
                                 inputs.pos,
                                 collider,
@@ -2920,7 +2922,12 @@ impl ServerLevel {
             {
                 continue;
             }
-            if mob_kind == MobKind::Zombie && !no_ai {
+            if mob_kind == MobKind::ZombieVillager
+                && self.tick_zombie_villager_curing(mob_id, &dim_id, mob_pos, &mut target_random)
+            {
+                continue;
+            }
+            if matches!(mob_kind, MobKind::Zombie | crate::entity::ai::HUSK) && !no_ai {
                 let eye_y =
                     mob_pos.y + mob_kind.eye_height() * (collider.height / mob_kind.dimensions().1);
                 let eye = Vec3::new(mob_pos.x, eye_y, mob_pos.z).block_pos();
@@ -3516,7 +3523,7 @@ impl ServerLevel {
                 } else {
                     (None, false, false)
                 };
-                let zombie = if mob_kind == MobKind::Zombie {
+                let zombie = if mob_kind.is_standard_zombie() {
                     self.zombie_inputs(mob_id)
                 } else {
                     Default::default()
@@ -3592,7 +3599,7 @@ impl ServerLevel {
                     && holds_bow;
                 combat_goal = action_state.combat_goal;
 
-                if mob_kind == MobKind::Zombie
+                if mob_kind.is_standard_zombie()
                     && let Some((goal, reach, force_path)) = self
                         .zombie_blocks(
                             mob_id,
@@ -3846,9 +3853,9 @@ impl ServerLevel {
                                     avoid_sun,
                                     0,
                                 );
-                                if mob_kind == MobKind::Zombie {
+                                if mob_kind.is_standard_zombie() {
                                     eval_cfg.can_open_doors =
-                                        self.zombie_can_plan_doors(mob_id, &dim_id);
+                                        self.zombie_can_plan_doors(mob_id, mob_kind, &dim_id);
                                 }
                                 let path_start = self.profile.start_path();
                                 let path = create_mob_path(cache, eval_cfg, goal_block, nav_eval);
@@ -4032,9 +4039,9 @@ impl ServerLevel {
                                 avoid_sun,
                                 0,
                             );
-                            if mob_kind == MobKind::Zombie {
+                            if mob_kind.is_standard_zombie() {
                                 eval_cfg.can_open_doors =
-                                    self.zombie_can_plan_doors(mob_id, &dim_id);
+                                    self.zombie_can_plan_doors(mob_id, mob_kind, &dim_id);
                             }
                             let path_start = self.profile.start_path();
                             let path = create_mob_path(cache, eval_cfg, goal_block, nav_eval);
@@ -4439,8 +4446,8 @@ impl ServerLevel {
                                 mob_pos.z + dz / dist * step_speed,
                             );
                             let allow_wood_doors = can_open_wooden_door(mob_kind)
-                                || (mob_kind == MobKind::Zombie
-                                    && self.zombie_can_plan_doors(mob_id, &dim_id));
+                                || (mob_kind.is_standard_zombie()
+                                    && self.zombie_can_plan_doors(mob_id, mob_kind, &dim_id));
                             if mob_can_occupy_feet_with_doors(
                                 dim_cache.for_dim(&dim_id),
                                 body_spec,
@@ -4495,8 +4502,8 @@ impl ServerLevel {
                             }
                         }
                         let allow_wood_doors = can_open_wooden_door(mob_kind)
-                            || (mob_kind == MobKind::Zombie
-                                && self.zombie_can_plan_doors(mob_id, &dim_id));
+                            || (mob_kind.is_standard_zombie()
+                                && self.zombie_can_plan_doors(mob_id, mob_kind, &dim_id));
                         if let Some(feet_state) = mob_can_occupy_feet_with_doors(
                             dim_cache.for_dim(&dim_id),
                             body_spec,
@@ -4723,13 +4730,8 @@ impl ServerLevel {
                 }
             }
             if (mob_kind.is_abstract_skeleton()
-                || matches!(
-                    mob_kind,
-                    crate::entity::MobKind::Zombie
-                        | crate::entity::MobKind::ZombieVillager
-                        | crate::entity::MobKind::Drowned
-                        | crate::entity::MobKind::Creeper
-                ))
+                || mob_kind.is_zombie_family()
+                || mob_kind == crate::entity::MobKind::Creeper)
                 && let Some(core) = self.entities.query_handle_mut::<&mut MobCore>(mob_handle)
             {
                 core.attack_goal_ticks = if combat_goal.is_some() {
@@ -4737,18 +4739,12 @@ impl ServerLevel {
                 } else {
                     0
                 };
-                let aggressive = match mob_kind {
-                    crate::entity::MobKind::Zombie
-                    | crate::entity::MobKind::ZombieVillager
-                    | crate::entity::MobKind::Drowned => {
-                        combat_goal == Some(MobGoal::SpearUse)
-                            || (combat_goal == Some(MobGoal::MeleeChase)
-                                && zombie_is_aggressive(
-                                    core.attack_goal_ticks,
-                                    core.attack_cooldown,
-                                ))
-                    }
-                    _ => combat_goal.is_some(),
+                let aggressive = if mob_kind.is_zombie_family() {
+                    combat_goal == Some(MobGoal::SpearUse)
+                        || (combat_goal == Some(MobGoal::MeleeChase)
+                            && zombie_is_aggressive(core.attack_goal_ticks, core.attack_cooldown))
+                } else {
+                    combat_goal.is_some()
                 };
                 if core.aggressive != aggressive {
                     core.aggressive = aggressive;
@@ -5223,6 +5219,18 @@ impl ServerLevel {
                             self.apply_effect(target_id, "minecraft:poison", duration, 0);
                         }
                     }
+                    Some(crate::entity::ai::HUSK) => {
+                        let main_hand_empty = self
+                            .entities
+                            .get_comp::<HandEquipment>(mob_id)
+                            .is_none_or(|h| h.main_hand.is_empty());
+                        if main_hand_empty {
+                            let duration = 140 * (self.effective_difficulty() as i32);
+                            if duration > 0 {
+                                self.apply_effect(target_id, "minecraft:hunger", duration, 0);
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -5481,17 +5489,16 @@ impl ServerLevel {
         pos: Vec3,
         attacker: EntityId,
     ) {
-        if !(matches!(
-            kind,
-            MobKind::Zombie
-                | MobKind::ZombieVillager
-                | MobKind::Drowned
-                | MobKind::Wolf
-                | MobKind::ZombifiedPiglin
-                | MobKind::Illusioner
-                | MobKind::Endermite
-                | crate::entity::ai::SILVERFISH
-        ) || kind.entity_type_name() == "minecraft:bee")
+        if !(kind.is_zombie_family()
+            || matches!(
+                kind,
+                MobKind::Wolf
+                    | MobKind::ZombifiedPiglin
+                    | MobKind::Illusioner
+                    | MobKind::Endermite
+                    | crate::entity::ai::SILVERFISH
+            )
+            || kind.entity_type_name() == "minecraft:bee")
         {
             return;
         }
@@ -8720,9 +8727,10 @@ fn skeleton_bow_interval(kind: MobKind, difficulty: u8) -> i16 {
 fn uses_melee_attack_goal(kind: MobKind) -> bool {
     kind.is_spider()
         || kind.is_abstract_skeleton()
+        || kind.is_standard_zombie()
         || matches!(
             kind,
-            MobKind::Creeper | MobKind::Zombie | MobKind::Endermite | crate::entity::ai::SILVERFISH
+            MobKind::Creeper | MobKind::Endermite | crate::entity::ai::SILVERFISH
         )
 }
 

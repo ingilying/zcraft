@@ -86,6 +86,9 @@ impl ServerLevel {
                     | "minecraft:slowness"
                     | "minecraft:weakness"
                     | "minecraft:wither"
+                    | "minecraft:hunger"
+                    | "minecraft:strength"
+                    | "minecraft:nausea"
             ) {
                 return;
             }
@@ -121,6 +124,20 @@ impl ServerLevel {
         self.sync_player_attributes(entity_id);
     }
 
+    /// Returns whether `entity_id` currently has an active status effect named `effect_name`.
+    pub fn has_effect(&self, entity_id: EntityId, effect_name: &str) -> bool {
+        let Some(effect_id) = GameplayTables::global().mob_effect_id(effect_name) else {
+            return false;
+        };
+        if let Some(player) = self.entities.player(entity_id) {
+            return player.effects.iter().any(|e| e.effect_id == effect_id);
+        }
+        self.entities
+            .get_comp::<MobMotionEffects>(entity_id)
+            .is_some_and(|m| m.0.iter().any(|e| e.effect_id == effect_id))
+    }
+
+    /// Removes a status effect from `entity_id` and broadcasts `RemoveMobEffect`.
     pub fn remove_effect(&mut self, entity_id: EntityId, effect_name: &str) {
         let Some(effect_id) = GameplayTables::global().mob_effect_id(effect_name) else {
             return;
