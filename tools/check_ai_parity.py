@@ -527,13 +527,17 @@ def check_goal_manifest(write):
     check(MANIFEST.read_text() == text, "Goal manifest is not in canonical order")
     sources = "".join(p.read_text() for d in ("src", "tests") for p in (ROOT / d).rglob("*.rs"))
     tests = set(re.findall(r"\bfn (\w+)\(", sources))
+    a4_counts = {"cow": 8, "mooshroom": 8, "pig": 9, "chicken": 8, "sheep": 9,
+                 "skeleton": 12, "zombie": 13, "creeper": 10}
+    actual = Counter(c[0] for c in generated if c[0] in a4_counts)
+    check(actual == a4_counts, f"A4 registration counts changed: {actual}")
     for cols in rows:
         check_flags(cols[5], "\t".join(cols))
         check_ticks(cols[6], cols[1], "\t".join(cols))
         check_ticks(cols[7], cols[1], "\t".join(cols))
         evidence = cols[9]
-        if cols[0] in {"cow", "mooshroom", "pig", "chicken", "sheep", "skeleton", "zombie", "creeper"}:
-            check(cols[8] != "pending" and evidence != "-", f"A4 goal lacks regression coverage {cols}")
+        if cols[0] in a4_counts:
+            check(cols[8].startswith("pass:") and evidence != "-", f"A4 goal lacks regression coverage {cols}")
         check(evidence == "-" or evidence.startswith("test:") and evidence[5:] in tests,
               f"Unknown evidence {cols}")
         check(not cols[8].startswith("pass:") or evidence != "-", f"Pass without evidence {cols}")
@@ -664,7 +668,7 @@ def check_trace():
             ["java", "-cp", os.pathsep.join(jars), ROOT / "tools/AiRuntimeTrace.java", work],
             cwd=work, check=True, timeout=90,
         )
-        for name in ("terrain", "brain", "float", "parent", "breeding", "temptation", "idle", "looking", "escape", "spear", "spear_kinetic", "door", "turtle_egg", "village", "swell", "grazing", "panic", "strolling", "avoidance", "sunlight", "melee", "bow"):
+        for name in ("terrain", "brain", "float", "parent", "breeding", "temptation", "idle", "looking", "escape", "spear", "spear_kinetic", "door", "turtle_egg", "village", "targeting", "swell", "grazing", "panic", "strolling", "avoidance", "sunlight", "melee", "bow"):
             actual = (Path(work) / f"{name}.txt").read_text()
             expected = (ROOT / f"tests/fixtures/ai/{name}.txt").read_text()
             check(actual == expected, f"Paper {name} trace changed:\n{actual}")

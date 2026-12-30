@@ -1,6 +1,6 @@
 # 生物 AI 全量对齐计划
 
-目标为 Paper 26.3 默认配置、无第三方插件下的全部生物 AI。以 zcraft `60d9fc5` 和 Paper `98df9e0251` 为起点。**完成条件为 90/90 种通过，所有可达行为有对应实现和测试，未解释差异为零。** 已完成 A1–A3 的公共模块对照与回归，A4 已接入专服固定场景和原版 Java 无头客户端交互测试。
+目标为 Paper 26.3 默认配置、无第三方插件下的全部生物 AI。以 zcraft `60d9fc5` 和 Paper `98df9e0251` 为起点。**完成条件为 90/90 种通过，所有可达行为有对应实现和测试，未解释差异为零。** 已完成 A1–A3 的公共模块对照与回归，A4 的 77 条目标注册已全部通过固定场景回归，并已接入专服固定场景和原版 Java 无头客户端交互测试。
 
 [逐种验收表](AI_MOB_MATRIX.md) 给出每种生物的源码、当前入口、批次和重点场景。生物主动行为涉及的方块、物品、战斗、载具、村庄、袭击、Boss 战、存档和客户端表现均在范围内。依赖机制缺失时在对应批次补齐。插件 API 二进制兼容和第三方自定义 AI 单独规划。影响 AI 的 Paper 配置分支须记录默认值、差异及开关测试。
 
@@ -58,7 +58,7 @@
 
 ### A1 第五批进度与复现
 
-- [x] [目标注册顺序](../src/entity/ai.rs#L1778) 与清单中已认领的目标行对照。凋灵骷髅先注册猪灵再调用父类。按实体 ID 遍历活跃与非激活列表，避免受伤增加 ECS 组件改变抽样顺序。ID 顺序对手动分配 ID 和跨维度迁移不保证等于 Paper 插入顺序。
+- [x] [目标注册顺序](../src/entity/ai.rs#L3366) 与清单中已认领的目标行对照。凋灵骷髅先注册猪灵再调用父类。按实体 ID 遍历活跃与非激活列表，避免受伤增加 ECS 组件改变抽样顺序。ID 顺序对手动分配 ID 和跨维度迁移不保证等于 Paper 插入顺序。
 - [x] 执行 `python3 tools/check_ai_parity.py` 和 `cargo test --lib shared_target_scans`。用 Paper 的 ThreadUnsafeRandom 生成[三组固定种子](../tests/fixtures/ai/target_scans.txt)，交错普通目标与铁傀儡目标，每组 48 次。Rust 按 canUse 调用顺序消费随机数。关卡从世界种子初始化选敌流，Paper 的全局流使用独立种子并与其他实体行为共享。真实专服的抽样顺序仍需逐刻采样。
 - [x] [非激活顺序](../src/server/level/mob_ai.rs#L3556) 按 Mob.inactiveTick 先执行动作再选敌。活跃路径先选敌再执行动作。两条路径均检查[主人、根主人与队伍](../src/server/level/entity_access.rs#L63)。
 - [x] [狼的目标竞争](../tests/phase6_smoke.rs#L2409) 覆盖保护主人、协助主人攻击和自身反击。启动时消费对应的伤害事件。主人相关目标需要初次视线，直接反击可隔墙启动。呼救延后至反击启动，[狼群](../tests/phase6_smoke.rs#L2500) 限同主人，已被呼叫者不继续转发。
@@ -93,9 +93,9 @@
 
 ### A0 进度与复现
 
-- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：801 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain` 和无行为物种，状态为 51 通过、223 近似、525 待办、2 缺失。[goal_rows](../tools/check_ai_parity.py#L453) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
+- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：801 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain` 和无行为物种，状态为 83 通过、191 近似、525 待办、2 缺失。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
 - [x] 控制位。生成列 `flags` 记录每个注册目标的 `Goal.Flag` 集合：把注册表达式解析到 Paper 目标类，沿 `extends` 取最近一个在构造器中调用 `setFlags` 的类，并应用同一方法内后续对同一接收者的 `setFlags`，即 Guardian 对闲逛目标的改写。共解析 189 个目标类，41 个不占控制位。类名无法解析、重名或继承链不以 `Goal` 结尾时失败。
-- [x] Rust 侧对照。运行 `cargo test --lib goal_manifest_tracks_rust_registrations`（[测试](../src/entity/ai.rs#L1778)）：每个已建模的 Rust 注册必须有清单行认领，每个认领必须真实存在，`pass` 必须给出测试名，近似和通过行的控制位必须等于该物种在 Rust 中的声明。[mob_goal_flags](../src/entity/ai.rs#L721) 和 [target_goal_flags](../src/entity/ai.rs#L959) 按物种取值，此项查出 14 行控制位与 Paper 不一致并已按 Paper 修正。
+- [x] Rust 侧对照。运行 `cargo test --lib goal_manifest_tracks_rust_registrations`（[测试](../src/entity/ai.rs#L3366)）：每个已建模的 Rust 注册必须有清单行认领，每个认领必须真实存在，`pass` 必须给出测试名，近似和通过行的控制位必须等于该物种在 Rust 中的声明。[mob_goal_flags](../src/entity/ai.rs#L846) 和 [target_goal_flags](../src/entity/ai.rs#L1113) 按物种取值，此项查出 14 行控制位与 Paper 不一致并已按 Paper 修正。
 - [ ] 清单仍缺触发与停止条件、其余构造参数、记忆读写和物种实际绑定测试。静态解析不处理字符串和注释中的括号。
 
 ### A0　建立可核查清单与双端回放
@@ -125,115 +125,123 @@
 ### A4 第一批　浮水
 
 - [x] 牛、猪、鸡、羊、哞菇按优先级 0，苦力怕按优先级 1 注册 [FloatGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/FloatGoal.java)。只占 JUMP，运行中每刻抽样。水深必须严格超过眼高决定的阈值，岩浆中始终允许启动。移除该目标保留同行的移动目标。
-- [x] [JAR 探针](../tools/AiRuntimeTrace.java) 固定眼高、流体高度和随机种子，直接调用 FloatGoal.canUse、tick 和 JumpControl.tick，核对[十二组输入](../tests/fixtures/ai/float.txt)。探针跳过需要完整世界配置的构造器。[八种生物回归](../tests/phase6_smoke.rs#L5248) 检查深水、回到陆地、动态移除和恢复，僵尸与骷髅作负例。运行 `python3 tools/check_ai_parity.py`、`cargo test --lib float_goal_replays_patched_paper` 和 `cargo test --test phase6_smoke a4_float`。物种级专服轨迹仍待核验。
+- [x] [JAR 探针](../tools/AiRuntimeTrace.java) 固定眼高、流体高度和随机种子，直接调用 FloatGoal.canUse、tick 和 JumpControl.tick，核对[十二组输入](../tests/fixtures/ai/float.txt)。探针跳过需要完整世界配置的构造器。[八种生物回归](../tests/phase6_smoke.rs#L5309) 检查深水、回到陆地、动态移除和恢复，僵尸与骷髅作负例。运行 `python3 tools/check_ai_parity.py`、`cargo test --lib float_goal_replays_patched_paper` 和 `cargo test --test phase6_smoke a4_float`。物种级专服轨迹仍待核验。
 
 ### A4 第二批　幼体跟亲和哞菇
 
 - [x] 牛、猪、鸡、羊、哞菇注册 [FollowParentGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/FollowParentGoal.java)。按幼体碰撞箱水平扩展 8 格、垂直扩展 4 格查找同种成年个体。先选最近者，距离不足 3 格时不启动。续跟范围为 3 至 16 格，首次及之后每 5 次完整目标更新请求一次导航，搜索复用全局预算。
-- [x] [JAR 探针](../tools/AiRuntimeTrace.java) 注入已选定的成年牛，用 [20 组记录](../tests/fixtures/ai/parent.txt) 核对续跟边界和导航请求节奏。选亲、预算恢复、实际靠近和动态移除由 [Rust 场景](../tests/phase6_smoke.rs#L5462) 覆盖。哞菇复用牛的目标注册，补充[小麦引诱和受伤恐慌](../tests/phase6_smoke.rs#L5323)及[繁殖](../tests/phase6_smoke.rs#L2744)回归。
-- [x] 跟亲不占控制标志（`mob_goal_flags = 0`）。当前恐慌和引诱优先驱动移动，漫步仅在启动时写入路径、跟亲每次重算覆盖导航。多目标同时写入导航的顺序由[跟亲让位回归](../tests/phase6_smoke.rs#L5414)验证；哞菇剪毛转换为牛、掉落五朵蘑菇并由新实体清理目标由[剪毛转换回归](../tests/phase6_smoke.rs#L5358)验证。第八批补充五种动物的专服对照。
+- [x] [JAR 探针](../tools/AiRuntimeTrace.java) 注入已选定的成年牛，用 [20 组记录](../tests/fixtures/ai/parent.txt) 核对续跟边界和导航请求节奏。选亲、预算恢复、实际靠近和动态移除由 [Rust 场景](../tests/phase6_smoke.rs#L5523) 覆盖。哞菇复用牛的目标注册，补充[小麦引诱和受伤恐慌](../tests/phase6_smoke.rs#L5384)及[繁殖](../tests/phase6_smoke.rs#L2781)回归。
+- [x] 跟亲不占控制标志（`mob_goal_flags = 0`）。当前恐慌和引诱优先驱动移动，漫步仅在启动时写入路径、跟亲每次重算覆盖导航。多目标同时写入导航的顺序由[跟亲让位回归](../tests/phase6_smoke.rs#L5475)验证；哞菇剪毛转换为牛、掉落五朵蘑菇并由新实体清理目标由[剪毛转换回归](../tests/phase6_smoke.rs#L5419)验证。第八批补充五种动物的专服对照。
 
 ### A4 第三批　注视、环顾和啃草
 
-- 八种生物接入 [LookAtPlayerGoal 和 RandomLookAroundGoal](../tests/phase6_smoke.rs#L5583)。注视只占 LOOK，随机环顾同时占 MOVE 和 LOOK，逐刻更新。漫步、注视、环顾和索敌共用关卡随机源。[73 条 JAR 记录](../tests/fixtures/ai/idle.txt)核对启动概率、注视时长、转角和环顾时长。完整世界中的随机调用顺序仍需比对。
-- [羊啃草](../tests/phase6_smoke.rs#L5645) 按完整选择器更新计时，啃草事件触发后重新核对食物。持久化 `mob_griefing`（默认开启），关闭时保留方块并恢复羊毛。补充剪毛和迟加入元数据，客户端动画仍需实测。
+- 八种生物接入 [LookAtPlayerGoal 和 RandomLookAroundGoal](../tests/phase6_smoke.rs#L5644)。注视只占 LOOK，随机环顾同时占 MOVE 和 LOOK，逐刻更新。漫步、注视、环顾和索敌共用关卡随机源。[73 条 JAR 记录](../tests/fixtures/ai/idle.txt)核对启动概率、注视时长、转角和环顾时长。完整世界中的随机调用顺序仍需比对。
+- [羊啃草](../tests/phase6_smoke.rs#L5706) 按完整选择器更新计时，啃草事件触发后重新核对食物。持久化 `mob_griefing`（默认开启），关闭时保留方块并恢复羊毛。补充剪毛和迟加入元数据，客户端动画仍需实测。
 
 ### A4 第四批　骷髅避光、避狼和幼海龟
 
-- [骷髅](../tests/phase6_smoke.rs#L5771) 白天限制暴晒路径，燃烧且没有目标时寻找阴影，避狼先于弓和近战，换装保留其他注册。避敌使用路径预算。寻找阴影时最多采样十次。[头部装备](../tests/phase6_smoke.rs#L6493)可遮挡日晒，可损耗的装备会消耗耐久。燃烧伤害复用环境计时。
-- [骷髅和僵尸](../tests/phase6_smoke.rs#L5728) 增加陆地幼海龟目标，分别使用优先级 3、5。成年与水中幼体作为负例。
+- [骷髅](../tests/phase6_smoke.rs#L5832) 白天限制暴晒路径，燃烧且没有目标时寻找阴影，避狼先于弓和近战，换装保留其他注册。避敌使用路径预算。寻找阴影时最多采样十次。[头部装备](../tests/phase6_smoke.rs#L6589)可遮挡日晒，可损耗的装备会消耗耐久。燃烧伤害复用环境计时。
+- [骷髅和僵尸](../tests/phase6_smoke.rs#L5789) 增加陆地幼海龟目标，分别使用优先级 3、5。成年与水中幼体作为负例。
 
 ### A4 第五批　僵尸专用目标
 
-- 僵尸在困难难度、`mobGriefing` 和 `CanBreakDoors` 权限同时满足时破门，按 NBT 与实体类型配置难度过滤；[破门进度和广播回归](../tests/phase6_smoke.rs#L5848)覆盖权限、难度和配置列表负例。[寻路和动态移除](../tests/phase6_smoke.rs#L6599)检查路径经过门、破门进度取消和实体碰撞。
-- `ZombieAttackTurtleEggGoal` 在 `mobGriefing` 与 `zombies-target-turtle-eggs` 允许时搜索、接近并踩碎海龟蛋；[海龟蛋规则回归](../tests/phase6_smoke.rs#L5936)覆盖禁用分支和距离要求。
-- `SpearUseGoal` 按长矛物品的蓄力/持续刻数与移速倍率切换近战，目标丢失或换装普通物品立即退出；[长矛切换回归](../tests/phase6_smoke.rs#L5989)。
-- `MoveThroughVillageGoal` 在夜间查找同维度存活村民记忆中的床、[工作站和钟](../tests/phase6_smoke.rs#L6553)，校验方块并记录最近 15 个到访点；[夜间村庄回归](../tests/phase6_smoke.rs#L6030)。清单状态保留 `approx`。
+- 僵尸在困难难度、`mobGriefing` 和 `CanBreakDoors` 权限同时满足时破门，按 NBT 与实体类型配置难度过滤；[破门进度和广播回归](../tests/phase6_smoke.rs#L5909)覆盖权限、难度和配置列表负例。[寻路和动态移除](../tests/phase6_smoke.rs#L6701)检查路径经过门、破门进度取消和实体碰撞。
+- `ZombieAttackTurtleEggGoal` 在 `mobGriefing` 与 `zombies-target-turtle-eggs` 允许时搜索、接近并踩碎海龟蛋；[海龟蛋规则回归](../tests/phase6_smoke.rs#L6023)覆盖禁用分支和距离要求。
+- `SpearUseGoal` 按长矛物品的蓄力/持续刻数与移速倍率切换近战，目标丢失或换装普通物品立即退出；[长矛切换回归](../tests/phase6_smoke.rs#L6076)。
+- `MoveThroughVillageGoal` 在夜间查找同维度存活村民记忆中的床、[工作站和钟](../tests/phase6_smoke.rs#L6649)，校验方块并记录最近 15 个到访点；[夜间村庄回归](../tests/phase6_smoke.rs#L6117)。第二十批补充选点、截断和到访队列的固定场景。
 
 ### A4 第六批　导航、转化和专服对照
 
-- 八种生物共 77 条[目标注册](../tests/fixtures/ai/goal_manifest.txt)，每条均关联测试。第二十批后，浮水、跟亲、繁殖、引诱、恐慌、漫步、避敌、避光、避日、近战、远程拉弓、长矛冲锋、破门、踩蛋、夜间入村、注视、环顾、苦力怕膨胀和羊啃草共 66 条通过固定场景，11 条近似（全部为敌对目标选择类）。检查脚本拒绝 A4 的空证据或待办行。
-- [随机漫步](../tests/phase6_smoke.rs#L6455)先申请漫步启动预算，再申请寻路预算。[五种动物](../tests/phase6_smoke.rs#L6377)在没有近距离玩家时也能受惊逃跑，引诱和繁殖通过地面导航移动。[三种敌对生物](../tests/phase6_smoke.rs#L6429)覆盖主动索敌和反击。
-- [苦力怕](../tests/phase6_smoke.rs#L6078)支持打火石和火焰弹，保存点燃和引信配置。关闭生物破坏时仍造成实体伤害。[僵尸](../tests/phase6_smoke.rs#L6145)按眼部浸水累计转化时间，离水取消，读档恢复，转为溺尸时保留幼体状态和装备。
-- [生命周期对照](../tests/phase6_smoke.rs#L6279)默认回放[八帧快照](../tests/fixtures/ai/a4_server.json)。指定 `ZCRAFT_PAPER_SERVER_JAR` 后，[采样脚本](../tools/paper_a4.py)启动临时专服并冻结世界。第 2 刻五只幼体成年、僵尸转化，第 3 刻苦力怕消失且脚下泥土保留，在第 20、40、60 刻等采样点检查骷髅与狼的水平距离是否曾从 2 格增至 3 格以上。
+- 八种生物共 77 条[目标注册](../tests/fixtures/ai/goal_manifest.txt)，每条均关联测试。第二十一批后，77/77 条均通过固定场景回归。检查脚本核对每种生物的注册数量，并要求每条 A4 注册标为 `pass` 并引用存在的测试。
+- [随机漫步](../tests/phase6_smoke.rs#L6551)先申请漫步启动预算，再申请寻路预算。[五种动物](../tests/phase6_smoke.rs#L6473)在没有近距离玩家时也能受惊逃跑，引诱和繁殖通过地面导航移动。[三种敌对生物](../tests/phase6_smoke.rs#L6525)覆盖主动索敌和反击。
+- [苦力怕](../tests/phase6_smoke.rs#L6174)支持打火石和火焰弹，保存点燃和引信配置。关闭生物破坏时仍造成实体伤害。[僵尸](../tests/phase6_smoke.rs#L6241)按眼部浸水累计转化时间，离水取消，读档恢复，转为溺尸时保留幼体状态和装备。
+- [生命周期对照](../tests/phase6_smoke.rs#L6375)默认回放[八帧快照](../tests/fixtures/ai/a4_server.json)。指定 `ZCRAFT_PAPER_SERVER_JAR` 后，[采样脚本](../tools/paper_a4.py)启动临时专服并冻结世界。第 2 刻五只幼体成年、僵尸转化，第 3 刻苦力怕消失且脚下泥土保留，在第 20、40、60 刻等采样点检查骷髅与狼的水平距离是否曾从 2 格增至 3 格以上。
 - 运行 `cargo test --locked --test phase6_smoke` 和 `cargo test --locked --test vanilla_headless_client a4_shearing`。后者需要 Paper 本地类缓存和 JDK，使用[原版协议类](../tools/vanilla-client-test/VanillaHeadlessClient.java)经 TCP 剪羊毛、点燃苦力怕，校验两个实体的元数据和爆炸包。
 - 专服测试需接受 Minecraft EULA。可设置 `ZCRAFT_PAPER_EULA_ACCEPTED=1`，或在本地忽略文件 `.zcraft/paper-test-eula.txt` 写入 `eula=true`。显式环境变量优先，设为 `0` 禁用。仅临时测试世界使用此配置。
-- 尚未逐刻比对全部行为。避敌候选方向、村庄 POI 选点、长矛命中和撤退、光照与装备损耗等细节保留近似标记。无头交互未覆盖图形客户端动画。
+- 固定场景覆盖注册目标的关键分支。尚未逐刻比对复杂地形下多目标竞争的完整生命周期，无头客户端也无法检查图形动画。物种级验收仍按 A11 执行。
 
 ### A4 第七批　避敌路径和长矛计时
 
-- [避敌回归](../tests/phase6_smoke.rs#L2052)覆盖启动视线、同优先级竞争、预算等待和导航结束。苦力怕与骷髅保留触发避敌的实体和目的地。目标离开视野或距离超过 6 格时继续原路径，距离达到 7 格时撤销冲刺倍率。
+- [避敌回归](../tests/phase6_smoke.rs#L2084)覆盖启动视线、同优先级竞争、预算等待和导航结束。苦力怕与骷髅保留触发避敌的实体和目的地。目标离开视野或距离超过 6 格时继续原路径，距离达到 7 格时撤销冲刺倍率。
 - [方向探针](../tests/fixtures/ai/escape.txt)使用四个种子调用 Paper 的 `RandomPos.generateRandomDirectionWithinRadians`，核对 72 次水平拒绝与三维取整，包括拒绝后不消耗高度随机数的分支。地形筛选、权重和完整随机序列仍需逐场景对照。
-- [长矛探针](../tests/fixtures/ai/spear.txt)向 `SpearUseState` 输入九组时长，包括七种长矛的六种不同总时长，核对蓄力结束和撤退超时。目标按完整选择器更新计时，武器接触逐刻检查。[近距离重新定位](../tests/phase6_smoke.rs#L6647)使用寻路预算，换装后立即停止。多目标穿刺、坐骑和命中碰撞尚未逐刻对照。
+- [长矛探针](../tests/fixtures/ai/spear.txt)向 `SpearUseState` 输入九组时长，包括七种长矛的六种不同总时长，核对蓄力结束和撤退超时。目标按完整选择器更新计时，武器接触逐刻检查。[近距离重新定位](../tests/phase6_smoke.rs#L6773)使用寻路预算，换装后立即停止。多目标穿刺、坐骑和命中碰撞尚未逐刻对照。
 - 运行 `python3 tools/check_ai_parity.py`、`cargo test --lib -- escape_directions_replay_patched_paper spear_counters_replay_patched_paper` 和 `cargo test --test phase6_smoke -- creeper_avoids skeleton_seeks zombie_spear`。
 
 ### A4 第八批　注视、引诱和动物繁殖
 
 - [注视与环顾](../tests/fixtures/ai/looking.txt)在四个种子下核对更新频率、目标坐标、持续次数、存活与距离边界。首次查找用脚部距离判断范围，用眼部位置排序。环顾结束时保留跟亲路径。
-- [引诱](../tests/fixtures/ai/temptation.txt)核对四档移速、2.5 格停步边界和 50 次冷却检查。按 Paper [食物标签](../tests/fixtures/ai/farm_food.json)核对五种动物，哞菇复用牛的标签。[副手引诱](../tests/phase6_smoke.rs#L6742)覆盖 10 格范围和撤下食物后的停步。
+- [引诱](../tests/fixtures/ai/temptation.txt)核对四档移速、2.5 格停步边界和 50 次冷却检查。按 Paper [食物标签](../tests/fixtures/ai/farm_food.json)核对五种动物，哞菇复用牛的标签。[副手引诱](../tests/phase6_smoke.rs#L6868)覆盖 10 格范围和撤下食物后的停步。
 - [繁殖](../tests/fixtures/ai/breeding.txt)在五个距离下检查伴侣存活、求偶与恐慌状态。每次完整更新都请求一格到达范围的路径。第 30 次起距离严格小于 3 格才产仔，第 60 次结束本轮。
-- [专服回放](../tests/phase6_smoke.rs#L6684)在五条独立通道放置固定亲本、幼体和另一对求偶成体。[六帧采样](../tests/fixtures/ai/a4_families.json)记录每种动物数量。幼体初始相距 6 格，第 40 刻水平距离在 4 格内。每种动物第 57 刻仍为 4 只，第 60、80 刻为 5 只。未比较每刻坐标或精确出生刻。
+- [专服回放](../tests/phase6_smoke.rs#L6810)在五条独立通道放置固定亲本、幼体和另一对求偶成体。[六帧采样](../tests/fixtures/ai/a4_families.json)记录每种动物数量。幼体初始相距 6 格，第 40 刻水平距离在 4 格内。每种动物第 57 刻仍为 4 只，第 60、80 刻为 5 只。未比较每刻坐标或精确出生刻。
 - 运行 `python3 tools/check_ai_parity.py` 和 `cargo test --locked --test phase6_smoke dedicated_paper`。提供 `ZCRAFT_PAPER_SERVER_JAR` 时串行启动两个临时专服，未提供时默认回放快照。清单的 `pass` 表示目标通过列出的场景，物种整体验收仍须核对其他目标和并发行为。
 
 ### A4 第九批　苦力怕膨胀与引信时序
 
 - [32 组 JAR 记录](../tests/fixtures/ai/swell.txt)覆盖 3 格启动边界、7 格维持边界、死亡、遮挡和正负膨胀方向。启动时停止导航并保存当时目标。目标改变后仍检查原目标，失去视线时反向。
-- [场景回归](../tests/phase6_smoke.rs#L6791)先在远处索敌，再近距离隔墙启动，撤墙后恢复视线，最后切换创造模式。引信在 AI 前按上一刻方向变化，手动点燃仍覆盖该方向。专服生命周期场景覆盖 NoAI 点燃，未逐刻采样真人玩家切换模式。
+- [场景回归](../tests/phase6_smoke.rs#L6917)先在远处索敌，再近距离隔墙启动，撤墙后恢复视线，最后切换创造模式。引信在 AI 前按上一刻方向变化，手动点燃仍覆盖该方向。专服生命周期场景覆盖 NoAI 点燃，未逐刻采样真人玩家切换模式。
 
 ### A4 第十批　羊啃草
 
 - [八组 JAR 记录](../tests/fixtures/ai/grazing.txt)使用四个种子和两种年龄，核对首次命中的检查次数、启动事件 10、20 次完整更新的动画时长，以及第 18 次更新时重新读取方块。探针在启动后撤去草方块，未触发 Bukkit 事件。
-- [羊毛回归](../tests/phase6_smoke.rs#L5645)检查剪毛、啃草事件和方块破坏事件 2001。开启生物破坏时广播一次原方块状态，关闭时保留方块并恢复羊毛。若草已消失，羊毛保持剪去状态，不发送破坏事件。
+- [羊毛回归](../tests/phase6_smoke.rs#L5706)检查剪毛、啃草事件和方块破坏事件 2001。开启生物破坏时广播一次原方块状态，关闭时保留方块并恢复羊毛。若草已消失，羊毛保持剪去状态，不发送破坏事件。
 
 ### A4 第十一批　动物受伤与逃跑
 
 - 五种农场动物受伤后解除求偶。最近一次有效伤害属于 `minecraft:panic_causes` 且距今不超过 40 刻时，才可自然启动恐慌。无攻击者的环境伤害也参与判断。着火时先按曼哈顿距离查找水平 5 格、垂直 1 格内的水，否则尝试十次随机选点，全部失败时让其他目标继续。
-- [15 组 JAR 记录](../tests/fixtures/ai/panic.txt)核对伤害时效、三档移速、找水次序和导航结束。探针注入有效伤害，使用 Paper 的方块迭代器代替区块缓存，关闭随机备选路径。[五种动物回归](../tests/phase6_smoke.rs#L6832)检查伤害标签、无预算等待、原目的地保留和抵达后结束。未逐刻比较复杂地形上的逃跑轨迹。
+- [15 组 JAR 记录](../tests/fixtures/ai/panic.txt)核对伤害时效、三档移速、找水次序和导航结束。探针注入有效伤害，使用 Paper 的方块迭代器代替区块缓存，关闭随机备选路径。[五种动物回归](../tests/phase6_smoke.rs#L6958)检查伤害标签、无预算等待、原目的地保留和抵达后结束。未逐刻比较复杂地形上的逃跑轨迹。
 
 ### A4 第十二批　随机漫步与选点权重
 
 - 八种生物的 [WaterAvoidingRandomStrollGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/WaterAvoidingRandomStrollGoal.java) 按原版 `LandRandomPos` 与 `DefaultRandomPos` 采样：先校验世界高度与脚下方块稳定性，陆地模式从实心块向上抬升并排除水格，再按静态 `PathType` 零罚分筛选。候选权重按 `LevelReader.getPathfindingCostFromLightLevels` 计算：动物偏好草方块、哞菇偏好菌丝（`10.0`），怪物取负光照值偏好暗处。
-- 漫步仅在启动/准入时发起一次 `reach=1` 寻路，不再每刻覆写并发跟亲路径，也不再额外拦截非控制骑手。[被动骑手回归](../tests/phase6_smoke.rs#L6893)验证玩家空手骑猪时允许漫步、换持胡萝卜钓竿后立即禁用 `MOVE` 停步。[27 组 JAR 记录](../tests/fixtures/ai/strolling.txt)覆盖 9 个种子与陆地、水中、空中三种模式，核对选点与后续随机流状态。
+- 漫步仅在启动/准入时发起一次 `reach=1` 寻路，不再每刻覆写并发跟亲路径，也不再额外拦截非控制骑手。[被动骑手回归](../tests/phase6_smoke.rs#L7020)验证玩家空手骑猪时允许漫步、换持胡萝卜钓竿后立即禁用 `MOVE` 停步。[27 组 JAR 记录](../tests/fixtures/ai/strolling.txt)覆盖 9 个种子与陆地、水中、空中三种模式，核对选点与后续随机流状态。
 
 ### A4 第十三批　避敌筛选与变速节奏
 
 - 苦力怕（豹猫/猫）与骷髅（狼）的 [AvoidEntityGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/AvoidEntityGoal.java) 统一按自身碰撞箱扩展 `(6.0, 3.0, 6.0)` 筛查实体，并经 `TargetingConditions.forCombat().range(6.0)` 校验同队豁免、`Mob.canAttack` 与每刻缓存的 `MobSensing` 视线。
-- 启动时以步速 `1.0` 发起路径，后续仅在完整目标更新刻按 `distanceToSqr < 49.0` 切换冲刺倍率 `1.2` 与步速 `1.0`。[五组 JAR 记录](../tests/fixtures/ai/avoidance.txt)覆盖垂直包络边界（`4.69` / `4.71`）、水平距离边界（`6.0` / `6.01`）、`start`/`tick` 移速切换与无路拒绝；[骷髅避狼回归](../tests/phase6_smoke.rs#L6924)核对同队、垂直包络和视线遮挡。
+- 启动时以步速 `1.0` 发起路径，后续仅在完整目标更新刻按 `distanceToSqr < 49.0` 切换冲刺倍率 `1.2` 与步速 `1.0`。[五组 JAR 记录](../tests/fixtures/ai/avoidance.txt)覆盖垂直包络边界（`4.69` / `4.71`）、水平距离边界（`6.0` / `6.01`）、`start`/`tick` 移速切换与无路拒绝；[骷髅避狼回归](../tests/phase6_smoke.rs#L7052)核对同队、垂直包络和视线遮挡。
 
 ### A4 第十四批　骷髅避光、避日与日晒点燃
 
 - 按 Paper `Timelines`、`WeatherAttributes` 与 `Level.isBrightOutside()` 实现精确的 `skyDarken` 线性插值与雨/雷天气混合（正午晴 `0`、雨 `3` 仍为白天，雷暴 `5` 关闭避光），`MONSTERS_BURN` 窗口按 `12542` / `23460` 关键帧判定，`Mob.isSunBurnTick` 使用眼部高度实际光照曲面 `br > 0.5F` 与原版短路顺序。
-- [RestrictSunGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/RestrictSunGoal.java) 核对 `isBrightOutside`、头盔空位与地面导航；[FleeSunGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/FleeSunGoal.java) 在 `canUse` 内采样 10 次随机偏移，按 `!canSeeSky && getWalkTargetValue < 0.0F`（含 `f32` 光照 `12` 临界）选点并以 `reach=1` 寻路。[十二组 JAR 记录](../tests/fixtures/ai/sunlight.txt)核对 `RestrictSunGoal` 八种状态组合及 `FleeSunGoal` `11..=14` 光照阈值，[场景回归](../tests/phase6_smoke.rs#L6999)验证晴/雨/雷暴切换与暗箱拒绝。
+- [RestrictSunGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/RestrictSunGoal.java) 核对 `isBrightOutside`、头盔空位与地面导航；[FleeSunGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/FleeSunGoal.java) 在 `canUse` 内采样 10 次随机偏移，按 `!canSeeSky && getWalkTargetValue < 0.0F`（含 `f32` 光照 `12` 临界）选点并以 `reach=1` 寻路。[十二组 JAR 记录](../tests/fixtures/ai/sunlight.txt)核对 `RestrictSunGoal` 八种状态组合及 `FleeSunGoal` `11..=14` 光照阈值，[场景回归](../tests/phase6_smoke.rs#L7129)验证晴/雨/雷暴切换与暗箱拒绝。
 
 ### A4 第十五批　近战攻击范围、重算冷却与举臂时序
 
 - 苦力怕、骷髅与僵尸的 [MeleeAttackGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/MeleeAttackGoal.java) / [ZombieAttackGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/ZombieAttackGoal.java) 按原版实现 `COOLDOWN_BETWEEN_CAN_USE_CHECKS = 20` 冷却、每刻执行、仅在 `hasLineOfSight && repath_ticks == 0 && (目标移动>=1格 || 5%随机)` 触发重算与分档退避（`4..=10`、`>256` 加 `5`、`>1024` 加 `10`、失败加 `15`）、攻击时不中断追击路径，并按 `Mob.isWithinMeleeAttackRange`（`sqrt(2.04f) - 0.6f` 水平扩展碰撞箱、含坐骑并集、无垂直扩展）判定命中、广播主手挥臂 `PLAY_CB_ANIMATE(0)`。骷髅近战使用 `1.2` 移速倍率，苦力怕 `doHurtTarget` 仅挥臂不造成直接近战伤害，僵尸按 `raiseArmTicks >= 5 && ticksUntilNextAttack < 10` 同步举臂标志。
-- [三十五条 JAR 记录](../tests/fixtures/ai/melee.txt)核对 0.6/1.4 宽体与垂直碰撞箱边界、20 刻 `canUse` 冷却、22 刻僵尸举臂与攻击节奏及四档重算延迟；[近战场景回归](../tests/phase6_smoke.rs#L7085)验证宽体铁傀儡命中、垂直隔离、举臂回落与苦力怕零伤挥臂。
+- [三十五条 JAR 记录](../tests/fixtures/ai/melee.txt)核对 0.6/1.4 宽体与垂直碰撞箱边界、20 刻 `canUse` 冷却、22 刻僵尸举臂与攻击节奏及四档重算延迟；[近战场景回归](../tests/phase6_smoke.rs#L7199)验证宽体铁傀儡命中、垂直隔离、举臂回落与苦力怕零伤挥臂。
 
 ### A4 第十六批　骷髅远程拉弓、侧移与箭矢物理
 
 - 骷髅 [RangedBowAttackGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/RangedBowAttackGoal.java) 按原版分离 `hasLineOfSight` 与射程 `15` 格，视线翻转时 `seeTime` 立即归零；`attackTime` 初值 `-1`，仅在非拉弓时递减，拉弓第 20 刻（`pullTime >= 20`）发射后按难度重置为困难 `20` 刻或普通 `40` 刻，仅在 `!hasLineOfSight && seeTime < -60` 中断拉弓；`strafingTime` 初值 `-1`，使用关卡随机源 `nextFloat() < 0.3` 翻转侧移方向，并支持副手持弓及 `AbstractSkeleton.performRangedAttack`（`1.6` 初速、`+0.2*dist` 抬角、`triangle(0, 0.0172275*(14-4*diff))` 散布）。
-- [二十一条 JAR 记录](../tests/fixtures/ai/bow.txt)核对普通/困难发射周期、`-60`/`-61` 失视中断与重获视线重置、以及 5/14/16 格三段侧移方向；[拉弓回归](../tests/phase6_smoke.rs#L7155)验证第 19 刻不射、第 20 刻发射及普通 `40`/困难 `20` 冷却。
+- [二十一条 JAR 记录](../tests/fixtures/ai/bow.txt)核对普通/困难发射周期、`-60`/`-61` 失视中断与重获视线重置、以及 5/14/16 格三段侧移方向；[拉弓回归](../tests/phase6_smoke.rs#L7269)验证第 19 刻不射、第 20 刻发射及普通 `40`/困难 `20` 冷却。
+
+- [换装和骑手接管](../tests/phase6_smoke.rs#L2979)检查拉弓中断后使用状态、攻击计时和侧移计时的清理。[近距离射击与日晒](../tests/phase6_smoke.rs#L1199)分别验证箭矢伤害和随机着火。
 
 ### A4 第十七批　僵尸长矛穿刺、生物射程与接触冷却
 
 - 僵尸 [SpearUseGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/SpearUseGoal.java) 与 [KineticWeapon](../Paper/paper-server/src/minecraft/java/net/minecraft/world/item/component/KineticWeapon.java) 补全七档长矛的蓄力延迟、击落马/击退/伤害窗口与移速阈值，并按 `AttackRange` 的 `mobFactor = 0.5` 将生物有效射程对齐至 `1.0..=2.25` 格（碰撞箱边距 `0.125`）。
-- 蓄力期间每刻 `lookAt(target, 30, 30)` 沿视线射线做多目标穿刺检测与 `10` 刻接触冷却，按 `entityFactor = 0.2` 分别判定击落马、击退和 `attackDamage + floor(relSpeed * multiplier)` 伤害，每刻命中后单次广播 `EntityEvent.KINETIC_HIT`；坐骑速度取根载具速度且重定位距离叠加 `+2.0`。[十一条 JAR 记录](../tests/fixtures/ai/spear_kinetic.txt)核对 `AttackRange` 生物射程与 `KineticWeapon.Condition` 阈值，[长矛穿刺回归](../tests/phase6_smoke.rs#L7188)验证双目标穿刺、3.6 格越界豁免与 10 刻冷却后二次穿刺。
+- 蓄力期间每刻 `lookAt(target, 30, 30)` 沿视线射线做多目标穿刺检测与 `10` 刻接触冷却，按 `entityFactor = 0.2` 分别判定击落马、击退和 `attackDamage + floor(relSpeed * multiplier)` 伤害，每刻命中后单次广播 `EntityEvent.KINETIC_HIT`；坐骑速度取根载具速度且重定位距离叠加 `+2.0`。[十一条 JAR 记录](../tests/fixtures/ai/spear_kinetic.txt)核对 `AttackRange` 生物射程与 `KineticWeapon.Condition` 阈值，[长矛穿刺回归](../tests/phase6_smoke.rs#L7303)验证双目标穿刺、3.6 格越界豁免与 10 刻冷却后二次穿刺。
 
 ### A4 第十八批　僵尸破门碰撞、进度与世界事件
 
 - 僵尸 [DoorInteractGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/DoorInteractGoal.java) 与 [BreakDoorGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/BreakDoorGoal.java) 接入物理步 `horizontalCollision`：仅在发生水平碰撞且存在未完成路径时，扫描 `0..min(nextNodeIndex + 2, nodeCount)` 路径节点上方 `node.y + 1`（角距平方 `<= 2.25`）及自身头顶 `mob.blockPosition().above()` 的可交互木门（`minecraft:mob_interactable_doors`），并允许可破门僵尸沿 `WALKABLE_DOOR` 路径走到闭门前产生碰撞。
-- 持续条件对齐 `breakTime <= 240 && !isOpen() && closerToCenterThan(2.0) && validDifficulty`；每刻以 `1/20` 概率广播 `SOUND_ZOMBIE_WOODEN_DOOR (1019)` 与主手挥臂 `PLAY_CB_ANIMATE(0)`，按 `(int)((float)breakTime / 240.0F * 10.0F)` 变更时发送 `0..=10` 破坏进度，第 `240` 刻移除双格门并广播 `SOUND_ZOMBIE_DOOR_CRASH (1021)` 与 `PARTICLES_AND_SOUND_DESTROY_BLOCK (2001, oldState)`，结束时重置破坏进度 `255`。[二十条 JAR 记录](../tests/fixtures/ai/door.txt)核对碰撞/路径/角距/难度/开门/进度步进与停止边界，[破门回归](../tests/phase6_smoke.rs#L7344)验证碰撞启动、开门中断与完整事件序列。
+- 持续条件对齐 `breakTime <= 240 && !isOpen() && closerToCenterThan(2.0) && validDifficulty`；每刻以 `1/20` 概率广播 `SOUND_ZOMBIE_WOODEN_DOOR (1019)` 与主手挥臂 `PLAY_CB_ANIMATE(0)`，按 `(int)((float)breakTime / 240.0F * 10.0F)` 变更时发送 `0..=10` 破坏进度，第 `240` 刻移除双格门并广播 `SOUND_ZOMBIE_DOOR_CRASH (1021)` 与 `PARTICLES_AND_SOUND_DESTROY_BLOCK (2001, oldState)`，结束时重置破坏进度 `255`。[二十条 JAR 记录](../tests/fixtures/ai/door.txt)核对碰撞/路径/角距/难度/开门/进度步进与停止边界，[破门回归](../tests/phase6_smoke.rs#L7404)验证碰撞启动、开门中断与完整事件序列。
 
 ### A4 第十九批　僵尸踩海龟蛋螺旋搜索、计时与音效
 
 - 僵尸 [ZombieAttackTurtleEggGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Zombie.java#L579)（[MoveToBlockGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/MoveToBlockGoal.java) / [RemoveBlockGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/RemoveBlockGoal.java)）按原版 `(y, r, x, z)` 螺旋次序搜索水平 `24` 格、垂直 `y = 0, 1, -1, 2, -2, 3, -3`（偏移 `-4..=+2`）内已加载区块的 `turtle_egg` 且上方两格为空气，命中冷却 `reducedTickDelay(20) = 10`、未命中冷却 `reducedTickDelay(200 + rng.nextInt(200))`、`maxStayTicks = rng.nextInt(rng.nextInt(1200) + 1200) + 1200`，并修复 `mob_node_y_cached` 以支持小于 `max_up_step` 的矮方块（海龟蛋、地毯、矮雪）踏上通行。
-- 接近阶段按 `egg.above().closerToCenterThan(pos, 1.14)` 判定抵达、每 `tryTicks % 40 == 0` 重算 `reach=1` 路径并在 `tryTicks > 1200` 放弃；抵达后按 `[pos, below, W, E, N, S, below(2)]` 查找脚下蛋体，每刻设置 `vy = 0.3 / -0.3` 跳踩、每 `6` 刻播放 `entity.zombie.destroy_egg`，第 `61` 刻移除蛋体并播放 `entity.turtle.egg_break`，停止时设置 `fallDistance = 1.0`。[十四条 JAR 记录](../tests/fixtures/ai/turtle_egg.txt)核对螺旋优先级、搜索边界、随机冷却、40 刻重算与踩踏节奏，[踩蛋回归](../tests/phase6_smoke.rs#L7511)验证上方遮挡过滤、踏上踩碎与音效广播。
+- 接近阶段按 `egg.above().closerToCenterThan(pos, 1.14)` 判定抵达、每 `tryTicks % 40 == 0` 重算 `reach=1` 路径并在 `tryTicks > 1200` 放弃；抵达后按 `[pos, below, W, E, N, S, below(2)]` 查找脚下蛋体，每刻设置 `vy = 0.3 / -0.3` 跳踩、每 `6` 刻播放 `entity.zombie.destroy_egg`，第 `61` 刻移除蛋体并播放 `entity.turtle.egg_break`，停止时设置 `fallDistance = 1.0`。[十四条 JAR 记录](../tests/fixtures/ai/turtle_egg.txt)核对螺旋优先级、搜索边界、随机冷却、40 刻重算与踩踏节奏，[踩蛋回归](../tests/phase6_smoke.rs#L7571)验证上方遮挡过滤、踏上踩碎与音效广播。
 
 ### A4 第二十批　僵尸夜间入村选点、木门截断与到访队列
 
 - 僵尸 [MoveThroughVillageGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/MoveThroughVillageGoal.java) 按原版先执行 `updateVisited()`（FIFO 队列超过 `15` 条时移除最早条目），再校验 `onlyAtNight`（`!isBrightOutside`）与 `isCloseToVillage(pos, 6)`（6 个区块段切比雪夫距离），经 `LandRandomPos.getPos(15, 7)` 对 `1` 段村庄范围内 10 格内未到访的已占用村庄 POI（床、工作站、钟）按 `-poiPos.distSqr(mobPos)` 打分选点；直达路径为空时回退 `DefaultRandomPos.getPosTowards(10, 7, PI/2)`，扫描路径节点上方 `node.y + 1` 遇木门时截断重算至该门节点。
-- 持续条件对齐 `!nav.isDone() && !poiPos.closerToCenterThan(pos, bbWidth + 4.0)`（成体僵尸 `4.6` 格），停止时仅在 `nav.isDone() || poiPos.closerToCenterThan(pos, 4.0)` 将该 POI 记入到访队列。[九条 JAR 记录](../tests/fixtures/ai/village.txt)核对昼夜、村庄距离、4.55/4.60 持续边界、3.90/4.00 停止记录与 16→15 FIFO 淘汰，[入村回归](../tests/phase6_smoke.rs#L7597)验证木门截断路径、4.6 格停步与已访 POI 跳过。
+- 持续条件对齐 `!nav.isDone() && !poiPos.closerToCenterThan(pos, bbWidth + 4.0)`（成体僵尸 `4.6` 格），停止时仅在 `nav.isDone() || poiPos.closerToCenterThan(pos, 4.0)` 将该 POI 记入到访队列。[九条 JAR 记录](../tests/fixtures/ai/village.txt)核对昼夜、村庄距离、4.55/4.60 持续边界、3.90/4.00 停止记录与 16→15 FIFO 淘汰，[入村回归](../tests/phase6_smoke.rs#L7642)验证木门截断路径、4.6 格停步与已访 POI 跳过。
+
+### A4 第二十一批　敌对生物索敌与反击
+
+- 苦力怕、骷髅和僵尸共 11 条索敌注册。按攻击者眼部位置排序候选目标，用实体位置判定跟随距离。村民和流浪商人首次入选需要视线，续追允许遮挡。普通索敌和受伤反击分别容忍 30 和 150 次连续失视检查，激活和非激活更新使用相同规则。
+- [十组 JAR 记录](../tests/fixtures/ai/targeting.txt)通过注入实体和视线条件核对候选排序、失视上限、海龟幼体筛选和反击。超出跟随范围的攻击者仍可触发一次反击，续追时检查距离。僵尸警戒范围以自身位置为单位立方体的下角，水平扩展跟随距离，垂直扩展 10 格。
+- [选敌与群体警戒](../tests/phase6_smoke.rs#L7804)覆盖眼高排序、村民和流浪商人的视线条件及警戒边界。[三种敌对生物的优先级](../tests/phase6_smoke.rs#L8003)覆盖玩家与反击目标竞争、苦力怕排除山羊、铁傀儡和陆地幼年海龟。
 
 ### A4–A10　逐族接入
 
