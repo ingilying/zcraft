@@ -4,6 +4,7 @@ from argparse import ArgumentParser
 from collections import Counter
 from functools import cache
 from pathlib import Path
+import json
 import os
 import re
 import subprocess
@@ -663,7 +664,7 @@ def check_trace():
             ["java", "-cp", os.pathsep.join(jars), ROOT / "tools/AiRuntimeTrace.java", work],
             cwd=work, check=True, timeout=90,
         )
-        for name in ("terrain", "brain", "float", "parent", "idle", "escape", "spear"):
+        for name in ("terrain", "brain", "float", "parent", "breeding", "temptation", "idle", "looking", "escape", "spear"):
             actual = (Path(work) / f"{name}.txt").read_text()
             expected = (ROOT / f"tests/fixtures/ai/{name}.txt").read_text()
             check(actual == expected, f"Paper {name} trace changed:\n{actual}")
@@ -692,6 +693,10 @@ if __name__ == "__main__":
     parser.add_argument("--write-goals", action="store_true",
                         help="Regenerate goal_manifest.txt, keeping status and evidence columns")
     options = parser.parse_args()
+    foods = json.loads((ROOT / "tests/fixtures/ai/farm_food.json").read_text())
+    for name in ("cow", "pig", "sheep", "chicken"):
+        tag = SERVER / f"src/minecraft/resources/data/minecraft/tags/item/{name}_food.json"
+        check(json.loads(tag.read_text())["values"] == foods[name], f"Paper {name} food tag changed")
     check_matrix(options.mob)
     check_goal_manifest(options.write_goals)
     if not options.source_only:

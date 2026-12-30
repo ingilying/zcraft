@@ -12,7 +12,10 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.ai.Brain;
 import net.minecraft.world.entity.ai.control.JumpControl;
+import net.minecraft.world.entity.ai.control.LookControl;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
+import net.minecraft.world.entity.ai.goal.BreedGoal;
+import net.minecraft.world.entity.ai.goal.TemptGoal;
 import net.minecraft.world.entity.ai.goal.SpearUseGoal;
 import net.minecraft.world.entity.ai.util.RandomPos;
 import net.minecraft.world.entity.ai.goal.LookAtPlayerGoal;
@@ -89,6 +92,10 @@ public class AiRuntimeTrace {
         double depth;
         boolean jumped;
         JumpControl jumps;
+        LookControl looks;
+        boolean alive;
+        public boolean isAlive() { return alive; }
+        public LookControl getLookControl() { return looks; }
         RandomSource rng;
         public LivingEntity getControllingPassenger() { return null; }
         public RandomSource getRandom() { return rng; }
@@ -173,6 +180,47 @@ public class AiRuntimeTrace {
         return lines.toString();
     }
 
+    static String looking() throws Exception {
+        var mob = fixture(Body.class);
+        var target = fixture(Body.class);
+        set(Entity.class, mob, "position", new Vec3(1, 2, 3));
+        set(Entity.class, mob, "eyeHeight", 1.25f);
+        set(Entity.class, target, "eyeHeight", 1.5f);
+        var lines = new StringBuilder();
+        for (int seed : new int[]{1, 42, 73, 1000}) {
+            for (int range : new int[]{0, 6, 8}) {
+                mob.rng = RandomSource.create(seed);
+                mob.looks = new LookControl(mob);
+                target.alive = true;
+                set(Entity.class, target, "position", new Vec3(1 + range, 2, 3));
+                var watch = new LookAtPlayerGoal(mob, net.minecraft.world.entity.player.Player.class, range);
+                var turn = new RandomLookAroundGoal(mob);
+                var goal = range == 0 ? turn : watch;
+                set(LookAtPlayerGoal.class, watch, "lookAt", target);
+                goal.start();
+                int updates = 0;
+                while (goal.canContinueToUse() && updates < 100) {
+                    goal.tick();
+                    updates++;
+                }
+                var control = mob.getLookControl();
+                lines.append(seed + " " + range + " " + goal.requiresUpdateEveryTick() + " " + updates
+                    + " " + control.getWantedX() + " " + control.getWantedY() + " " + control.getWantedZ());
+                if (range > 0) {
+                    watch.start();
+                    for (double extra : new double[]{0, 0.001, -0.001}) {
+                        set(Entity.class, target, "position", new Vec3(1 + range + extra, 2, 3));
+                        lines.append(" " + watch.canContinueToUse());
+                    }
+                    target.alive = false;
+                    lines.append(" " + watch.canContinueToUse());
+                }
+                lines.append("\n");
+            }
+        }
+        return lines.toString();
+    }
+
     static String floating() throws Exception {
         var body = fixture(Body.class);
         body.jumps = new JumpControl(body);
@@ -204,8 +252,10 @@ public class AiRuntimeTrace {
     static class ParentNavigation extends GroundPathNavigation {
         ParentNavigation() { super(null, null); }
         boolean requested;
+        double expectedSpeed;
+        public void stop() { requested = false; }
         public boolean moveTo(Entity target, int range, double speed) {
-            if (range != 1 || speed != 1.25) throw new AssertionError();
+            if (range != 1 || speed != expectedSpeed) throw new AssertionError();
             requested = true;
             return true;
         }
@@ -216,15 +266,94 @@ public class AiRuntimeTrace {
         int age;
         boolean alive;
         ParentNavigation navigation;
+        LookControl looks;
+        boolean love, panic;
+        public LookControl getLookControl() { return looks; }
+        public boolean isInLove() { return love; }
+        public boolean isPanicking() { return panic; }
         public int getAge() { return age; }
         public boolean isAlive() { return alive; }
         public GroundPathNavigation getNavigation() { return navigation; }
+    }
+
+    static class TestBreed extends BreedGoal {
+        TestBreed(TestCow cow) { super(cow, 1.0); }
+        boolean born;
+        protected void breed() { born = true; }
+    }
+
+    static String temptation() throws Exception {
+        var lines = new StringBuilder();
+        var cow = fixture(TestCow.class);
+        var target = fixture(TestCow.class);
+        cow.navigation = fixture(ParentNavigation.class);
+        cow.looks = new LookControl(cow);
+        set(Entity.class, cow, "position", Vec3.ZERO);
+        set(Entity.class, target, "eyeHeight", 1.5f);
+        var cooldown = TemptGoal.class.getDeclaredField("calmDown");
+        cooldown.setAccessible(true);
+        for (double speed : new double[]{1.0, 1.1, 1.2, 1.25}) {
+            var goal = new TemptGoal(cow, speed, item -> true, false);
+            cow.navigation.expectedSpeed = speed;
+            set(TemptGoal.class, goal, "player", target);
+            set(Entity.class, target, "position", Vec3.ZERO);
+            goal.start();
+            lines.append(speed);
+            for (double distance : new double[]{2.499, 2.5, 10}) {
+                set(Entity.class, target, "position", new Vec3(distance, 0, 0));
+                cow.navigation.requested = distance < 2.5;
+                goal.tick();
+                lines.append(" ").append(cow.navigation.requested);
+            }
+            goal.stop();
+            int checks = 0;
+            while (cooldown.getInt(goal) > 0) {
+                if (goal.canUse() || ++checks > 100) throw new AssertionError();
+            }
+            lines.append(" ").append(cow.navigation.requested).append(" ").append(checks).append("\n");
+        }
+        return lines.toString();
+    }
+
+    static String breeding() throws Exception {
+        var lines = new StringBuilder();
+        var cow = fixture(TestCow.class);
+        cow.navigation = fixture(ParentNavigation.class);
+        cow.navigation.expectedSpeed = 1.0;
+        cow.looks = new LookControl(cow);
+        set(Entity.class, cow, "position", Vec3.ZERO);
+        var mate = fixture(TestCow.class);
+        for (double distance : new double[]{0.5, 2.999, 3, 8, 9}) {
+            set(Entity.class, mate, "position", new Vec3(distance, 0, 0));
+            // Supply the selected mate without a world and intercept the birth.
+            var goal = fixture(TestBreed.class);
+            set(BreedGoal.class, goal, "animal", cow);
+            set(BreedGoal.class, goal, "partner", mate);
+            set(BreedGoal.class, goal, "speedModifier", 1.0);
+            lines.append(distance);
+            for (int flags = 0; flags < 8; ++flags) {
+                mate.alive = (flags & 1) != 0;
+                mate.love = (flags & 2) != 0;
+                mate.panic = (flags & 4) != 0;
+                lines.append(" ").append(goal.canContinueToUse());
+            }
+            mate.panic = false;
+            int ticks = 0;
+            while (!goal.born && goal.canContinueToUse()) {
+                cow.navigation.requested = false;
+                goal.tick();
+                if (!cow.navigation.requested || ++ticks > 60) throw new AssertionError();
+            }
+            lines.append(" ").append(ticks).append(" ").append(goal.born).append("\n");
+        }
+        return lines.toString();
     }
 
     static String parent() throws Exception {
         var calf = fixture(TestCow.class);
         var adult = fixture(TestCow.class);
         calf.navigation = fixture(ParentNavigation.class);
+        calf.navigation.expectedSpeed = 1.25;
         set(Entity.class, calf, "position", Vec3.ZERO);
         var goal = new FollowParentGoal(calf, 1.25);
         // Inject the result of the spatial query. The goal owns continuation and cadence.
@@ -302,7 +431,10 @@ public class AiRuntimeTrace {
         Files.writeString(dir.resolve("brain.txt"), brain());
         Files.writeString(dir.resolve("float.txt"), floating());
         Files.writeString(dir.resolve("parent.txt"), parent());
+        Files.writeString(dir.resolve("breeding.txt"), breeding());
+        Files.writeString(dir.resolve("temptation.txt"), temptation());
         Files.writeString(dir.resolve("idle.txt"), idle());
+        Files.writeString(dir.resolve("looking.txt"), looking());
         Files.writeString(dir.resolve("escape.txt"), escape());
         Files.writeString(dir.resolve("spear.txt"), spear());
         // Bootstrap alone does not load datapack fluid tags.

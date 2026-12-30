@@ -1,0 +1,4 @@
+1.0 false true true false 50
+1.1 false true true false 50
+1.2 false true true false 50
+1.25 false true true false 50
