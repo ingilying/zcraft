@@ -531,6 +531,24 @@ def check_goal_manifest(write):
                  "skeleton": 12, "zombie": 13, "creeper": 10}
     actual = Counter(c[0] for c in generated if c[0] in a4_counts)
     check(actual == a4_counts, f"A4 registration counts changed: {actual}")
+    a5_counts = {
+        "husk": 13, "drowned": 16, "zombie_villager": 13, "giant": 1,
+        "bogged": 12, "stray": 12, "parched": 12, "wither_skeleton": 13,
+        "spider": 10, "cave_spider": 10, "silverfish": 7, "endermite": 8,
+        "enderman": 12, "slime": 6, "magma_cube": 6, "sulfur_cube": 6,
+        "phantom": 4, "witch": 13,
+    }
+    # Include the custom sulfur cube target and the giant's explicit no-goal row.
+    actual = Counter(c[0] for c in rows if c[0] in a5_counts)
+    check(actual == a5_counts, f"A5 manifest counts changed: {actual}")
+    smoke_tests = set(re.findall(
+        r"#\[(?:tokio::)?test(?:\([^\]]*\))?\]\s+(?:async )?fn (\w+)\(",
+        (ROOT / "tests/phase6_smoke.rs").read_text(),
+    ))
+    a9_inherited = {
+        "ObtainRaidLeaderBannerGoal", "PathfindToRaidGoal", "RaiderMoveThroughVillageGoal",
+        "RaiderCelebration", "LongDistancePatrolGoal",
+    }
     for cols in rows:
         check_flags(cols[5], "\t".join(cols))
         check_ticks(cols[6], cols[1], "\t".join(cols))
@@ -538,6 +556,17 @@ def check_goal_manifest(write):
         evidence = cols[9]
         if cols[0] in a4_counts:
             check(cols[8].startswith("pass:") and evidence != "-", f"A4 goal lacks regression coverage {cols}")
+        if cols[0] in a5_counts and evidence != "-":
+            check(evidence[5:] in smoke_tests, f"A5 evidence must name a smoke test {cols}")
+        if cols[0] == "giant":
+            check(cols[1] == "none" and cols[8] == "absent"
+                  and evidence == "test:giant_summon_has_no_goals_and_does_not_chase_or_stroll",
+                  f"Giant no-goal regression missing {cols}")
+        elif cols[0] in a5_counts:
+            deferred = (cols[:2] == ["witch", "goal"] and cols[3] in a9_inherited
+                        and cols[4].startswith(("Raider.", "PatrollingMonster.")))
+            check(cols[8].startswith("pass:") or (deferred and cols[8] == "pending"),
+                  f"A5 goal lacks regression coverage {cols}")
         check(evidence == "-" or evidence.startswith("test:") and evidence[5:] in tests,
               f"Unknown evidence {cols}")
         check(not cols[8].startswith("pass:") or evidence != "-", f"Pass without evidence {cols}")
