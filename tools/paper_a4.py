@@ -1,4 +1,5 @@
 """Sample A4 lifecycle transitions from a frozen, disposable Paper world."""
+from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
@@ -12,16 +13,16 @@ def scene(console):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
-                    "forceload add 0 0 31 15")
-    for x in [0, 16]:
+                    "forceload add 0 -16 47 31")
+    for x, z in product((0, 16, 32), (-16, 0, 16)):
         for _ in range(100):
-            if "[Server] READY" in console.command(f"execute if loaded {x} 80 0 run say READY"):
+            if "[Server] READY" in console.command(f"execute if loaded {x} 80 {z} run say READY"):
                 break
         else:
             raise RuntimeError("Unloaded A4 probe chunk")
     animals = ["cow", "mooshroom", "sheep", "pig", "chicken"]
     console.command(
-        "fill 0 79 0 31 79 15 dirt", "fill 12 80 5 14 83 7 water",
+        "fill 0 79 -16 47 79 31 dirt", "fill 12 80 5 14 83 7 water",
         'summon creeper 3.5 80 4.5 {NoAI:1b,ignited:1b,Fuse:3s,PersistenceRequired:1b}',
         'summon zombie 13.5 80 6.5 {DrownedConversionTime:1,PersistenceRequired:1b}',
         'summon skeleton 22.5 80 6.5 {PersistenceRequired:1b,Tags:["skeleton_probe"]}',
@@ -30,21 +31,39 @@ def scene(console):
           for i, name in enumerate(animals)))
     frames = []
     previous = 0
-    for tick in [0, 1, 2, 3, 4, 20]:
+    escaped = False
+    for tick in [0, 1, 2, 3, 4, 20, 40, 60]:
         if tick:
             console.step(tick - previous)
         previous = tick
-        checks = {"creeper": 'entity @e[type=creeper,nbt={ignited:1b}]',
+        checks = {"creeper": 'entity @e[type=creeper]',
                   "floor": "block 3 79 4 dirt",
                   "zombie": "entity @e[type=zombie]",
                   "drowned": "entity @e[type=drowned]"}
-        out = console.command(*(f"execute if {cond} run say FOUND_{name}" for name, cond in checks.items()),
-                              *(f"data get entity @e[type={kind},limit=1] Age" for kind in animals))
+        # Console chat broadcasts may arrive out of order. Snapshot the
+        # conditions synchronously and read one compound with explicit zeros.
+        out = console.command(
+            "data modify storage zcraft:a4 flags set value {}",
+            *(f"execute store success storage zcraft:a4 flags.{name} int 1 if {cond}"
+              for name, cond in checks.items()),
+            "data get storage zcraft:a4 flags",
+            *(f"data get entity @e[type={kind},limit=1] Age" for kind in animals),
+        )
+        flags = {name: value == "1" for name, value in
+                 re.findall(r"\b(\w+): ([01])(?=[,}])", out)}
+        if flags.keys() != checks.keys():
+            raise RuntimeError(out)
         ages = list(map(int, re.findall(r"entity data: (-?\d+)", out)))
         if len(ages) != len(animals):
             raise RuntimeError(out)
         x, _, z = probe_position(console, "skeleton_probe")
-        frames.append({"tick": tick, **{name: f"[Server] FOUND_{name}" in out for name in checks}, "ages": ages, "escaped": (x - 20.5)**2 + (z - 6.5)**2 > 4.01 if tick == 20 else None})
+        escaped |= (x - 20.5)**2 + (z - 6.5)**2 > 9
+        frames.append({
+            "tick": tick,
+            **flags,
+            "ages": ages,
+            "escaped": escaped if tick == 60 else None,
+        })
     return frames
 
 

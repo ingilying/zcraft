@@ -6164,6 +6164,11 @@ async fn a4_lifecycle_matches_dedicated_paper() {
             serde_json::from_slice::<Vec<serde_json::Value>>(&probe.stdout).unwrap(),
             frames
         );
+    } else {
+        assert!(
+            std::env::var_os("ZCRAFT_REQUIRE_PAPER_SERVER").is_none(),
+            "Missing ZCRAFT_PAPER_SERVER_JAR"
+        );
     }
     let (mut level, _rx) = zombie_scene("Observer").await;
     level.level_data.mob_griefing = false;
@@ -6171,17 +6176,24 @@ async fn a4_lifecycle_matches_dedicated_paper() {
         .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
         .unwrap();
     level.set_entity_transform(1, Vec3::new(14., 80., 10.), None, None, true);
-    level
-        .chunks
-        .encode_chunk_cached(ChunkPos::new(1, 0))
-        .await
-        .unwrap();
     let regs = GameRegistries::global();
     let dirt = regs.block_state_id("minecraft:dirt").unwrap();
     let water = regs.block_state_id("minecraft:water").unwrap();
-    for x in 0..32 {
-        for z in 0..16 {
-            level.set_world_block(BlockPos::new(x, 79, z), dirt).await;
+    // Leave a full 16-block search radius around the skeleton on both servers.
+    // Build the static floor before spawning mobs, without 2304 lighting updates.
+    for cx in 0..=2 {
+        for cz in -1..=1 {
+            let chunk = level
+                .chunks
+                .get_or_load_chunk(ChunkPos::new(cx, cz))
+                .await
+                .unwrap();
+            let mut floor = chunk.write().unwrap();
+            for x in 0..16 {
+                for z in 0..16 {
+                    floor.set_block(x, 79, z, dirt);
+                }
+            }
         }
     }
     for x in 12..=14 {
@@ -6232,6 +6244,7 @@ async fn a4_lifecycle_matches_dedicated_paper() {
         assert!(level.spawn_entity_from_nbt(id, &tag));
     }
     let mut previous = 0;
+    let mut moved_away = false;
     for frame in frames {
         let tick = frame["tick"].as_u64().unwrap();
         for _ in previous..tick {
@@ -6248,14 +6261,24 @@ async fn a4_lifecycle_matches_dedicated_paper() {
                     .unwrap_or_default()
             })
             .collect();
-        let escaped = (tick == 20).then(|| {
-            level
-                .entity_position(skeleton)
-                .unwrap()
-                .distance_squared(wolf_pos)
-                > 4.01
+        let pos = level.entity_position(skeleton).unwrap();
+        moved_away |= (pos.x - wolf_pos.x).powi(2) + (pos.z - wolf_pos.z).powi(2) > 9.;
+        let escaped = (tick == 60).then_some(moved_away);
+        if level.has_entity(creeper) {
+            assert_eq!(
+                level.entity_to_nbt(creeper).unwrap().get_byte("ignited"),
+                Some(1)
+            );
+        }
+        let actual = serde_json::json!({
+            "tick": tick,
+            "creeper": level.has_entity(creeper),
+            "zombie": level.has_entity(zombie),
+            "floor": level.get_world_block(BlockPos::new(3,79,4)).await == dirt,
+            "drowned": !level.find_mobs_by_kind(MobKind::Drowned).is_empty(),
+            "ages": ages,
+            "escaped": escaped
         });
-        let actual = serde_json::json!({"tick":tick,"creeper":level.entity_to_nbt(creeper).is_some_and(|t|t.get_byte("ignited")==Some(1)),"zombie":level.has_entity(zombie),"floor":level.get_world_block(BlockPos::new(3,79,4)).await==dirt,"drowned":!level.find_mobs_by_kind(MobKind::Drowned).is_empty(),"ages":ages,"escaped":escaped});
         assert_eq!(actual, frame, "tick {tick}");
     }
 }

@@ -87,6 +87,36 @@
       0,
       0
     ],
+    "escaped": null
+  },
+  {
+    "tick": 40,
+    "creeper": false,
+    "floor": true,
+    "zombie": false,
+    "drowned": true,
+    "ages": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "escaped": null
+  },
+  {
+    "tick": 60,
+    "creeper": false,
+    "floor": true,
+    "zombie": false,
+    "drowned": true,
+    "ages": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
     "escaped": true
   }
 ]
