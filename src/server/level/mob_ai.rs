@@ -210,6 +210,23 @@ fn turn_duration(rng: &mut LegacyRandomSource) -> (f64, i8) {
     )
 }
 
+fn tempt_speed(kind: MobKind) -> f64 {
+    match kind {
+        MobKind::Pig => 1.2,
+        MobKind::Cow | crate::entity::ai::MOOSHROOM => 1.25,
+        MobKind::Sheep => 1.1,
+        _ => 1.,
+    }
+}
+
+fn tempt_approaches(distance_squared: f64) -> bool {
+    distance_squared >= 2.5 * 2.5
+}
+
+fn tempt_cooldown() -> u8 {
+    reduced_tick_delay(100) as u8
+}
+
 fn available_mate(alive: bool, in_love: bool, panicking: bool) -> bool {
     alive && in_love && !panicking
 }
@@ -1043,7 +1060,7 @@ impl ServerLevel {
                 if let Some(age) = age {
                     for (slot, stopped) in tempt_stopped.into_iter().enumerate() {
                         if stopped {
-                            age.tempt_cooldowns[slot] = reduced_tick_delay(100) as u8;
+                            age.tempt_cooldowns[slot] = tempt_cooldown();
                         }
                     }
                     if stopped_breed {
@@ -1559,7 +1576,7 @@ impl ServerLevel {
                     };
                     if !started {
                         if let Some(tempt_slot) = goal.tempt_slot() {
-                            cooldown[tempt_slot].set(reduced_tick_delay(100) as u8);
+                            cooldown[tempt_slot].set(tempt_cooldown());
                         }
                         match goal {
                             MobGoal::Breed => stopped_breed = true,
@@ -3154,14 +3171,13 @@ impl ServerLevel {
                         }
                     } else {
                         let breeding = active_goal == Some(MobGoal::Breed);
-                        nav_speed_modifier = match (active_goal, mob_kind) {
-                            (Some(MobGoal::TemptFood | MobGoal::TemptStick), MobKind::Pig) => 1.2,
-                            (
-                                Some(MobGoal::TemptFood),
-                                MobKind::Cow | crate::entity::ai::MOOSHROOM,
-                            ) => 1.25,
-                            (Some(MobGoal::TemptFood), MobKind::Sheep) => 1.1,
-                            _ => 1.0,
+                        nav_speed_modifier = if matches!(
+                            active_goal,
+                            Some(MobGoal::TemptFood | MobGoal::TemptStick)
+                        ) {
+                            tempt_speed(mob_kind)
+                        } else {
+                            1.
                         };
                         if !full_ai {
                             if matches!(
@@ -3221,7 +3237,7 @@ impl ServerLevel {
                                     LookControl::DEFAULT_MAX_HEAD_X_ROT,
                                 )
                             };
-                            let approach = breeding || dist >= 6.25;
+                            let approach = breeding || tempt_approaches(dist);
                             if approach {
                                 self.tick_block_path(
                                     mob_handle,
@@ -5293,7 +5309,7 @@ impl ServerLevel {
             if let Some(age) = age {
                 for (slot, stopped) in stopped_tempt.into_iter().enumerate() {
                     if stopped {
-                        age.tempt_cooldowns[slot] = reduced_tick_delay(100) as u8;
+                        age.tempt_cooldowns[slot] = tempt_cooldown();
                     }
                 }
                 if stopped_breed || has_controller {
@@ -5894,6 +5910,34 @@ mod navigation_tests {
                 _ => PathBlock::Ordinary,
             };
             assert_eq!(path_block(state), expected, "state {state}");
+        }
+    }
+
+    #[test]
+    fn temptation_replays_patched_paper() {
+        let tags: std::collections::HashMap<String, Vec<String>> =
+            serde_json::from_str(include_str!("../../../tests/fixtures/ai/farm_food.json"))
+                .unwrap();
+        let rows: Vec<_> = include_str!("../../../tests/fixtures/ai/temptation.txt")
+            .lines()
+            .collect();
+        for (name, index) in [
+            ("chicken", 0),
+            ("sheep", 1),
+            ("pig", 2),
+            ("cow", 3),
+            ("mooshroom", 3),
+        ] {
+            let kind = MobKind::by_name(name).unwrap();
+            let tag = if name == "mooshroom" { "cow" } else { name };
+            assert_eq!(kind.tempt_item_names(), tags[tag]);
+            let v: Vec<_> = rows[index].split_whitespace().collect();
+            assert_eq!(tempt_speed(kind), v[0].parse::<f64>().unwrap());
+            for (i, dist) in [2.499_f64, 2.5, 10.].into_iter().enumerate() {
+                assert_eq!(tempt_approaches(dist.powi(2)), v[i + 1] == "true");
+            }
+            assert_eq!(v[4], "false");
+            assert_eq!(tempt_cooldown(), v[5].parse::<u8>().unwrap());
         }
     }
 

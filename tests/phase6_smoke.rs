@@ -6706,3 +6706,52 @@ async fn a4_families_match_dedicated_paper() {
         }
     }
 }
+
+#[tokio::test]
+async fn a4_temptation_range_and_navigation_boundaries() {
+    for (distance, running, moving) in [
+        (2.499, true, false),
+        (2.5, true, true),
+        (10., true, true),
+        (10.001, false, false),
+    ] {
+        let (mut level, _rx) = zombie_scene("Farmer").await;
+        level.ai_budget.max_stroll_starts = 0;
+        level.set_entity_transform(1, Vec3::new(3.5 + distance, -48., 8.5), None, None, true);
+        level
+            .with_player_mut(1, |p| {
+                p.inventory.set(
+                    zcraft::entity::OFFHAND_SLOT,
+                    ItemStack::from_name("minecraft:wheat", 1).unwrap(),
+                )
+            })
+            .unwrap();
+        let cow = level
+            .spawn_mob(MobKind::Cow, Vec3::new(3.5, -48., 8.5))
+            .unwrap();
+        level.tick().await;
+        assert_eq!(
+            level.mob_is_goal_running(cow, MobGoal::TemptFood),
+            running,
+            "distance {distance}"
+        );
+        assert_eq!(
+            !level.mob_path(cow).unwrap().is_empty(),
+            moving,
+            "distance {distance}"
+        );
+        if moving {
+            level
+                .with_player_mut(1, |p| {
+                    p.inventory
+                        .set(zcraft::entity::OFFHAND_SLOT, ItemStack::empty())
+                })
+                .unwrap();
+            for _ in 0..2 {
+                level.tick().await;
+            }
+            assert!(!level.mob_is_goal_running(cow, MobGoal::TemptFood));
+            assert!(level.mob_path(cow).unwrap().is_empty());
+        }
+    }
+}
