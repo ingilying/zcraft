@@ -166,11 +166,13 @@ impl PlayerGrid {
         }
     }
 
-    /// Non-combat nearest-player query with a selector predicate (`TemptGoal`, `BegGoal`, etc.),
-    /// ensuring an closer non-matching player never masks a matching player within `range`.
+    /// TargetingConditions checks distance from the mob's feet. The query
+    /// origin used to rank eligible players can instead be at eye height.
     pub fn nearest_matching(
         &self,
+        kind: MobKind,
         pos: Vec3,
+        origin: Vec3,
         range: f64,
         mut predicate: impl FnMut(EntityId, Vec3) -> bool,
     ) -> Option<(EntityId, Vec3)> {
@@ -181,9 +183,9 @@ impl PlayerGrid {
                     continue;
                 };
                 for player in players {
-                    let d2 = player.position.distance_squared(pos);
-                    let visibility_range = (range * player.visibility).max(2.0);
-                    if d2 <= visibility_range * visibility_range
+                    let d2 = player.position.distance_squared(origin);
+                    if player.position.distance_squared(pos)
+                        <= player.detection_range(kind, range).powi(2)
                         && best.is_none_or(|(dist, other)| {
                             d2.total_cmp(&dist)
                                 .then_with(|| player.sequence.cmp(&other.sequence))
@@ -547,6 +549,38 @@ impl Perception {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn player_search_filters_from_feet_and_ranks_from_query_origin() {
+        let mut grid = PlayerGrid::default();
+        for (sequence, (x, y)) in [(4., 0.), (3.9, 1.5), (5.9, 1.5), (5., 0.)]
+            .into_iter()
+            .enumerate()
+        {
+            grid.cells.entry((0, 0)).or_default().push(PlayerCandidate {
+                position: Vec3::new(x, y, 0.),
+                sequence,
+                id: sequence as EntityId,
+                attackable: true,
+                visibility: 1.,
+                disguise: (sequence == 3).then_some(MobKind::Zombie),
+                gold: false,
+            });
+        }
+        let eye = Vec3::new(0., 1.5, 0.);
+        let nearest = |kind, origin, range, minimum| {
+            grid.nearest_matching(kind, Vec3::ZERO, origin, range, |id, _| id >= minimum)
+                .map(|(id, _)| id)
+        };
+        assert_eq!(nearest(MobKind::Cow, Vec3::ZERO, 6., 0), Some(0));
+        assert_eq!(nearest(MobKind::Cow, eye, 6., 0), Some(1));
+        assert!(
+            grid.nearest_matching(MobKind::Cow, Vec3::ZERO, eye, 6., |id, _| id == 2)
+                .is_none()
+        );
+        assert_eq!(nearest(MobKind::Cow, eye, 6., 3), Some(3));
+        assert_eq!(nearest(MobKind::Zombie, eye, 8., 3), None);
+    }
 
     #[test]
     fn excluded_player_does_not_mask_a_farther_combat_target() {

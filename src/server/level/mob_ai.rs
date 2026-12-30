@@ -210,6 +210,19 @@ fn turn_duration(rng: &mut LegacyRandomSource) -> (f64, i8) {
     )
 }
 
+fn watch_continues(remaining: i8, alive: bool, distance_squared: f64, range: f64) -> bool {
+    remaining > 0 && alive && distance_squared <= range * range
+}
+
+fn turn_continues(remaining: i8) -> bool {
+    remaining >= 0
+}
+
+fn turn_target(eye: Vec3, angle: f64) -> Vec3 {
+    let (z, x) = angle.sin_cos();
+    Vec3::new(eye.x + x, eye.y, eye.z + z)
+}
+
 fn can_continue_parent(age: i32, alive: bool, distance_squared: f64) -> bool {
     age < 0 && alive && (9.0..=256.0).contains(&distance_squared)
 }
@@ -988,12 +1001,16 @@ impl ServerLevel {
                     }
                 },
             );
-            if stopped_any
-                && matches!(
-                    goal,
-                    MobGoal::LookAtPlayer | MobGoal::RestrictSun | MobGoal::BreakDoor
-                )
-            {
+            if stopped_any && matches!(goal, MobGoal::LookAtPlayer | MobGoal::RandomLookAround) {
+                // RandomLookAround locks MOVE but never issues a path.
+                if let Some(mut look) = self
+                    .entities
+                    .get_comp_mut::<crate::entity::components::IdleLook>(id)
+                {
+                    look.look_player = None;
+                    look.look_ticks = 0;
+                }
+            } else if stopped_any && matches!(goal, MobGoal::RestrictSun | MobGoal::BreakDoor) {
                 // These goals do not own movement.
             } else if stopped_any && goal == MobGoal::Float {
                 intent.jump = false;
@@ -1334,7 +1351,7 @@ impl ServerLevel {
                         return false;
                     }
                     let target = inputs.perception.players.get(inputs.dim).and_then(|grid| {
-                        grid.nearest_matching(inputs.pos, 10.0, |player, _| {
+                        grid.nearest_matching(kind, inputs.pos, inputs.pos, 10.0, |player, _| {
                             self.player_holds_tempt_item(player, kind, goal)
                         })
                     });
@@ -1342,18 +1359,20 @@ impl ServerLevel {
                     return target.is_some();
                 }
                 match goal {
-                    MobGoal::LookAtPlayer if running => {
-                        remaining > 0
-                            && watching.get().is_some_and(|pid| {
-                                self.entities
-                                    .get_comp::<LivingStats>(pid)
-                                    .is_some_and(|s| !s.dead)
-                                    && self.entity_dimension(pid) == inputs.dim
-                                    && self.entities.position(pid).is_some_and(|p| {
-                                        p.distance_squared(inputs.pos) <= range * range
-                                    })
-                            })
-                    }
+                    MobGoal::LookAtPlayer if running => watching.get().is_some_and(|pid| {
+                        let mut q = self
+                            .entities
+                            .query_one::<(&EntityIdentity, &LivingStats, &Transform)>(pid);
+                        q.get().is_ok_and(|(ident, health, tf)| {
+                            ident.dimension == inputs.dim
+                                && watch_continues(
+                                    remaining,
+                                    !health.dead,
+                                    tf.position.distance_squared(inputs.pos),
+                                    range,
+                                )
+                        })
+                    }),
                     MobGoal::LookAtPlayer => {
                         if !try_look(&mut rng.borrow_mut()) {
                             return false;
@@ -1363,7 +1382,7 @@ impl ServerLevel {
                             .get_comp::<MobMount>(id)
                             .and_then(|m| m.passenger_id);
                         let player = inputs.perception.players.get(inputs.dim).and_then(|grid| {
-                            grid.nearest_matching(inputs.pos, range, |pid, p| {
+                            grid.nearest_matching(kind, inputs.pos, eye, range, |pid, p| {
                                 Some(pid) != rider
                                     && BlockCollisionTable::global().clear_ray(
                                         eye,
@@ -1377,7 +1396,7 @@ impl ServerLevel {
                     }
                     MobGoal::RandomLookAround => {
                         if running {
-                            remaining >= 0
+                            turn_continues(remaining)
                         } else {
                             try_look(&mut rng.borrow_mut())
                         }
@@ -1593,9 +1612,11 @@ impl ServerLevel {
             }
             if state.eat_start
                 || changes.stopped.iter().any(|&slot| {
-                    all_defs
-                        .iter()
-                        .any(|d| d.slot == slot && d.flags & GOAL_MOVE != 0)
+                    all_defs.iter().any(|d| {
+                        d.slot == slot
+                            && d.flags & GOAL_MOVE != 0
+                            && d.goal != MobGoal::RandomLookAround
+                    })
                 })
             {
                 if let Some(mut nav) = self.entities.get_comp_mut::<MobNavigation>(id) {
@@ -1652,8 +1673,7 @@ impl ServerLevel {
                             self.entities.position(pid).map(|p| self.target_eye(pid, p))
                         })
                     } else {
-                        let (z, x) = look.look_angle.sin_cos();
-                        Some(Vec3::new(eye.x + x, eye.y, eye.z + z))
+                        Some(turn_target(eye, look.look_angle))
                     };
                     if let Some(pos) = target
                         && let Some(mut controls) = self.entities.get_comp_mut::<MobControls>(id)
@@ -5869,6 +5889,55 @@ mod navigation_tests {
                 _ => PathBlock::Ordinary,
             };
             assert_eq!(path_block(state), expected, "state {state}");
+        }
+    }
+
+    #[test]
+    fn look_goals_replay_patched_paper() {
+        for row in include_str!("../../../tests/fixtures/ai/looking.txt").lines() {
+            let v: Vec<_> = row.split_whitespace().collect();
+            let mut rng = LegacyRandomSource::new(v[0].parse().unwrap());
+            let f = |n: usize| v[n].parse::<f64>().unwrap();
+            let range = f(1);
+            let (goal, mut remaining, target) = if range == 0. {
+                let (angle, time) = turn_duration(&mut rng);
+                (
+                    MobGoal::RandomLookAround,
+                    time,
+                    turn_target(Vec3::new(1., 3.25, 3.), angle),
+                )
+            } else {
+                for (i, extra) in [0., 0.001, -0.001, -0.001].into_iter().enumerate() {
+                    assert_eq!(
+                        watch_continues(1, i != 3, (range + extra).powi(2), range),
+                        v[i + 7] == "true",
+                        "{row}"
+                    );
+                }
+                assert!(!watch_continues(0, true, 0., range));
+                (
+                    MobGoal::LookAtPlayer,
+                    watch_duration(&mut rng),
+                    Vec3::new(1. + range, 3.5, 3.),
+                )
+            };
+            assert_eq!(goal.requires_update_every_tick(), v[2] == "true");
+            let mut control = LookControl::default();
+            let mut updates = 0;
+            while if range == 0. {
+                turn_continues(remaining)
+            } else {
+                watch_continues(remaining, true, range * range, range)
+            } {
+                control.set_look_at_default(target);
+                updates += 1;
+                remaining -= 1;
+            }
+            assert_eq!(updates, v[3].parse::<i8>().unwrap());
+            assert!(
+                control.wanted.distance_squared(Vec3::new(f(4), f(5), f(6))) < 1e-20,
+                "{row}"
+            );
         }
     }
 
