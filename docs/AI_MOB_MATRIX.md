@@ -6,7 +6,7 @@
 
 ## A4
 
-八种生物共用[漫步](../tests/phase6_smoke.rs#L6455)、[注视](../tests/phase6_smoke.rs#L5583)和[专服固定场景](../tests/phase6_smoke.rs#L6279)。五种农场动物另有[恐慌寻路](../tests/phase6_smoke.rs#L6832)和[跟亲与繁殖专服对照](../tests/phase6_smoke.rs#L6684)。77 条注册中 45 条通过固定场景，32 条仍为近似。物种整体验收仍在进行。
+八种生物共用[漫步](../tests/phase6_smoke.rs#L6455)、[注视](../tests/phase6_smoke.rs#L5583)和[专服固定场景](../tests/phase6_smoke.rs#L6279)。五种农场动物另有[恐慌寻路](../tests/phase6_smoke.rs#L6832)和[跟亲与繁殖专服对照](../tests/phase6_smoke.rs#L6684)。77 条注册中 53 条通过固定场景，24 条仍为近似。物种整体验收仍在进行。
 
 | 注册名 | Paper 类 | Rust | 重点验收场景 | 进度 |
 |---|---|---|---|---|
