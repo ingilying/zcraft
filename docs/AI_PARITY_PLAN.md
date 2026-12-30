@@ -250,6 +250,13 @@
 - [专服五帧](../tests/fixtures/ai/a5_endermite.json)记录第 0、1、2、3、30 刻的三只末影螨寿命（-1 表示已移除），以及巨人受到 4 点无击退伤害后的生命值和水平位置。[巨人负例](../tests/phase6_smoke.rs#L1982)另查生存玩家靠近及攻击后均不索敌。巨人保留 `absent` 表示没有目标注册。
 - 运行 `cargo test --locked --test phase6_smoke a5_endermite`。指定 `ZCRAFT_PAPER_SERVER_JAR` 后[测试](../tests/phase6_smoke.rs#L8331)会先用临时专服验证快照。末影螨战斗、细雪和空闲行为目前只有 Rust 场景，未逐刻对照专服运动轨迹。
 
+### A5 第二批　蜘蛛与洞穴蜘蛛
+
+- [蜘蛛](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/spider/Spider.java)与[洞穴蜘蛛](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/spider/CaveSpider.java)共 20 条注册接入固定场景并全部升级为 `pass`。对齐 `SpiderTargetGoal` 眼部光照 `< 0.5` 索敌、`SpiderAttackGoal` `!isVehicle()` 守卫与日间 `1/100` 脱战、`HurtByTargetGoal.targetMob` 日间受击恢复、`LeapAtTargetGoal` `4..=16` 平方距离与 `(0.4, 0.4f, 0.2*old)` 起跳速度、`AvoidEntityGoal` 仅避开 `idle` 犰狳（`Armadillo.state` NBT 读写）、`WallClimberNavigation` 沿墙直爬与 `DATA_SPIDER_FLAGS` 同步、蛛网免疫及洞穴蜘蛛按难度施加中毒（简单 0 / 普通 140 / 困难 300 刻）。同时修正凋灵骷髅近战凋零效果时长/等级参数顺序。
+- 接入 Paper 配置分支 `spiders_immune_to_poison_effect`（默认 `true`，与 Paper `entities.mob-effects.spiders-immune-to-poison-effect` 一致），覆盖默认免疫与关闭后可中毒的[开关测试](../tests/phase6_smoke.rs#L8537)。
+- [十四条 JAR 记录](../tests/fixtures/ai/spider.txt)核对 `LeapAtTargetGoal` 边界、随机节奏与起跳速度、`SpiderAttackGoal` 骑乘与 `0.49/0.50` 亮度阈值及 `HurtByTargetGoal` 日间恢复（[单测回放](../src/server/level/mob_ai.rs#L7005)）。[专服快照](../tests/fixtures/ai/a5_spiders.json)验证中毒免疫、蛛网下落、三档难度中毒时长、带乘客与无乘客攻击及爬墙（[专服回归](../tests/phase6_smoke.rs#L8762)）。
+- 运行 `cargo test --lib spider_goals_replay_patched_paper`、`cargo test --locked --test phase6_smoke a5_spider` 与 `PATH=/Library/Java/JavaVirtualMachines/microsoft-25.jdk/Contents/Home/bin:$PATH python3 tools/check_ai_parity.py`。指定 `ZCRAFT_PAPER_SERVER_JAR` 时会先用临时专服核验快照。
+
 ### A4–A10　逐族接入
 
 | 批次 | 数量 | 该批必须交付的共用机制与联动 |
