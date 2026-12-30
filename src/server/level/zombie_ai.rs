@@ -13,7 +13,6 @@ use crate::world::{BlockPathTypeTable, path_type::kind as pt};
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct ZombieInputs {
-    pub home: Option<BlockPos>,
     pub spear: Option<Spear>,
     pub spear_done: bool,
 }
@@ -468,81 +467,221 @@ impl ServerLevel {
         };
         !is_open && door_closer_to_center(door_pos, pos, 2.0) && self.door_difficulty_allows(dim)
     }
+}
 
-    pub(super) fn zombie_inputs(
+/// Paper `SectionPos` Chebyshev distance for `ServerLevel.isCloseToVillage` / `isVillage`.
+fn section_chebyshev(a: BlockPos, b: BlockPos) -> i32 {
+    ((a.x >> 4) - (b.x >> 4))
+        .abs()
+        .max(((a.y >> 4) - (b.y >> 4)).abs())
+        .max(((a.z >> 4) - (b.z >> 4)).abs())
+}
+
+impl ServerLevel {
+    fn occupied_village_pois(&self, dim: &str) -> Vec<BlockPos> {
+        let mut pois = Vec::new();
+        let mut residents = self.entities.query::<(
+            &crate::entity::EntityIdentity,
+            &crate::entity::MobCore,
+            &crate::entity::LivingStats,
+            &MobBrain,
+        )>();
+        for (ident, core, living, brain) in residents.iter() {
+            if ident.dimension != dim || core.mob_kind != MobKind::Villager || living.dead {
+                continue;
+            }
+            for key in [
+                MemoryModuleType::Home,
+                MemoryModuleType::JobSite,
+                MemoryModuleType::MeetingPoint,
+            ] {
+                let Some(MemoryValue::GlobalPos(poi)) = brain.get_memory(key) else {
+                    continue;
+                };
+                if poi.dimension != dim {
+                    continue;
+                }
+                let block = self.get_world_block_sync(dim, poi.pos);
+                let valid = match key {
+                    MemoryModuleType::Home => is_bed_block(block),
+                    MemoryModuleType::JobSite => is_workstation_block(block),
+                    MemoryModuleType::MeetingPoint => is_bell_block(block),
+                    _ => false,
+                };
+                if valid && !pois.contains(&poi.pos) {
+                    pois.push(poi.pos);
+                }
+            }
+        }
+        pois
+    }
+
+    /// Paper `MoveThroughVillageGoal.canUse`: FIFO `updateVisited`, `onlyAtNight`,
+    /// `isCloseToVillage(pos, 6)`, `LandRandomPos.getPos(15, 7)` scoring occupied village POIs,
+    /// `DefaultRandomPos.getPosTowards(10, 7)` fallback, and wooden-door path truncation.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn can_use_move_through_village(
         &self,
         id: EntityId,
         dim: &str,
         pos: Vec3,
-        target: Option<Vec3>,
-        night: bool,
-        full: bool,
-    ) -> ZombieInputs {
-        let Some(mut z) = self.entities.get_comp_mut::<ZombieGoals>(id) else {
+        collider: crate::entity::Collider,
+        on_ground: bool,
+        follow_range: f64,
+        rng: &mut crate::world::noise::LegacyRandomSource,
+        nav_eval: &mut super::navigation::NavEvalScratch,
+    ) -> Option<(BlockPos, crate::entity::PaperPath)> {
+        let z_snapshot = {
+            let mut z = self.entities.get_comp_mut::<ZombieGoals>(id)?;
+            z.update_visited();
+            *z
+        };
+        if self.is_bright_outside(dim) {
+            return None;
+        }
+        let pois = self.occupied_village_pois(dim);
+        if pois.is_empty() {
+            return None;
+        }
+        let mob_bp = pos.block_pos();
+        if !pois.iter().any(|&p| section_chebyshev(mob_bp, p) <= 6) {
+            return None;
+        }
+        let is_village = |p: BlockPos| pois.iter().any(|&poi| section_chebyshev(p, poi) <= 1);
+        let find_poi = |center: BlockPos| -> Option<BlockPos> {
+            pois.iter()
+                .copied()
+                .filter(|&poi| {
+                    z_snapshot.has_not_visited(poi)
+                        && ((poi.x - center.x).pow(2)
+                            + (poi.y - center.y).pow(2)
+                            + (poi.z - center.z).pow(2))
+                            <= 100
+                })
+                .min_by_key(|&poi| {
+                    (poi.x - center.x).pow(2)
+                        + (poi.y - center.y).pow(2)
+                        + (poi.z - center.z).pow(2)
+                })
+        };
+        let ambient_light = self
+            .dimensions
+            .get(dim)
+            .map_or(0.0, |d| d.dimension_type.ambient_light);
+        let query = super::mob_ai::GroundQuery {
+            kind: MobKind::Zombie,
+            pos,
+            day_time: self.day_time,
+            ambient_light,
+        };
+        let mut cache = super::world_sim::OwnedChunkReadCache::new(self.chunks_for_dimension(dim));
+        let land_pos = super::mob_ai::sample_ground_weighted(
+            &mut cache,
+            query,
+            true,
+            || {
+                let mut draw = |r: i32| rng.next_u32_bounded((2 * r + 1) as u32) as i32 - r;
+                Some((draw(15), draw(7), draw(15)))
+            },
+            |_, p| {
+                if !is_village(p) {
+                    return f64::NEG_INFINITY;
+                }
+                find_poi(p).map_or(f64::NEG_INFINITY, |poi| {
+                    -((poi.x - mob_bp.x).pow(2)
+                        + (poi.y - mob_bp.y).pow(2)
+                        + (poi.z - mob_bp.z).pow(2)) as f64
+                })
+            },
+        )?;
+        let poi_pos = find_poi(land_pos)?;
+        let in_water =
+            crate::entity::physics::body_fluid(collider.bounding_box(pos), |p| cache.get_block(p))
+                .water();
+        let sea_level = self.dimensions.get(dim).map_or(63, |d| d.sea_level);
+        let can_deal_with_doors = self.zombie_can_plan_doors(id, dim);
+        let mut cfg = super::navigation::PathEvalConfig::new(
+            MobKind::Zombie,
+            collider,
+            pos,
+            on_ground,
+            in_water,
+            follow_range,
+            3,
+            sea_level,
+            false,
+            0,
+        );
+        cfg.can_open_doors = can_deal_with_doors;
+        let mut path = super::navigation::create_mob_path(&mut cache, cfg, poi_pos, nav_eval);
+        if path.is_none() {
+            let poi_center = center(poi_pos);
+            let dx = poi_center.x - pos.x;
+            let dz = poi_center.z - pos.z;
+            let partial = super::mob_ai::sample_ground(&mut cache, query, false, || {
+                super::mob_ai::escape_direction(rng, dx, dz, (0.0, 10.0))
+            })?;
+            path = super::navigation::create_mob_path(&mut cache, cfg, partial, nav_eval);
+        }
+        let mut path = path?;
+        // Paper MoveThroughVillageGoal.canUse: truncate path at first wooden door node (node.y + 1).
+        for node in &path.nodes {
+            let door_pos = node.pos.offset(0, 1, 0);
+            if Self::is_wooden_door_state(cache.get_block(door_pos)) {
+                let mut door_cfg = cfg;
+                door_cfg.can_open_doors = true;
+                path =
+                    super::navigation::create_mob_path(&mut cache, door_cfg, node.pos, nav_eval)?;
+                break;
+            }
+        }
+        Some((poi_pos, path))
+    }
+
+    /// Paper `MoveThroughVillageGoal.canContinueToUse`.
+    pub(super) fn can_continue_move_through_village(
+        &self,
+        id: EntityId,
+        pos: Vec3,
+        bb_width: f64,
+    ) -> bool {
+        let Some(z) = self.entities.get_comp::<ZombieGoals>(id) else {
+            return false;
+        };
+        let Some(poi_pos) = z.home else {
+            return false;
+        };
+        let Some(nav) = self.entities.get_comp::<crate::entity::MobNavigation>(id) else {
+            return false;
+        };
+        !nav.is_done() && !door_closer_to_center(poi_pos, pos, bb_width + 4.0)
+    }
+
+    /// Paper `MoveThroughVillageGoal.stop`: records `poiPos` in `visited` when done or within 4 blocks.
+    pub(super) fn stop_move_through_village(&self, id: EntityId, pos: Vec3) {
+        let nav_done = self
+            .entities
+            .get_comp::<crate::entity::MobNavigation>(id)
+            .is_some_and(|nav| nav.is_done());
+        if let Some(mut z) = self.entities.get_comp_mut::<ZombieGoals>(id)
+            && let Some(poi_pos) = z.home.take()
+            && (nav_done || door_closer_to_center(poi_pos, pos, 4.0))
+        {
+            z.push_visited(poi_pos);
+        }
+    }
+
+    pub(super) fn zombie_inputs(&self, id: EntityId) -> ZombieInputs {
+        let Some(z) = self.entities.get_comp::<ZombieGoals>(id) else {
             return ZombieInputs::default();
         };
-        let mut out = ZombieInputs {
-            home: z.home,
+        ZombieInputs {
             spear_done: z.spear.done,
             spear: self
                 .entities
                 .get_comp::<HandEquipment>(id)
                 .and_then(|h| spear(&h)),
-        };
-        if !full {
-            return out;
         }
-        out.home = None;
-        if night && target.is_none() && z.egg.is_none() {
-            if let Some(p) = z.home
-                && pos.distance_squared(center(p)) <= 16.
-            {
-                z.visited.rotate_right(1);
-                z.visited[0] = Some(p);
-            }
-            let mut residents = self.entities.query::<(
-                &crate::entity::EntityIdentity,
-                &crate::entity::MobCore,
-                &crate::entity::LivingStats,
-                &MobBrain,
-            )>();
-            out.home = residents
-                .iter()
-                .filter(|(ident, core, living, _)| {
-                    ident.dimension == dim && core.mob_kind == MobKind::Villager && !living.dead
-                })
-                .flat_map(|(_, _, _, brain)| {
-                    [
-                        MemoryModuleType::Home,
-                        MemoryModuleType::JobSite,
-                        MemoryModuleType::MeetingPoint,
-                    ]
-                    .into_iter()
-                    .filter_map(move |key| {
-                        let MemoryValue::GlobalPos(poi) = brain.get_memory(key)? else {
-                            return None;
-                        };
-                        (poi.dimension == dim).then_some((key, poi.pos))
-                    })
-                })
-                .filter_map(|(key, p)| {
-                    let d = pos.distance_squared(center(p));
-                    if d <= 16. || d > 32. * 32. || z.visited.contains(&Some(p)) {
-                        return None;
-                    }
-                    let block = self.get_world_block_sync(dim, p);
-                    let valid = match key {
-                        MemoryModuleType::Home => is_bed_block(block),
-                        MemoryModuleType::JobSite => is_workstation_block(block),
-                        MemoryModuleType::MeetingPoint => is_bell_block(block),
-                        _ => false,
-                    };
-                    valid.then_some((p, d))
-                })
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|e| e.0);
-        }
-        out
     }
 
     pub(super) async fn zombie_blocks(
@@ -550,13 +689,9 @@ impl ServerLevel {
         id: EntityId,
         dim: &str,
         pos: Vec3,
-        input: ZombieInputs,
         egg_start: bool,
         rng: &mut crate::world::noise::LegacyRandomSource,
     ) -> Option<(BlockPos, i32, bool)> {
-        let home = input
-            .home
-            .filter(|_| self.mob_is_goal_running(id, MobGoal::MoveThroughVillage));
         let old = self.entities.get_comp::<ZombieGoals>(id).map(|z| *z)?;
         // Paper BreakDoorGoal.tick runs every tick (requiresUpdateEveryTick == true).
         if self.mob_is_goal_running(id, MobGoal::BreakDoor)
@@ -635,7 +770,7 @@ impl ServerLevel {
             }
         }
         // Paper MoveToBlockGoal.tick + RemoveBlockGoal.tick + ZombieAttackTurtleEggGoal.
-        let mut destination = home.map(|p| (p, 0, false));
+        let mut destination = None;
         if self.mob_is_goal_running(id, MobGoal::AttackTurtleEgg)
             && let Some(egg_pos) = old.egg
         {
@@ -730,8 +865,6 @@ impl ServerLevel {
                 z.egg_ticks = eat;
             }
         }
-        let z = self.entities.query_one_mut::<&mut ZombieGoals>(id)?;
-        z.home = home;
         if !self.mob_is_goal_running(id, MobGoal::SpearUse) {
             let z = self.entities.query_one_mut::<&mut ZombieGoals>(id)?;
             z.spear = Default::default();
@@ -985,6 +1118,62 @@ impl SpearEngagement {
             self.done = self.fleeing > 100_u8.div_ceil(2);
         }
         start
+    }
+}
+
+#[test]
+fn village_goal_replays_patched_paper() {
+    let poi = BlockPos::new(10, 64, 10);
+    let bb_width = 0.6_f64;
+    let mut z = ZombieGoals::default();
+    for row in include_str!("../../../tests/fixtures/ai/village.txt").lines() {
+        let v: Vec<_> = row.split_whitespace().collect();
+        match v[0] {
+            "cont" => {
+                let expected: bool = v[2].parse().unwrap();
+                let actual = match v[1] {
+                    "nav_done" => false,
+                    "dist_4.55" => !door_closer_to_center(
+                        poi,
+                        Vec3::new(10.5 - 4.55, 64.0, 10.5),
+                        bb_width + 4.0,
+                    ),
+                    "dist_4.60" => !door_closer_to_center(
+                        poi,
+                        Vec3::new(10.5 - 4.60, 64.0, 10.5),
+                        bb_width + 4.0,
+                    ),
+                    _ => continue,
+                };
+                assert_eq!(actual, expected, "{row}");
+            }
+            "stop" => {
+                let expected: usize = v[2].parse().unwrap();
+                let (nav_done, pos, target) = match v[1] {
+                    "far_active" => (false, Vec3::new(10.5 - 4.00, 64.0, 10.5), poi),
+                    "close_3.90" => (false, Vec3::new(10.5 - 3.90, 64.0, 10.5), poi),
+                    "done_far" => (true, Vec3::new(0.0, 64.0, 0.0), BlockPos::new(20, 64, 10)),
+                    _ => continue,
+                };
+                if nav_done || door_closer_to_center(target, pos, 4.0) {
+                    z.push_visited(target);
+                }
+                assert_eq!(usize::from(z.visited_len), expected, "{row}");
+            }
+            "fifo" => {
+                z = ZombieGoals::default();
+                for i in 0..16 {
+                    z.push_visited(BlockPos::new(i, 64, 0));
+                }
+                z.update_visited();
+                assert_eq!(format!("size={}", z.visited_len), v[1], "{row}");
+                assert_eq!(format!("first={}", z.visited[0].unwrap().x), v[2], "{row}");
+                assert_eq!(format!("last={}", z.visited[14].unwrap().x), v[3], "{row}");
+                assert!(z.has_not_visited(BlockPos::new(0, 64, 0)));
+                assert!(!z.has_not_visited(BlockPos::new(1, 64, 0)));
+            }
+            _ => {}
+        }
     }
 }
 

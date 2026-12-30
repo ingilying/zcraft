@@ -1,0 +1,9 @@
+use bright false
+use far_village false
+cont nav_done false
+cont dist_4.55 false
+cont dist_4.60 true
+stop far_active 0
+stop close_3.90 1
+stop done_far 2
+fifo size=15 first=1 last=15

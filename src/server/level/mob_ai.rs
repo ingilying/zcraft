@@ -1302,7 +1302,7 @@ impl ServerLevel {
         }
     }
 
-    fn is_bright_outside(&self, dim: &str) -> bool {
+    pub(super) fn is_bright_outside(&self, dim: &str) -> bool {
         !self.has_fixed_time(dim) && self.sky_darken_for(dim) < 4
     }
 
@@ -1455,6 +1455,7 @@ impl ServerLevel {
         inputs: &ActionGoalInputs<'_>,
         full_ai: bool,
         random: &mut LegacyRandomSource,
+        nav_eval: &mut NavEvalScratch,
     ) -> ActionGoalState {
         use std::cell::Cell;
         let id = inputs.mob_id;
@@ -1478,6 +1479,7 @@ impl ServerLevel {
             .then(|| self.breeding_partner(id, kind, inputs.dim, inputs.pos))
             .flatten();
         let rng = std::cell::RefCell::new(random);
+        let nav_scratch = std::cell::RefCell::new(nav_eval);
         let range: f64 = if kind.is_hostile() { 8. } else { 6. };
         let eye = inputs.eye;
         let mut idle = self
@@ -1508,7 +1510,10 @@ impl ServerLevel {
             let panic_start = Cell::new(None);
             let break_door = Cell::new(None);
             let turtle_egg = Cell::new(None);
+            let village_plan: std::cell::RefCell<Option<(BlockPos, PaperPath)>> =
+                std::cell::RefCell::new(None);
             let no_action = core.no_action_ticks;
+            let follow_range = core.follow_range;
             let baby = age.as_ref().is_some_and(|a| a.is_baby);
             let evaluate = |def: &GoalDefinition<MobGoal>, running: bool| {
                 let goal = def.goal;
@@ -1597,7 +1602,38 @@ impl ServerLevel {
                             && inputs.zombie.spear.is_some()
                             && (!running || !inputs.zombie.spear_done)
                     }
-                    MobGoal::MoveThroughVillage => inputs.zombie.home.is_some(),
+                    MobGoal::MoveThroughVillage => {
+                        let collider = self
+                            .entities
+                            .get_comp::<Collider>(id)
+                            .map(|c| *c)
+                            .unwrap_or_else(|| Collider::for_mob(kind, baby));
+                        if running {
+                            self.can_continue_move_through_village(
+                                id,
+                                inputs.pos,
+                                collider.half_width * 2.0,
+                            )
+                        } else {
+                            let on_ground = self
+                                .entities
+                                .get_comp::<Transform>(id)
+                                .is_some_and(|tf| tf.on_ground);
+                            let plan = self.can_use_move_through_village(
+                                id,
+                                inputs.dim,
+                                inputs.pos,
+                                collider,
+                                on_ground,
+                                follow_range,
+                                &mut rng.borrow_mut(),
+                                *nav_scratch.borrow_mut(),
+                            );
+                            let ok = plan.is_some();
+                            *village_plan.borrow_mut() = plan;
+                            ok
+                        }
+                    }
                     MobGoal::AttackTurtleEgg => {
                         if running {
                             self.can_continue_turtle_egg(id, inputs.dim)
@@ -1950,6 +1986,39 @@ impl ServerLevel {
                                     living.fall_distance = 1.0;
                                 }
                             }
+                        }
+                    }
+                    MobGoal::MoveThroughVillage => {
+                        if started {
+                            if let Some((poi_pos, paper_path)) = village_plan.borrow_mut().take() {
+                                if let Some(mut z) =
+                                    self.entities
+                                        .get_comp_mut::<crate::entity::components::ZombieGoals>(id)
+                                {
+                                    z.home = Some(poi_pos);
+                                }
+                                if let Some(mut nav) =
+                                    self.entities.get_comp_mut::<MobNavigation>(id)
+                                {
+                                    nav.stop();
+                                    let skip_first = usize::from(
+                                        paper_path.nodes.len() > 1
+                                            || paper_path
+                                                .nodes
+                                                .first()
+                                                .is_some_and(|n| n.pos == inputs.pos.block_pos()),
+                                    );
+                                    for node in paper_path.nodes.iter().skip(skip_first) {
+                                        nav.path.push(node.pos);
+                                        nav.path_types.push(node.path_type);
+                                    }
+                                    nav.target_pos = Some(paper_path.target);
+                                    nav.path_reached = paper_path.reached;
+                                    nav.last_recompute_tick = self.current_tick;
+                                }
+                            }
+                        } else {
+                            self.stop_move_through_village(id, inputs.pos);
                         }
                     }
                     MobGoal::SpearUse => {
@@ -3004,14 +3073,7 @@ impl ServerLevel {
                     (None, false, false)
                 };
                 let zombie = if mob_kind == MobKind::Zombie {
-                    self.zombie_inputs(
-                        mob_id,
-                        &dim_id,
-                        mob_pos,
-                        nearest.map(|(_, p)| p),
-                        !self.is_bright_outside(&dim_id),
-                        full_ai,
-                    )
+                    self.zombie_inputs(mob_id)
                 } else {
                     Default::default()
                 };
@@ -3039,6 +3101,7 @@ impl ServerLevel {
                     },
                     full_ai,
                     &mut target_random,
+                    nav_eval,
                 );
 
                 if let Some(door_pos) = action_state.door_stop {
@@ -3068,7 +3131,6 @@ impl ServerLevel {
                             mob_id,
                             &dim_id,
                             mob_pos,
-                            zombie,
                             action_state.egg_start,
                             &mut target_random,
                         )
@@ -6267,6 +6329,7 @@ impl ServerLevel {
                     .entities
                     .get_comp::<Tameable>(mob_id)
                     .is_some_and(|t| t.sitting);
+                let mut inactive_nav = NavEvalScratch::default();
                 let state = self.update_mob_action_goals(
                     &ActionGoalInputs {
                         zombie: Default::default(),
@@ -6294,6 +6357,7 @@ impl ServerLevel {
                     },
                     true,
                     target_random,
+                    &mut inactive_nav,
                 );
                 if state.idle_goal == Some(MobGoal::Panic) {
                     panic_goal = state.panic_start.or_else(|| self.active_block_goal(mob_id));
@@ -7704,11 +7768,11 @@ fn find_shade(
 }
 
 #[derive(Clone, Copy)]
-struct GroundQuery {
-    kind: MobKind,
-    pos: Vec3,
-    day_time: i64,
-    ambient_light: f32,
+pub(super) struct GroundQuery {
+    pub(super) kind: MobKind,
+    pub(super) pos: Vec3,
+    pub(super) day_time: i64,
+    pub(super) ambient_light: f32,
 }
 
 fn light_level_magic_value(light: u8, ambient_light: f32) -> f32 {
@@ -7769,7 +7833,7 @@ fn random_ground(
 
 // RandomPos.generateRandomDirectionWithinRadians rejects the horizontal
 // offset before drawing Y. Drawing Y early shifts every later goal roll.
-fn escape_direction(
+pub(super) fn escape_direction(
     rng: &mut LegacyRandomSource,
     dx: f64,
     dz: f64,
@@ -7811,15 +7875,33 @@ fn escape_ground(
     })
 }
 
-fn sample_ground(
+pub(super) fn sample_ground(
+    cache: &mut OwnedChunkReadCache,
+    query: GroundQuery,
+    land: bool,
+    draw: impl FnMut() -> Option<(i32, i32, i32)>,
+) -> Option<BlockPos> {
+    sample_ground_weighted(cache, query, land, draw, |c, p| {
+        let light = effective_sky_light(c.get_sky_light(p), query.day_time).max(c.block_light(p));
+        f64::from(walk_target_value(
+            query.kind,
+            c.get_block(p.offset(0, -1, 0)),
+            light,
+            query.ambient_light,
+        ))
+    })
+}
+
+pub(super) fn sample_ground_weighted(
     cache: &mut OwnedChunkReadCache,
     query: GroundQuery,
     land: bool,
     mut draw: impl FnMut() -> Option<(i32, i32, i32)>,
+    mut score_fn: impl FnMut(&mut OwnedChunkReadCache, BlockPos) -> f64,
 ) -> Option<BlockPos> {
     let table = crate::world::BlockLightTable::global();
     let mut best = None;
-    let mut weight = f32::NEG_INFINITY;
+    let mut weight = f64::NEG_INFINITY;
     for _ in 0..10 {
         let Some((dx, dy, dz)) = draw() else { continue };
         let mut p = query.pos.block_pos().offset(dx, dy, dz);
@@ -7842,14 +7924,7 @@ fn sample_ground(
         if super::navigation::mob_path_malus(query.kind, nav, path_type) != 0. {
             continue;
         }
-        let light =
-            effective_sky_light(cache.get_sky_light(p), query.day_time).max(cache.block_light(p));
-        let score = walk_target_value(
-            query.kind,
-            cache.get_block(p.offset(0, -1, 0)),
-            light,
-            query.ambient_light,
-        );
+        let score = score_fn(cache, p);
         if score > weight {
             weight = score;
             best = Some(p);

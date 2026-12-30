@@ -664,7 +664,7 @@ def check_trace():
             ["java", "-cp", os.pathsep.join(jars), ROOT / "tools/AiRuntimeTrace.java", work],
             cwd=work, check=True, timeout=90,
         )
-        for name in ("terrain", "brain", "float", "parent", "breeding", "temptation", "idle", "looking", "escape", "spear", "spear_kinetic", "door", "turtle_egg", "swell", "grazing", "panic", "strolling", "avoidance", "sunlight", "melee", "bow"):
+        for name in ("terrain", "brain", "float", "parent", "breeding", "temptation", "idle", "looking", "escape", "spear", "spear_kinetic", "door", "turtle_egg", "village", "swell", "grazing", "panic", "strolling", "avoidance", "sunlight", "melee", "bow"):
             actual = (Path(work) / f"{name}.txt").read_text()
             expected = (ROOT / f"tests/fixtures/ai/{name}.txt").read_text()
             check(actual == expected, f"Paper {name} trace changed:\n{actual}")

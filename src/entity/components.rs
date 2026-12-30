@@ -1041,8 +1041,34 @@ pub(crate) struct ZombieGoals {
     pub egg_ticks: u8,
     pub scan_delay: u16,
     pub home: Option<BlockPos>,
-    pub visited: [Option<BlockPos>; 15],
+    pub visited: [Option<BlockPos>; 16],
+    pub visited_len: u8,
     pub spear: SpearEngagement,
+}
+
+impl ZombieGoals {
+    /// Paper `MoveThroughVillageGoal.updateVisited`: trims FIFO list when `size > 15`.
+    pub fn update_visited(&mut self) {
+        if self.visited_len > 15 {
+            for i in 0..15 {
+                self.visited[i] = self.visited[i + 1];
+            }
+            self.visited[15] = None;
+            self.visited_len -= 1;
+        }
+    }
+
+    pub fn push_visited(&mut self, pos: BlockPos) {
+        let len = usize::from(self.visited_len);
+        if len < self.visited.len() {
+            self.visited[len] = Some(pos);
+            self.visited_len += 1;
+        }
+    }
+
+    pub fn has_not_visited(&self, pos: BlockPos) -> bool {
+        !self.visited[..usize::from(self.visited_len)].contains(&Some(pos))
+    }
 }
 
 #[derive(Default, Clone, Copy)]

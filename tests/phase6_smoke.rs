@@ -6099,21 +6099,30 @@ async fn zombie_visits_occupied_village_home_at_night() {
         assert!(!level.mob_is_goal_running(zombie, MobGoal::MoveThroughVillage));
     }
     level.day_time = 18_000;
-    for _ in 0..4 {
+    let mut started = false;
+    for _ in 0..20 {
         level.tick().await;
+        if level.mob_is_goal_running(zombie, MobGoal::MoveThroughVillage) {
+            started = true;
+            break;
+        }
     }
-    assert!(level.mob_is_goal_running(zombie, MobGoal::MoveThroughVillage));
+    assert!(started);
     assert!(!level.mob_is_goal_running(zombie, MobGoal::RandomStroll));
     let start = level.entity_position(zombie).unwrap().x;
     for _ in 0..40 {
         level.tick().await;
     }
     assert!(level.entity_position(zombie).unwrap().x > start + 1.);
+    // Removing the bed prevents a fresh MoveThroughVillageGoal.canUse() from starting.
     level.set_world_block(bed, 0).await;
-    for _ in 0..4 {
+    let second = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(4.5, -48., 8.5))
+        .unwrap();
+    for _ in 0..10 {
         level.tick().await;
+        assert!(!level.mob_is_goal_running(second, MobGoal::MoveThroughVillage));
     }
-    assert!(!level.mob_is_goal_running(zombie, MobGoal::MoveThroughVillage));
 }
 
 #[tokio::test]
@@ -6622,18 +6631,24 @@ async fn zombie_validates_occupied_job_and_meeting_sites() {
         level
             .set_world_block(p, GameRegistries::global().block_state_id(block).unwrap())
             .await;
-        for _ in 0..3 {
+        let mut started = false;
+        for _ in 0..20 {
             level.tick().await;
+            if level.mob_is_goal_running(id, MobGoal::MoveThroughVillage) {
+                started = true;
+                break;
+            }
         }
-        assert!(
-            level.mob_is_goal_running(id, MobGoal::MoveThroughVillage),
-            "{block}"
-        );
+        assert!(started, "{block}");
         level.erase_mob_brain_memory(resident, memory);
-        for _ in 0..3 {
+        let second = level
+            .spawn_mob(MobKind::Zombie, Vec3::new(4.5, -48., 8.5))
+            .unwrap();
+        level.remove_mob_goal(second, MobGoal::RandomStroll);
+        for _ in 0..10 {
             level.tick().await;
+            assert!(!level.mob_is_goal_running(second, MobGoal::MoveThroughVillage));
         }
-        assert!(!level.mob_is_goal_running(id, MobGoal::MoveThroughVillage));
     }
 }
 
@@ -7576,4 +7591,166 @@ async fn a4_zombie_turtle_egg_uses_paper_spiral_sounds_and_fall_distance() {
         !level.mob_is_goal_running(zombie, MobGoal::AttackTurtleEgg),
         "AttackTurtleEgg must stop after egg is broken"
     );
+}
+
+#[tokio::test]
+async fn a4_zombie_move_through_village_truncates_at_door_and_marks_visited() {
+    let (mut level, _rx) = zombie_scene("VillageObserver").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.ai_budget.max_stroll_starts = 0;
+
+    // Part 1: Wall with an east-facing wooden door between zombie (x=4.5) and village bed (x=14).
+    let regs = GameRegistries::global();
+    let states = BlockStateTable::global();
+    let stone = regs.block_state_id("minecraft:stone").unwrap();
+    let bed_state = regs.block_state_id("minecraft:red_bed").unwrap();
+    let door_lower = states
+        .state_id(
+            "minecraft:oak_door",
+            &[
+                ("facing".into(), "east".into()),
+                ("half".into(), "lower".into()),
+            ],
+        )
+        .unwrap();
+    let door_upper = states
+        .state_id(
+            "minecraft:oak_door",
+            &[
+                ("facing".into(), "east".into()),
+                ("half".into(), "upper".into()),
+            ],
+        )
+        .unwrap();
+    let door = BlockPos::new(9, -48, 8);
+    for z in 0..16 {
+        for y in -48..=-46 {
+            level.set_world_block(BlockPos::new(9, y, z), stone).await;
+        }
+    }
+    level.set_world_block(door, door_lower).await;
+    level
+        .set_world_block(door.offset(0, 1, 0), door_upper)
+        .await;
+
+    let bed = BlockPos::new(14, -48, 8);
+    level.set_world_block(bed, bed_state).await;
+    let villager = level
+        .spawn_mob(MobKind::Villager, Vec3::new(54.5, -48.0, 2.5))
+        .unwrap();
+    level.set_mob_no_ai(villager, true);
+    assert!(level.set_mob_brain_memory(
+        villager,
+        MemoryModuleType::Home,
+        MemoryValue::GlobalPos(GlobalPos::new("minecraft:overworld", bed)),
+    ));
+
+    let spawned = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(4.5, -48.0, 8.5))
+        .unwrap();
+    let zombie = respawn_zombie(&mut level, spawned, true);
+    let mut started = false;
+    for _ in 0..20 {
+        level.tick().await;
+        if level.mob_is_goal_running(zombie, MobGoal::MoveThroughVillage) {
+            started = true;
+            break;
+        }
+    }
+    assert!(
+        started,
+        "door-breaking zombie must start MoveThroughVillage"
+    );
+    let path = level.mob_path(zombie).unwrap();
+    assert_eq!(
+        path.last().copied(),
+        Some(door),
+        "MoveThroughVillageGoal must truncate its path at the first wooden door node: {path:?}"
+    );
+
+    // Part 2: Open corridor to bed -> stops within bbWidth + 4.0 (4.6) and marks POI visited.
+    let (mut level2, _rx2) = zombie_scene("VillageVisited").await;
+    level2
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level2.ai_budget.max_stroll_starts = 0;
+    let bed2 = BlockPos::new(12, -48, 8);
+    level2.set_world_block(bed2, bed_state).await;
+    let villager2 = level2
+        .spawn_mob(MobKind::Villager, Vec3::new(54.5, -48.0, 2.5))
+        .unwrap();
+    level2.set_mob_no_ai(villager2, true);
+    assert!(level2.set_mob_brain_memory(
+        villager2,
+        MemoryModuleType::Home,
+        MemoryValue::GlobalPos(GlobalPos::new("minecraft:overworld", bed2)),
+    ));
+    let z2 = level2
+        .spawn_mob(MobKind::Zombie, Vec3::new(4.5, -48.0, 8.5))
+        .unwrap();
+    let mut started2 = false;
+    for _ in 0..20 {
+        level2.tick().await;
+        if level2.mob_is_goal_running(z2, MobGoal::MoveThroughVillage) {
+            started2 = true;
+            break;
+        }
+    }
+    assert!(
+        started2,
+        "zombie must start MoveThroughVillage toward open bed"
+    );
+    // Walk until MoveThroughVillage stops upon entering bbWidth + 4.0 (4.6) radius.
+    let mut stopped2 = false;
+    for _ in 0..120 {
+        level2.tick().await;
+        if !level2.mob_is_goal_running(z2, MobGoal::MoveThroughVillage) {
+            stopped2 = true;
+            break;
+        }
+    }
+    assert!(
+        stopped2,
+        "MoveThroughVillage must stop within bbWidth + 4.0"
+    );
+    let pos2 = level2.entity_position(z2).unwrap();
+    let dist_sq = (bed2.x as f64 + 0.5 - pos2.x).powi(2)
+        + (bed2.y as f64 + 0.5 - pos2.y).powi(2)
+        + (bed2.z as f64 + 0.5 - pos2.z).powi(2);
+    assert!(
+        dist_sq < 4.6 * 4.6,
+        "stopped outside bbWidth + 4.0 radius: dist_sq={dist_sq}"
+    );
+    // Move zombie back to x=4.5 and verify it does NOT re-target the already-visited POI (if stopped via nav.isDone or < 4.0).
+    // Note: stopping at 4.55 (between 4.0 and 4.6) does NOT add to visited until nav.isDone() or < 4.0,
+    // matching Paper stop()! Let's place zombie within 3.5 blocks of bed2 so stop() marks visited.
+    level2.set_entity_transform(z2, Vec3::new(9.5, -48.0, 8.5), None, None, true);
+    let mut started_again = false;
+    for _ in 0..20 {
+        level2.tick().await;
+        if level2.mob_is_goal_running(z2, MobGoal::MoveThroughVillage) {
+            started_again = true;
+            break;
+        }
+    }
+    if started_again {
+        for _ in 0..10 {
+            level2.tick().await;
+        }
+        assert!(
+            !level2.mob_is_goal_running(z2, MobGoal::MoveThroughVillage),
+            "starting inside 4.0 radius must stop and mark POI visited"
+        );
+    }
+    // Now move far away (> 5 blocks) and verify bed2 is visited and never re-targeted.
+    level2.set_entity_transform(z2, Vec3::new(4.5, -48.0, 8.5), None, None, true);
+    for _ in 0..16 {
+        level2.tick().await;
+        assert!(
+            !level2.mob_is_goal_running(z2, MobGoal::MoveThroughVillage),
+            "already-visited village POI must not be re-targeted"
+        );
+    }
 }

@@ -16,6 +16,7 @@ import net.minecraft.world.entity.ai.control.LookControl;
 import net.minecraft.world.entity.ai.goal.AvoidEntityGoal;
 import net.minecraft.world.entity.ai.goal.BreakDoorGoal;
 import net.minecraft.world.entity.ai.goal.FleeSunGoal;
+import net.minecraft.world.entity.ai.goal.MoveThroughVillageGoal;
 import net.minecraft.world.entity.ai.goal.RemoveBlockGoal;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
 import net.minecraft.world.entity.ai.goal.MeleeAttackGoal;
@@ -1251,6 +1252,97 @@ public class AiRuntimeTrace {
         return lines.toString();
     }
 
+    static class VillageLevel extends ServerLevel {
+        VillageLevel() { super(null, null, null, null, null, null, false, 0L, null, false, null, null, null, null, null, null); }
+        boolean bright;
+        boolean closeToVillage;
+        Map<BlockPos, net.minecraft.world.level.block.state.BlockState> blocks;
+        public boolean isBrightOutside() { return bright; }
+        public boolean isCloseToVillage(BlockPos pos, int dist) { return closeToVillage; }
+        public net.minecraft.world.level.block.state.BlockState getBlockState(BlockPos pos) {
+            return blocks.getOrDefault(pos, Blocks.AIR.defaultBlockState());
+        }
+    }
+
+    static class VillageNav extends GroundPathNavigation {
+        VillageNav() { super(null, null); }
+        boolean done;
+        Path movedPath;
+        public boolean isDone() { return done; }
+        public boolean moveTo(Path path, double speed) { movedPath = path; return true; }
+    }
+
+    static class VillageZombie extends Zombie {
+        VillageZombie() { super(null, null); }
+        VillageNav nav;
+        public GroundPathNavigation getNavigation() { return nav; }
+    }
+
+    static String village() throws Exception {
+        var level = fixture(VillageLevel.class);
+        level.blocks = new HashMap<>();
+        var zombie = fixture(VillageZombie.class);
+        zombie.nav = fixture(VillageNav.class);
+        set(Entity.class, zombie, "level", level);
+        set(Entity.class, zombie, "dimensions", EntityDimensions.scalable(0.6f, 1.95f));
+        set(Entity.class, zombie, "position", new Vec3(0.0, 64.0, 0.0));
+        set(Entity.class, zombie, "blockPosition", new BlockPos(0, 64, 0));
+
+        var goal = new MoveThroughVillageGoal(zombie, 1.0, true, 4, () -> true);
+        var poiField = MoveThroughVillageGoal.class.getDeclaredField("poiPos");
+        poiField.setAccessible(true);
+        var visitedField = MoveThroughVillageGoal.class.getDeclaredField("visited");
+        visitedField.setAccessible(true);
+        var lines = new StringBuilder();
+
+        // 1. onlyAtNight & isCloseToVillage gates
+        level.bright = true;
+        level.closeToVillage = true;
+        lines.append("use bright " + goal.canUse() + "\n");
+        level.bright = false;
+        level.closeToVillage = false;
+        lines.append("use far_village " + goal.canUse() + "\n");
+
+        // 2. canContinueToUse: !nav.isDone() && !poiPos.closerToCenterThan(pos, bbWidth + 4.0)
+        // poiPos = (10, 64, 10), center = (10.5, 64.5, 10.5), mob.y = 64.0 (dy = 0.5), bbWidth = 0.6 -> radius = 4.6
+        var poi = new BlockPos(10, 64, 10);
+        poiField.set(goal, poi);
+        zombie.nav.done = true;
+        set(Entity.class, zombie, "position", new Vec3(0.0, 64.0, 10.5));
+        lines.append("cont nav_done " + goal.canContinueToUse() + "\n");
+        zombie.nav.done = false;
+        set(Entity.class, zombie, "position", new Vec3(10.5 - 4.55, 64.0, 10.5));
+        lines.append("cont dist_4.55 " + goal.canContinueToUse() + "\n");
+        set(Entity.class, zombie, "position", new Vec3(10.5 - 4.60, 64.0, 10.5));
+        lines.append("cont dist_4.60 " + goal.canContinueToUse() + "\n");
+
+        // 3. stop(): records poiPos only when nav.isDone() || closerToCenterThan(pos, 4.0)
+        @SuppressWarnings("unchecked")
+        List<BlockPos> visited = (List<BlockPos>) visitedField.get(goal);
+        zombie.nav.done = false;
+        set(Entity.class, zombie, "position", new Vec3(10.5 - 4.00, 64.0, 10.5));
+        goal.stop();
+        lines.append("stop far_active " + visited.size() + "\n");
+        set(Entity.class, zombie, "position", new Vec3(10.5 - 3.90, 64.0, 10.5));
+        goal.stop();
+        lines.append("stop close_3.90 " + visited.size() + "\n");
+        zombie.nav.done = true;
+        set(Entity.class, zombie, "position", new Vec3(0.0, 64.0, 0.0));
+        poiField.set(goal, new BlockPos(20, 64, 10));
+        goal.stop();
+        lines.append("stop done_far " + visited.size() + "\n");
+
+        // 4. FIFO cap > 15 trimmed on next canUse() via updateVisited()
+        visited.clear();
+        for (int i = 0; i < 16; i++) {
+            visited.add(new BlockPos(i, 64, 0));
+        }
+        level.bright = true;
+        goal.canUse(); // calls updateVisited() BEFORE onlyAtNight check!
+        lines.append("fifo size=" + visited.size() + " first=" + visited.get(0).getX() + " last=" + visited.get(visited.size() - 1).getX() + "\n");
+        return lines.toString();
+    }
+
     static String grazing() throws Exception {
         var pasture = fixture(Pasture.class);
         var mob = fixture(Grazer.class);
@@ -1523,6 +1615,7 @@ public class AiRuntimeTrace {
         Files.writeString(dir.resolve("spear_kinetic.txt"), spearKinetic());
         Files.writeString(dir.resolve("door.txt"), door());
         Files.writeString(dir.resolve("turtle_egg.txt"), turtleEgg());
+        Files.writeString(dir.resolve("village.txt"), village());
         Files.writeString(dir.resolve("terrain.txt"), lines);
     }
 }
