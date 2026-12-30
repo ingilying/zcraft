@@ -444,11 +444,13 @@ impl Perception {
     }
 
     /// Queries the nearest threat of `species` within `AvoidEntityGoal`'s `(max_dist, 3.0, max_dist)` box.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::server::level) fn nearest_threat(
         &self,
         species: AvoidSpecies,
         entities: &EntityStore,
         dimension: &str,
+        mob_box: Aabb,
         origin: Vec3,
         max_dist: f64,
         mut eligible: impl FnMut(EntityId, Vec3) -> bool,
@@ -461,6 +463,14 @@ impl Perception {
         if grid.is_empty() {
             return None;
         }
+        let scan = Aabb {
+            min_x: mob_box.min_x - max_dist,
+            min_y: mob_box.min_y - 3.0,
+            min_z: mob_box.min_z - max_dist,
+            max_x: mob_box.max_x + max_dist,
+            max_y: mob_box.max_y + 3.0,
+            max_z: mob_box.max_z + max_dist,
+        };
         let mut best: Option<(f64, usize, EntityId, Vec3)> = None;
         for nx in cells(origin.x, max_dist) {
             for nz in cells(origin.z, max_dist) {
@@ -469,13 +479,15 @@ impl Perception {
                 };
                 for &(seq, handle) in bucket {
                     let mut query = entities
-                        .query_handle::<(&EntityIdentity, &Transform, &LivingStats)>(handle);
-                    let Ok((ident, tf, living)) = query.get() else {
+                        .query_handle::<(&EntityIdentity, &Transform, &LivingStats, &Collider)>(
+                            handle,
+                        );
+                    let Ok((ident, tf, living, collider)) = query.get() else {
                         continue;
                     };
                     if ident.dimension != dimension
                         || living.dead
-                        || (tf.position.y - origin.y).abs() > 3.7
+                        || !scan.intersects(&collider.bounding_box(tf.position))
                     {
                         continue;
                     }

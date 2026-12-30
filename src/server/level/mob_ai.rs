@@ -183,7 +183,7 @@ struct ActionGoalState {
     parent: Option<EntityId>,
     floating: bool,
     creeper_swell: bool,
-    escape: Option<(EntityId, BlockPos)>,
+    escape: Option<(EntityId, BlockPos, bool)>,
     combat_goal: Option<MobGoal>,
     panic_start: Option<BlockPos>,
     idle_goal: Option<MobGoal>,
@@ -1751,7 +1751,9 @@ impl ServerLevel {
                         }
                     }
                     MobGoal::Panic if started => state.panic_start = panic_start.get(),
-                    MobGoal::AvoidEntity(_) if started => look.escape = escape.get(),
+                    MobGoal::AvoidEntity(_) if started => {
+                        look.escape = escape.get().map(|(target, goal)| (target, goal, false));
+                    }
                     MobGoal::RandomStroll if farm_or_hostile => {
                         look.stroll = if started { stroll.get() } else { None };
                         look.admitted = false;
@@ -1863,7 +1865,17 @@ impl ServerLevel {
                 MobGoal::CreeperSwell if core.goal_selector.should_tick(def, full_ai) => {
                     state.creeper_swell = true;
                 }
-                MobGoal::AvoidEntity(_) => state.escape = look.escape,
+                MobGoal::AvoidEntity(_) => {
+                    if core.goal_selector.should_tick(def, full_ai)
+                        && let Some((target, _, sprinting)) = &mut look.escape
+                    {
+                        *sprinting = self
+                            .entities
+                            .position(*target)
+                            .is_some_and(|p| avoid_sprints(inputs.pos.distance_squared(p)));
+                    }
+                    state.escape = look.escape;
+                }
                 MobGoal::SpearUse => state.combat_goal = Some(def.goal),
                 MobGoal::MeleeChase | MobGoal::RangedBow
                     if state.combat_goal.is_none()
@@ -2671,7 +2683,7 @@ impl ServerLevel {
                                     )
                                 });
                         let mut feline_visible = |fid: EntityId, fpos: Vec3| {
-                            if self.ai_allies(mob_id, fid) {
+                            if self.ai_allies(mob_id, fid) || !self.mob_can_attack(mob_kind, fid) {
                                 return false;
                             }
                             let target_eye = self.target_eye(fid, fpos);
@@ -2680,10 +2692,12 @@ impl ServerLevel {
                                 mob_has_line_of_sight_cached(cache, eye, target_eye)
                             })
                         };
+                        let mob_box = body_spec.collider.bounding_box(mob_pos);
                         let avoid_ocelot = perception.nearest_threat(
                             AvoidSpecies::Ocelot,
                             &self.entities,
                             &dim_id,
+                            mob_box,
                             mob_pos,
                             6.0,
                             &mut feline_visible,
@@ -2692,6 +2706,7 @@ impl ServerLevel {
                             AvoidSpecies::Cat,
                             &self.entities,
                             &dim_id,
+                            mob_box,
                             mob_pos,
                             6.0,
                             &mut feline_visible,
@@ -2720,13 +2735,21 @@ impl ServerLevel {
                 let bright = daylight && !self.has_sun_protection(mob_id);
                 let (avoid_wolf, shelter) = if mob_kind == MobKind::Skeleton {
                     let cache = dim_cache.for_dim(&dim_id);
+                    let mob_box = body_spec.collider.bounding_box(mob_pos);
                     let wolf = perception.nearest_threat(
                         AvoidSpecies::Wolf,
                         &self.entities,
                         &dim_id,
+                        mob_box,
                         mob_pos,
                         6.,
-                        |id, p| mob_has_line_of_sight_cached(cache, eye, self.target_eye(id, p)),
+                        |id, p| {
+                            !self.ai_allies(mob_id, id)
+                                && self.mob_can_attack(mob_kind, id)
+                                && sensing.has_line_of_sight(id, || {
+                                    mob_has_line_of_sight_cached(cache, eye, self.target_eye(id, p))
+                                })
+                        },
                     );
                     let shelter = if full_ai {
                         if self.mob_is_goal_running(mob_id, MobGoal::FleeSun) {
@@ -2847,14 +2870,8 @@ impl ServerLevel {
                             0,
                         );
                     }
-                } else if let Some((target, goal)) = action_state.escape {
-                    if self
-                        .entities
-                        .position(target)
-                        .is_some_and(|p| mob_pos.distance_squared(p) < 49.)
-                    {
-                        nav_speed_modifier = 1.2;
-                    }
+                } else if let Some((_, goal, sprinting)) = action_state.escape {
+                    nav_speed_modifier = avoid_speed(sprinting, 1.0, 1.2);
                     self.tick_block_path(
                         mob_handle,
                         goal,
@@ -6111,6 +6128,69 @@ mod navigation_tests {
     }
 
     #[tokio::test]
+    async fn avoidance_replays_patched_paper() {
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        for x in -1..=1 {
+            for z in -1..=1 {
+                chunks.get_or_load_chunk(ChunkPos::new(x, z)).await.unwrap();
+            }
+        }
+        let mut cache = OwnedChunkReadCache::new(chunks);
+        let mob_pos = Vec3::new(0.5, -48.0, 0.5);
+        let mob_box = Collider::new(0.6, 1.7).bounding_box(mob_pos);
+        let scan = crate::core::Aabb {
+            min_x: mob_box.min_x - 6.0,
+            min_y: mob_box.min_y - 3.0,
+            min_z: mob_box.min_z - 6.0,
+            max_x: mob_box.max_x + 6.0,
+            max_y: mob_box.max_y + 3.0,
+            max_z: mob_box.max_z + 6.0,
+        };
+        let threat_collider = Collider::new(0.6, 0.7);
+        for row in include_str!("../../../tests/fixtures/ai/avoidance.txt").lines() {
+            let v: Vec<_> = row.split_whitespace().collect();
+            let threat = Vec3::new(
+                v[0].parse().unwrap(),
+                -48.0 + v[1].parse::<f64>().unwrap(),
+                0.5,
+            );
+            let expected_seed: i32 = v[2].parse().unwrap();
+            let expected_use: bool = v[3].parse().unwrap();
+            let visible = scan.intersects(&threat_collider.bounding_box(threat))
+                && mob_pos.distance_squared(threat) <= 36.0;
+            let mut hit_seed = -1;
+            if visible {
+                let query = GroundQuery {
+                    kind: MobKind::Creeper,
+                    pos: mob_pos,
+                    day_time: 18000,
+                    ambient_light: 0.0,
+                };
+                for s in 1..=10 {
+                    let mut rng = LegacyRandomSource::new(s);
+                    if escape_ground(&mut cache, query, threat, &mut rng, (0.0, 16.0), false)
+                        .is_some()
+                    {
+                        hit_seed = s as i32;
+                        break;
+                    }
+                }
+            }
+            assert_eq!(hit_seed, expected_seed, "{row}");
+            assert_eq!(hit_seed >= 0, expected_use, "{row}");
+            if expected_use {
+                assert_eq!(avoid_speed(false, 1.0, 1.2), v[4].parse::<f64>().unwrap());
+                for (i, dist) in [6.99_f64, 7.0, 7.01].into_iter().enumerate() {
+                    let speed = avoid_speed(avoid_sprints(dist * dist), 1.0, 1.2);
+                    assert_eq!(speed, v[5 + i].parse::<f64>().unwrap(), "{row}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn stroll_positions_replay_patched_paper() {
         let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
             SuperflatGenerator::default(),
@@ -6691,6 +6771,14 @@ impl ServerLevel {
             }
         }
     }
+}
+
+fn avoid_sprints(distance_squared: f64) -> bool {
+    distance_squared < 49.0
+}
+
+fn avoid_speed(sprinting: bool, walk: f64, sprint: f64) -> f64 {
+    if sprinting { sprint } else { walk }
 }
 
 fn find_shade(

@@ -6921,3 +6921,80 @@ async fn pig_can_stroll_with_a_passive_rider_until_the_rider_takes_control() {
     assert!(!level.mob_is_goal_running(pig, MobGoal::RandomStroll));
     assert!(level.mob_path(pig).unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a4_avoid_entity_enforces_aabb_teams_and_sprint_threshold() {
+    use zcraft::entity::AvoidSpecies;
+    use zcraft::server::level::{CollisionRule, CollisionTeam};
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    for x in -1..=1 {
+        for z in -1..=1 {
+            level
+                .chunks
+                .get_or_load_chunk(ChunkPos::new(x, z))
+                .await
+                .unwrap();
+        }
+    }
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -44.0, 8.5), None, None, false);
+
+    let skeleton = level
+        .spawn_mob(MobKind::Skeleton, Vec3::new(8.5, -48.0, 8.5))
+        .unwrap();
+    let wolf = level
+        .spawn_mob(MobKind::Wolf, Vec3::new(5.5, -48.0, 8.5))
+        .unwrap();
+    level.set_mob_no_ai(wolf, true);
+    level.remove_mob_goal(skeleton, MobGoal::RandomStroll);
+    let avoid_wolf = MobGoal::AvoidEntity(AvoidSpecies::Wolf);
+
+    // Same team: TargetingConditions.forCombat() rejects allied wolves.
+    let team = CollisionTeam {
+        id: 7,
+        rule: CollisionRule::Always,
+    };
+    assert!(level.set_entity_team(skeleton, Some(team)));
+    assert!(level.set_entity_team(wolf, Some(team)));
+    for _ in 0..40 {
+        level.tick().await;
+        assert!(!level.mob_is_goal_running(skeleton, avoid_wolf));
+    }
+    level.set_entity_team(wolf, None);
+
+    // Vertically outside skeleton AABB (height 1.99) inflated by 3.0 -> max_y = -43.01.
+    // At y = -42.9, 3D distance is 5.1 <= 6.0, but boxes do not intersect.
+    level.set_entity_position(wolf, Vec3::new(8.5, -42.9, 8.5));
+    for _ in 0..40 {
+        level.tick().await;
+        assert!(!level.mob_is_goal_running(skeleton, avoid_wolf));
+    }
+
+    // Back at ground level behind a stone wall: blocked by line of sight.
+    level.set_entity_position(wolf, Vec3::new(5.5, -48.0, 8.5));
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    for y in -48..=-46 {
+        level.set_world_block(BlockPos::new(7, y, 8), stone).await;
+    }
+    for _ in 0..40 {
+        level.tick().await;
+        assert!(!level.mob_is_goal_running(skeleton, avoid_wolf));
+    }
+
+    // Clear the wall: skeleton acquires and flees the wolf.
+    for y in -48..=-46 {
+        level.set_world_block(BlockPos::new(7, y, 8), 0).await;
+    }
+    for _ in 0..120 {
+        level.tick().await;
+        if level.mob_is_goal_running(skeleton, avoid_wolf) {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(skeleton, avoid_wolf));
+    assert!(!level.mob_path(skeleton).unwrap().is_empty());
+}

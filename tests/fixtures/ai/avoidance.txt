@@ -1,0 +1,5 @@
+4.5 0.0 2 true 1.0 1.2 1.0 1.0 true false false
+0.5 4.71 -1 false
+0.5 4.69 2 true 1.0 1.2 1.0 1.0 true false false
+6.51 0.0 -1 false
+6.5 0.0 2 true 1.0 1.2 1.0 1.0 true false false

@@ -13,6 +13,7 @@ import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.ai.Brain;
 import net.minecraft.world.entity.ai.control.JumpControl;
 import net.minecraft.world.entity.ai.control.LookControl;
+import net.minecraft.world.entity.ai.goal.AvoidEntityGoal;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
 import net.minecraft.world.entity.ai.goal.BreedGoal;
 import net.minecraft.world.entity.ai.goal.TemptGoal;
@@ -443,6 +444,111 @@ public class AiRuntimeTrace {
         return lines.toString();
     }
 
+    static class AvoidNavigation extends ParentNavigation {
+        boolean allowPath = true;
+        boolean done = false;
+        double speed;
+        public Path createPath(BlockPos pos, int reach) {
+            return allowPath ? new Path(List.of(new Node(pos.getX(), pos.getY(), pos.getZ())), pos, true) : null;
+        }
+        public boolean moveTo(Path path, double speed) {
+            this.speed = speed;
+            this.done = false;
+            return path != null;
+        }
+        public void setSpeedModifier(double speed) { this.speed = speed; }
+        public boolean isDone() { return done; }
+    }
+
+    static class AvoidMeadow extends Meadow {
+        List<Mob> threats = List.of();
+        public <T extends Entity> List<T> getEntitiesOfClass(Class<T> type, AABB box, java.util.function.Predicate<? super T> pred) {
+            var out = new ArrayList<T>();
+            for (var entity : threats) {
+                if (type.isInstance(entity) && box.intersects(entity.getBoundingBox()) && pred.test(type.cast(entity))) {
+                    out.add(type.cast(entity));
+                }
+            }
+            return out;
+        }
+    }
+
+    static class Avoider extends Walker {
+        Sensing sight;
+        public Sensing getSensing() { return sight; }
+        public boolean canAttack(LivingEntity target) { return target.isAlive(); }
+        protected boolean considersEntityAsAlly(Entity entity) { return false; }
+    }
+
+    static class Threat extends Mob {
+        Threat() { super(null, null); }
+        boolean alive = true;
+        public boolean isAlive() { return alive; }
+        public boolean canBeSeenByAnyone() { return alive; }
+        public double getVisibilityPercent(ServerLevel level, Entity targeter) { return 1.0; }
+        protected boolean considersEntityAsAlly(Entity entity) { return false; }
+    }
+
+    static String avoidance() throws Exception {
+        var level = fixture(AvoidMeadow.class);
+        var mob = fixture(Avoider.class);
+        var nav = fixture(AvoidNavigation.class);
+        mob.navigation = nav;
+        mob.sight = new Sensing(mob) {
+            public boolean hasLineOfSight(Entity target) { return true; }
+        };
+        set(PathNavigation.class, nav, "level", level);
+        set(Entity.class, mob, "level", level);
+        set(Entity.class, mob, "position", new Vec3(0.5, 0, 0.5));
+        set(Entity.class, mob, "bb", EntityDimensions.scalable(0.6f, 1.7f).makeBoundingBox(new Vec3(0.5, 0, 0.5)));
+        var threat = fixture(Threat.class);
+        threat.alive = true;
+        set(Entity.class, threat, "level", level);
+        level.threats = List.of(threat);
+        var lines = new StringBuilder();
+        for (double[] pos : new double[][]{
+            {4.5, 0, 0.5},
+            {0.5, 4.71, 0.5},
+            {0.5, 4.69, 0.5},
+            {6.51, 0, 0.5},
+            {6.5, 0, 0.5},
+        }) {
+            var tp = new Vec3(pos[0], pos[1], pos[2]);
+            set(Entity.class, threat, "position", tp);
+            set(Entity.class, threat, "bb", EntityDimensions.scalable(0.6f, 0.7f).makeBoundingBox(tp));
+            // Seed 3 hits y=0 on the flat meadow in DefaultRandomPos.getPosAway.
+            int hitSeed = -1;
+            var goal = new AvoidEntityGoal<>(mob, Mob.class, 6.0f, 1.0, 1.2);
+            for (int s : new int[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}) {
+                mob.random = RandomSource.create(s);
+                nav.allowPath = true;
+                if (goal.canUse()) { hitSeed = s; break; }
+            }
+            boolean use = hitSeed >= 0;
+            lines.append(pos[0] + " " + pos[1] + " " + hitSeed + " " + use);
+            if (use) {
+                goal.start();
+                lines.append(" " + nav.speed);
+                for (double dist : new double[]{6.99, 7.0, 7.01}) {
+                    set(Entity.class, threat, "position", new Vec3(0.5 + dist, 0, 0.5));
+                    goal.tick();
+                    lines.append(" " + nav.speed);
+                }
+                nav.done = false;
+                lines.append(" " + goal.canContinueToUse());
+                nav.done = true;
+                lines.append(" " + goal.canContinueToUse());
+                goal.stop();
+                mob.random = RandomSource.create(hitSeed);
+                set(Entity.class, threat, "position", tp);
+                nav.allowPath = false;
+                lines.append(" " + goal.canUse());
+            }
+            lines.append("\n");
+        }
+        return lines.toString();
+    }
+
     static String grazing() throws Exception {
         var pasture = fixture(Pasture.class);
         var mob = fixture(Grazer.class);
@@ -708,6 +814,7 @@ public class AiRuntimeTrace {
         }, 0.6f, 1.8f, -46, false);
         Files.writeString(dir.resolve("panic.txt"), panic());
         Files.writeString(dir.resolve("strolling.txt"), strolling());
+        Files.writeString(dir.resolve("avoidance.txt"), avoidance());
         Files.writeString(dir.resolve("terrain.txt"), lines);
     }
 }
