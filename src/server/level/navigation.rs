@@ -442,7 +442,11 @@ fn fly_static_path_type(cache: &mut OwnedChunkReadCache, mob_pos: BlockPos, pos:
 }
 
 /// Paper `WalkNodeEvaluator.getPathTypeStatic` + `AmphibiousNodeEvaluator.getPathType`.
-fn static_path_type(cache: &mut OwnedChunkReadCache, nav: NavigationKind, pos: BlockPos) -> u8 {
+pub(super) fn static_path_type(
+    cache: &mut OwnedChunkReadCache,
+    nav: NavigationKind,
+    pos: BlockPos,
+) -> u8 {
     let block_pt = raw_path_type(cache, pos);
     if nav == NavigationKind::Amphibious && block_pt == pt::WATER {
         for (dx, dy, dz) in ALL_DIRS {

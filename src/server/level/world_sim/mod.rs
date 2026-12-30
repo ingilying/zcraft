@@ -192,6 +192,23 @@ impl OwnedChunkReadCache {
         )
     }
 
+    pub(in crate::server::level) fn contains_height(&mut self, pos: BlockPos) -> bool {
+        self.chunk_handle(pos.chunk_pos()).is_some_and(|handle| {
+            let chunk = handle.read().expect("chunk lock poisoned");
+            (chunk.min_y()..chunk.max_y()).contains(&pos.y)
+        })
+    }
+
+    pub(in crate::server::level) fn block_light(&mut self, pos: BlockPos) -> u8 {
+        self.chunk_handle(pos.chunk_pos()).map_or(0, |handle| {
+            handle.read().expect("chunk lock poisoned").block_light_at(
+                pos.x as usize,
+                pos.y,
+                pos.z as usize,
+            )
+        })
+    }
+
     #[inline]
     pub(in crate::server::level) fn get_sky_light(&mut self, pos: BlockPos) -> u8 {
         let Some(handle) = self.chunk_handle(pos.chunk_pos()) else {

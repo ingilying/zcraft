@@ -29,6 +29,7 @@ import net.minecraft.world.entity.ai.goal.RandomLookAroundGoal;
 import net.minecraft.world.entity.ai.goal.WaterAvoidingRandomStrollGoal;
 import net.minecraft.world.entity.ai.goal.FollowParentGoal;
 import net.minecraft.world.entity.ai.navigation.GroundPathNavigation;
+import net.minecraft.world.entity.ai.navigation.PathNavigation;
 import net.minecraft.world.entity.animal.cow.Cow;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.level.material.Fluid;
@@ -386,6 +387,62 @@ public class AiRuntimeTrace {
         return lines.toString();
     }
 
+    static class Meadow extends Pasture {
+        boolean empty;
+        public int getMinY() { return -64; }
+        public int getHeight() { return 384; }
+        public int getMaxY() { return 319; }
+        public boolean isOutsideBuildHeight(int y) { return y < getMinY() || y > getMaxY(); }
+        public PathTypeCache getPathTypeCache() { return FLAT; }
+        static final PathTypeCache FLAT = new PathTypeCache() {
+            public PathType getOrCompute(net.minecraft.world.level.BlockGetter level, BlockPos pos) {
+                return level.getBlockState(pos).isAir() ? PathType.OPEN : PathType.BLOCKED;
+            }
+        };
+        public net.minecraft.world.level.material.FluidState getFluidState(BlockPos pos) {
+            return getBlockState(pos).getFluidState();
+        }
+        public net.minecraft.world.level.block.state.BlockState getBlockState(BlockPos pos) {
+            return (!empty && pos.getY() < 0 ? Blocks.DIRT : Blocks.AIR).defaultBlockState();
+        }
+    }
+
+    static class Walker extends Grazer {
+        boolean wet;
+        public boolean isInWater() { return wet; }
+        public boolean hasHome() { return false; }
+        public float getWalkTargetValue(BlockPos pos) { return 0; }
+        public float getPathfindingMalus(PathType type) { return type.getMalus(); }
+    }
+
+    static class Stroll extends WaterAvoidingRandomStrollGoal {
+        Stroll(Walker mob) { super(mob, 1.0); }
+        public Vec3 sample() { return getPosition(); }
+    }
+
+    static String strolling() throws Exception {
+        var level = fixture(Meadow.class);
+        var mob = fixture(Walker.class);
+        mob.navigation = fixture(ParentNavigation.class);
+        set(PathNavigation.class, mob.navigation, "level", level);
+        set(Entity.class, mob, "level", level);
+        set(Entity.class, mob, "position", new Vec3(0.5, 0, 0.5));
+        var goal = new Stroll(mob);
+        var lines = new StringBuilder();
+        for (int seed : new int[]{1, 2, 3, 4, 42, 73, 586, 1000, 5184}) {
+            for (int mode = 0; mode < 3; mode++) {
+                level.empty = mode == 2;
+                mob.wet = mode != 0;
+                mob.random = RandomSource.create(seed);
+                var pos = goal.sample();
+                lines.append(seed + " " + mode + " " + mob.random.nextInt(1000000));
+                if (pos != null) lines.append(" " + pos.x + " " + pos.y + " " + pos.z);
+                lines.append("\n");
+            }
+        }
+        return lines.toString();
+    }
+
     static String grazing() throws Exception {
         var pasture = fixture(Pasture.class);
         var mob = fixture(Grazer.class);
@@ -650,6 +707,7 @@ public class AiRuntimeTrace {
             }
         }, 0.6f, 1.8f, -46, false);
         Files.writeString(dir.resolve("panic.txt"), panic());
+        Files.writeString(dir.resolve("strolling.txt"), strolling());
         Files.writeString(dir.resolve("terrain.txt"), lines);
     }
 }

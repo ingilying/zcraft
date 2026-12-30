@@ -1541,19 +1541,20 @@ impl ServerLevel {
                         }) else {
                             return false;
                         };
-                        let Some(collider) = self.entities.get_comp::<Collider>(id) else {
-                            return false;
-                        };
                         let mut cache =
                             OwnedChunkReadCache::new(self.chunks_for_dimension(inputs.dim));
-                        let body = NavigationBody {
-                            kind,
-                            collider: *collider,
-                        };
+                        let ambient_light = self
+                            .dimensions
+                            .get(inputs.dim)
+                            .map_or(0.0, |d| d.dimension_type.ambient_light);
                         let Some(goal) = escape_ground(
                             &mut cache,
-                            body,
-                            inputs.pos,
+                            GroundQuery {
+                                kind,
+                                pos: inputs.pos,
+                                day_time: self.day_time,
+                                ambient_light,
+                            },
                             threat,
                             &mut rng.borrow_mut(),
                             (0., 16.),
@@ -1586,9 +1587,6 @@ impl ServerLevel {
                         }) {
                             return false;
                         }
-                        let Some(collider) = self.entities.get_comp::<Collider>(id) else {
-                            return false;
-                        };
                         let mut cache =
                             OwnedChunkReadCache::new(self.chunks_for_dimension(inputs.dim));
                         let origin = inputs.pos.block_pos();
@@ -1607,14 +1605,19 @@ impl ServerLevel {
                         } else {
                             None
                         };
+                        let ambient_light = self
+                            .dimensions
+                            .get(inputs.dim)
+                            .map_or(0.0, |d| d.dimension_type.ambient_light);
                         let goal = water.or_else(|| {
                             random_ground(
                                 &mut cache,
-                                NavigationBody {
+                                GroundQuery {
                                     kind,
-                                    collider: *collider,
+                                    pos: inputs.pos,
+                                    day_time: self.day_time,
+                                    ambient_light,
                                 },
-                                inputs.pos,
                                 &mut rng.borrow_mut(),
                                 5,
                                 4,
@@ -1635,12 +1638,9 @@ impl ServerLevel {
                                 .is_some_and(|d| if running { d > 4.0 } else { d >= 100.0 })
                     }
                     MobGoal::RandomStroll if farm_or_hostile => {
-                        if inputs.is_sitting
-                            || self
-                                .entities
-                                .get_comp::<MobMount>(id)
-                                .is_some_and(|mount| mount.passenger_id.is_some())
-                        {
+                        // Controlling passengers already disable MOVE in
+                        // refresh_mob_control_flags. A passive rider may stay aboard.
+                        if inputs.is_sitting {
                             return false;
                         }
                         if running {
@@ -1650,7 +1650,7 @@ impl ServerLevel {
                                         |nav| !nav.is_done() || nav.delayed_recompute,
                                     ));
                         }
-                        if parent.is_some() || !try_stroll(&mut rng.borrow_mut(), no_action) {
+                        if !try_stroll(&mut rng.borrow_mut(), no_action) {
                             return false;
                         }
                         let Some(collider) = self.entities.get_comp::<Collider>(id) else {
@@ -1666,15 +1666,20 @@ impl ServerLevel {
                             cache.get_block(p)
                         })
                         .water();
-                        let land = water || rng.borrow_mut().next_f32() >= 0.001;
-                        let goal = random_ground(
+                        let ambient_light = self
+                            .dimensions
+                            .get(inputs.dim)
+                            .map_or(0.0, |d| d.dimension_type.ambient_light);
+                        let goal = stroll_ground(
                             &mut cache,
-                            body,
-                            inputs.pos,
+                            GroundQuery {
+                                kind,
+                                pos: inputs.pos,
+                                day_time: self.day_time,
+                                ambient_light,
+                            },
                             &mut rng.borrow_mut(),
-                            if water { 15 } else { 10 },
-                            7,
-                            land,
+                            water,
                         );
                         stroll.set(goal);
                         goal.is_some()
@@ -2924,6 +2929,15 @@ impl ServerLevel {
                             eye,
                             target_eye,
                         );
+                        let query = GroundQuery {
+                            kind: mob_kind,
+                            pos: mob_pos,
+                            day_time: self.day_time,
+                            ambient_light: self
+                                .dimensions
+                                .get(&dim_id)
+                                .map_or(0.0, |d| d.dimension_type.ambient_light),
+                        };
                         let (away, hit) = self.spear_step(
                             mob_id,
                             target_id,
@@ -2933,8 +2947,7 @@ impl ServerLevel {
                             |radius| {
                                 escape_ground(
                                     dim_cache.for_dim(&dim_id),
-                                    body_spec,
-                                    mob_pos,
+                                    query,
                                     target_pos,
                                     &mut target_random,
                                     radius,
@@ -3132,10 +3145,62 @@ impl ServerLevel {
                     }
                     let active_goal = action_state.idle_goal;
                     let idle_target = action_state.idle_target;
+                    let stroll_goal = (active_goal == Some(MobGoal::RandomStroll))
+                        .then_some(action_state.stroll)
+                        .flatten();
+                    if let Some(goal) = stroll_goal {
+                        nav_speed_modifier = if mob_kind == MobKind::Creeper {
+                            0.8
+                        } else {
+                            1.0
+                        };
+                        let mut issue_stroll_path = false;
+                        if let Some(idle) = self
+                            .entities
+                            .query_handle_mut::<&mut crate::entity::components::IdleLook>(
+                                mob_handle,
+                            )
+                        {
+                            if !idle.admitted {
+                                if full_ai {
+                                    idle.admitted = self.stroll_queue.admit(
+                                        mob_handle,
+                                        &dim_id,
+                                        RequestKey::Stroll,
+                                    );
+                                    issue_stroll_path = idle.admitted;
+                                } else {
+                                    self.stroll_queue.renew(
+                                        mob_handle,
+                                        &dim_id,
+                                        RequestKey::Stroll,
+                                    );
+                                }
+                            } else if self
+                                .entities
+                                .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                                .is_some_and(|nav| {
+                                    nav.delayed_recompute && nav.target_pos == Some(goal)
+                                })
+                            {
+                                issue_stroll_path = true;
+                            }
+                        }
+                        if issue_stroll_path {
+                            self.tick_block_path(
+                                mob_handle,
+                                goal,
+                                &dim_id,
+                                dim_cache.for_dim(&dim_id),
+                                nav_eval,
+                                full_ai,
+                                1,
+                            );
+                        }
+                    }
                     if let Some(parent) = action_state.parent
                         && matches!(active_goal, None | Some(MobGoal::RandomStroll))
                     {
-                        nav_speed_modifier = parent_speed(mob_kind);
                         if full_ai {
                             self.tick_follow_parent(
                                 mob_handle,
@@ -3151,48 +3216,16 @@ impl ServerLevel {
                                 RequestKey::FollowParent(parent),
                             );
                         }
-                    } else if active_goal == Some(MobGoal::RandomStroll)
-                        && let Some(goal) = action_state.stroll
-                    {
-                        nav_speed_modifier = if mob_kind == MobKind::Creeper {
-                            0.8
-                        } else {
-                            1.0
-                        };
-                        if let Some(idle) = self
+                        if let Some(speed) = self
                             .entities
-                            .query_handle_mut::<&mut crate::entity::components::IdleLook>(
-                                mob_handle,
-                            )
+                            .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                            .and_then(|nav| nav.path_speed_modifier)
                         {
-                            if !idle.admitted {
-                                if full_ai {
-                                    idle.admitted = self.stroll_queue.admit(
-                                        mob_handle,
-                                        &dim_id,
-                                        RequestKey::Stroll,
-                                    );
-                                } else {
-                                    self.stroll_queue.renew(
-                                        mob_handle,
-                                        &dim_id,
-                                        RequestKey::Stroll,
-                                    );
-                                }
-                            }
-                            if idle.admitted {
-                                self.tick_block_path(
-                                    mob_handle,
-                                    goal,
-                                    &dim_id,
-                                    dim_cache.for_dim(&dim_id),
-                                    nav_eval,
-                                    full_ai,
-                                    0,
-                                );
-                            }
+                            nav_speed_modifier = f64::from(speed);
+                        } else if stroll_goal.is_none() {
+                            nav_speed_modifier = parent_speed(mob_kind);
                         }
-                    } else if active_goal == Some(MobGoal::RandomStroll) {
+                    } else if active_goal == Some(MobGoal::RandomStroll) && stroll_goal.is_none() {
                         is_stroll_path = true;
                         nav_speed_modifier = 0.75;
                         if let Some(nav) = self
@@ -6028,6 +6061,94 @@ mod navigation_tests {
         }
     }
 
+    #[tokio::test]
+    async fn ground_candidates_rank_grass_and_local_light() {
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        let handle = chunks.get_or_load_chunk(ChunkPos::ZERO).await.unwrap();
+        let regs = GameRegistries::global();
+        {
+            let mut chunk = handle.write().unwrap();
+            for x in [4, 5] {
+                chunk.set_block(x, -49, 4, regs.block_state_id("minecraft:dirt").unwrap());
+            }
+            chunk.set_block(
+                6,
+                -49,
+                4,
+                regs.block_state_id("minecraft:grass_block").unwrap(),
+            );
+            chunk.set_block(
+                7,
+                -49,
+                4,
+                regs.block_state_id("minecraft:mycelium").unwrap(),
+            );
+            chunk.reset_light_layers();
+            chunk.set_block_light_at(5, -48, 4, 14);
+        }
+        let mut cache = OwnedChunkReadCache::new(chunks);
+        let mut select = |kind, dx: &[i32]| {
+            let query = GroundQuery {
+                kind,
+                pos: Vec3::new(3.5, -48., 4.5),
+                day_time: 18000,
+                ambient_light: 0.0,
+            };
+            let mut offsets = dx.iter();
+            sample_ground(&mut cache, query, true, || {
+                offsets.next().map(|&x| (x, 0, 0))
+            })
+            .unwrap()
+            .x
+        };
+        assert_eq!(select(MobKind::Cow, &[1, 2]), 5);
+        assert_eq!(select(MobKind::Cow, &[1, 2, 3]), 6);
+        assert_eq!(select(crate::entity::ai::MOOSHROOM, &[1, 2, 3]), 5);
+        assert_eq!(select(crate::entity::ai::MOOSHROOM, &[1, 2, 3, 4]), 7);
+        assert_eq!(select(MobKind::Skeleton, &[2, 1]), 4);
+    }
+
+    #[tokio::test]
+    async fn stroll_positions_replay_patched_paper() {
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        for x in -1..=0 {
+            for z in -1..=0 {
+                chunks.get_or_load_chunk(ChunkPos::new(x, z)).await.unwrap();
+            }
+        }
+        let mut cache = OwnedChunkReadCache::new(chunks);
+        for row in include_str!("../../../tests/fixtures/ai/strolling.txt").lines() {
+            let v: Vec<_> = row.split_whitespace().collect();
+            let mut rng = LegacyRandomSource::new(v[0].parse().unwrap());
+            let y = if v[1] == "2" { 80. } else { -48. };
+            let query = GroundQuery {
+                kind: MobKind::Cow,
+                pos: Vec3::new(0.5, y, 0.5),
+                day_time: 6000,
+                ambient_light: 0.0,
+            };
+            let selected = stroll_ground(&mut cache, query, &mut rng, v[1] != "0");
+            let expected = (v.len() > 3).then(|| {
+                Vec3::new(
+                    v[3].parse().unwrap(),
+                    y + v[4].parse::<f64>().unwrap(),
+                    v[5].parse().unwrap(),
+                )
+                .block_pos()
+            });
+            assert_eq!(selected, expected, "{row}");
+            assert_eq!(
+                rng.next_u32_bounded(1000000),
+                v[2].parse::<u32>().unwrap(),
+                "{row}"
+            );
+        }
+    }
+
     #[test]
     fn panic_replays_patched_paper() {
         let ponds: [&[(i32, i32, i32)]; 5] = [
@@ -6594,18 +6715,65 @@ fn find_shade(
     None
 }
 
-// Paper RandomPos samples ten offsets. Check collision and support against loaded
-// terrain before admitting a path search. An animal prefers grass over bare soil.
+#[derive(Clone, Copy)]
+struct GroundQuery {
+    kind: MobKind,
+    pos: Vec3,
+    day_time: i64,
+    ambient_light: f32,
+}
+
+fn light_level_magic_value(light: u8, ambient_light: f32) -> f32 {
+    let v = f32::from(light) / 15.0;
+    let curved = v / (4.0 - 3.0 * v);
+    curved + ambient_light * (1.0 - curved)
+}
+
+fn walk_target_value(kind: MobKind, below_block: u32, light: u8, ambient_light: f32) -> f32 {
+    let light_cost = light_level_magic_value(light, ambient_light) - 0.5;
+    if kind.is_hostile() {
+        return -light_cost;
+    }
+    let below_name = GameRegistries::global().block_name_static_from_state(below_block);
+    if kind == crate::entity::ai::MOOSHROOM {
+        if below_name == Some("minecraft:mycelium") {
+            10.0
+        } else {
+            light_cost
+        }
+    } else if below_name == Some("minecraft:grass_block") {
+        10.0
+    } else {
+        light_cost
+    }
+}
+
+fn stroll_ground(
+    cache: &mut OwnedChunkReadCache,
+    query: GroundQuery,
+    rng: &mut LegacyRandomSource,
+    water: bool,
+) -> Option<BlockPos> {
+    // WaterAvoidingRandomStrollGoal skips the probability draw in water.
+    if water {
+        if let Some(p) = random_ground(cache, query, rng, 15, 7, true) {
+            return Some(p);
+        }
+        return random_ground(cache, query, rng, 10, 7, false);
+    }
+    let land = rng.next_f32() >= 0.001;
+    random_ground(cache, query, rng, 10, 7, land)
+}
+
 fn random_ground(
     cache: &mut OwnedChunkReadCache,
-    body: NavigationBody,
-    pos: Vec3,
+    query: GroundQuery,
     rng: &mut LegacyRandomSource,
     radius: i32,
     height: i32,
     land: bool,
 ) -> Option<BlockPos> {
-    sample_ground(cache, body, pos, height, land, || {
+    sample_ground(cache, query, land, || {
         let mut draw = |r: i32| rng.next_u32_bounded((2 * r + 1) as u32) as i32 - r;
         Some((draw(radius), draw(height), draw(radius)))
     })
@@ -6637,22 +6805,19 @@ fn escape_direction(
 
 fn escape_ground(
     cache: &mut OwnedChunkReadCache,
-    body: NavigationBody,
-    pos: Vec3,
+    query: GroundQuery,
     threat: Vec3,
     rng: &mut LegacyRandomSource,
     radius: (f64, f64),
     land: bool,
 ) -> Option<BlockPos> {
+    let pos = query.pos;
     let (mut dx, mut dz) = (pos.x - threat.x, pos.z - threat.z);
     if land && pos.distance_squared(threat) == 0. {
         dx = f64::from(rng.next_f64() as f32) - 0.5;
         dz = f64::from(rng.next_f64() as f32) - 0.5;
     }
-    sample_ground(cache, body, pos, 7, land, || {
-        escape_direction(rng, dx, dz, radius)
-    })
-    .filter(|p| {
+    sample_ground(cache, query, land, || escape_direction(rng, dx, dz, radius)).filter(|p| {
         land || Vec3::new(p.x as f64 + 0.5, p.y as f64, p.z as f64 + 0.5).distance_squared(threat)
             >= pos.distance_squared(threat)
     })
@@ -6660,49 +6825,43 @@ fn escape_ground(
 
 fn sample_ground(
     cache: &mut OwnedChunkReadCache,
-    body: NavigationBody,
-    pos: Vec3,
-    height: i32,
+    query: GroundQuery,
     land: bool,
     mut draw: impl FnMut() -> Option<(i32, i32, i32)>,
 ) -> Option<BlockPos> {
+    let table = crate::world::BlockLightTable::global();
     let mut best = None;
-    let mut weight = f64::NEG_INFINITY;
+    let mut weight = f32::NEG_INFINITY;
     for _ in 0..10 {
         let Some((dx, dy, dz)) = draw() else { continue };
-        if dx == 0 && dz == 0 {
-            continue;
-        }
-        let mut p = pos.block_pos().offset(dx, dy, dz);
-        if !cache.is_loaded(p.chunk_pos()) {
+        let mut p = query.pos.block_pos().offset(dx, dy, dz);
+        // PathNavigation.isStableDestination runs before LandRandomPos lifts
+        // a point out of solid blocks. DefaultRandomPos does not lift it.
+        if !cache.contains_height(p) || !table.is_solid_render(cache.get_block(p.offset(0, -1, 0)))
+        {
             continue;
         }
         if land {
-            while p.y < pos.block_pos().y + height
-                && !BlockCollisionTable::global()
-                    .boxes(cache.get_block(p))
-                    .is_empty()
-            {
+            while table.is_solid(cache.get_block(p)) && cache.contains_height(p) {
                 p = p.offset(0, 1, 0);
             }
+            if crate::entity::physics::is_water(cache.get_block(p)) {
+                continue;
+            }
         }
-        let Some(state) = mob_can_occupy_feet_cached(cache, body, p) else {
-            continue;
-        };
-        if land && crate::entity::physics::is_water(state) {
+        let nav = navigation_kind(query.kind);
+        let path_type = super::navigation::static_path_type(cache, nav, p);
+        if super::navigation::mob_path_malus(query.kind, nav, path_type) != 0. {
             continue;
         }
-        let below = cache.get_block(p.offset(0, -1, 0));
-        let light = f64::from(cache.get_sky_light(p)) / 15.;
-        let score = if body.kind.is_hostile() {
-            -light
-        } else if GameRegistries::global().block_name_static_from_state(below)
-            == Some("minecraft:grass_block")
-        {
-            10.
-        } else {
-            light
-        };
+        let light =
+            effective_sky_light(cache.get_sky_light(p), query.day_time).max(cache.block_light(p));
+        let score = walk_target_value(
+            query.kind,
+            cache.get_block(p.offset(0, -1, 0)),
+            light,
+            query.ambient_light,
+        );
         if score > weight {
             weight = score;
             best = Some(p);

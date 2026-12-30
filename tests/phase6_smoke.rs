@@ -6889,3 +6889,35 @@ async fn a4_panic_uses_damage_tags_and_keeps_the_admitted_destination() {
         );
     }
 }
+
+#[tokio::test]
+async fn pig_can_stroll_with_a_passive_rider_until_the_rider_takes_control() {
+    let (mut level, _rx) = zombie_scene("Rider").await;
+    let pos = Vec3::new(7.5, -48., 7.5);
+    level.set_entity_transform(1, pos, None, None, true);
+    let pig = level.spawn_mob(MobKind::Pig, pos).unwrap();
+    assert!(level.mount_entity(1, pig));
+    for _ in 0..1200 {
+        level.tick().await;
+        if level.mob_is_goal_running(pig, MobGoal::RandomStroll)
+            && !level.mob_path(pig).unwrap().is_empty()
+        {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(pig, MobGoal::RandomStroll));
+    assert!(!level.mob_path(pig).unwrap().is_empty());
+    level
+        .with_player_mut(1, |p| {
+            p.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:carrot_on_a_stick", 1).unwrap(),
+            )
+        })
+        .unwrap();
+    for _ in 0..2 {
+        level.tick().await;
+    }
+    assert!(!level.mob_is_goal_running(pig, MobGoal::RandomStroll));
+    assert!(level.mob_path(pig).unwrap().is_empty());
+}
