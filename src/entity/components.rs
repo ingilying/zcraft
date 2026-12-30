@@ -987,6 +987,14 @@ pub(crate) struct ZombieGoals {
     pub scan_delay: u16,
     pub home: Option<BlockPos>,
     pub visited: [Option<BlockPos>; 15],
-    pub spear_ticks: u16,
-    pub retreat: Option<Vec3>,
+    pub spear: SpearEngagement,
+}
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct SpearEngagement {
+    pub passes: u16,
+    pub use_ticks: u16,
+    pub fleeing: u8,
+    pub retreat: Option<BlockPos>,
+    pub done: bool,
 }

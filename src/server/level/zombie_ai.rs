@@ -5,8 +5,9 @@ use super::{
 };
 use crate::core::{BlockPos, ChunkPos, GameRegistries, Vec3};
 use crate::entity::{
-    EntityId, HandEquipment, MemoryModuleType, MemoryValue, MobBrain, MobKind, ai::MobGoal,
-    components::ZombieGoals,
+    EntityId, HandEquipment, MemoryModuleType, MemoryValue, MobBrain, MobKind,
+    ai::MobGoal,
+    components::{SpearEngagement, ZombieGoals},
 };
 use crate::world::{BlockPathTypeTable, path_type::kind as pt};
 
@@ -16,13 +17,14 @@ pub(super) struct ZombieInputs {
     pub egg: Option<BlockPos>,
     pub home: Option<BlockPos>,
     pub spear: Option<Spear>,
+    pub spear_done: bool,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Spear {
     delay: u16,
     duration: u16,
-    multiplier: f64,
+    multiplier: f32,
 }
 
 fn center(p: BlockPos) -> Vec3 {
@@ -160,6 +162,7 @@ impl ServerLevel {
             door: z.door,
             egg: z.egg,
             home: z.home,
+            spear_done: z.spear.done,
             spear: self
                 .entities
                 .get_comp::<HandEquipment>(id)
@@ -350,8 +353,7 @@ impl ServerLevel {
         z.home = home;
         if !self.mob_is_goal_running(id, MobGoal::SpearUse) {
             let z = self.entities.query_one_mut::<&mut ZombieGoals>(id)?;
-            z.spear_ticks = 0;
-            z.retreat = None;
+            z.spear = Default::default();
         }
         destination
     }
@@ -359,54 +361,102 @@ impl ServerLevel {
     pub(super) fn spear_step(
         &mut self,
         id: EntityId,
-        pos: Vec3,
         target: EntityId,
-        to: Vec3,
         weapon: Spear,
+        full: bool,
         visible: bool,
-    ) -> (Option<Vec3>, Option<f32>) {
-        let d = pos.distance_squared(to).sqrt();
-        let (dx, dz) = (to.x - pos.x, to.z - pos.z);
-        let len = dx.hypot(dz).max(0.001);
+        mut away: impl FnMut((f64, f64)) -> Option<BlockPos>,
+    ) -> (Option<BlockPos>, Option<f32>) {
+        let (Some(pos), Some(to)) = (self.entities.position(id), self.entities.position(target))
+        else {
+            return (None, None);
+        };
+        let distance = pos.distance_squared(to).sqrt();
         let project = |entity| {
-            self.entity_velocity(entity)
-                .map_or(0., |v| (v.x * dx + v.z * dz) * 20. / len)
+            self.entity_velocity(entity).map_or(0., |v| {
+                (v.x * (to.x - pos.x) + v.y * (to.y - pos.y) + v.z * (to.z - pos.z)) * 20.
+                    / distance.max(0.001)
+            })
         };
-        let speed = project(id) - project(target);
-        let Some(z) = self.entities.query_one_mut::<&mut ZombieGoals>(id) else {
+        let speed = (project(id) - project(target)).max(0.);
+        let Some((z, nav)) = self
+            .entities
+            .query_one_mut::<(&mut ZombieGoals, &mut crate::entity::MobNavigation)>(id)
+        else {
             return (None, None);
         };
-        if z.spear_ticks == 0 && d > 10. {
+        let state = &mut z.spear;
+        if state.done || (state.passes == 0 && (!full || distance > 10.)) {
             return (None, None);
         }
-        z.spear_ticks += 1;
-        let elapsed = z.spear_ticks;
         let duration = weapon.delay + weapon.duration;
-        if elapsed > duration + 100 {
-            z.spear_ticks = 0;
-            z.retreat = None;
-            return (None, None);
-        }
-        if elapsed == duration || (d < 2. && z.retreat.is_none()) {
-            let radius = if elapsed >= duration { 10. } else { 6.5 };
-            z.retreat = Some(Vec3::new(
-                to.x - dx / len * radius,
-                pos.y,
-                to.z - dz / len * radius,
-            ));
-        } else if z.retreat.is_some_and(|p| pos.distance_squared(p) < 1.) {
-            z.retreat = None;
-            if elapsed >= duration {
-                z.spear_ticks = 0;
+        if full {
+            let path_done = nav.is_done() && !nav.delayed_recompute;
+            if state.advance(duration) {
+                state.retreat = away(((9. - distance).max(0.), (11. - distance).max(1.)));
+            } else if state.retreat.is_some() && path_done {
+                state.retreat = None;
+                state.done = state.fleeing > 0;
+            } else if state.retreat.is_none() && distance < 2. {
+                state.retreat = away((6. - distance, 7. - distance));
+            }
+            if state.done {
+                state.retreat = None;
+                nav.stop();
             }
         }
-        let damage = (visible
-            && (2.0..=4.5).contains(&d)
-            && elapsed >= weapon.delay
-            && elapsed <= duration
-            && speed >= 0.92)
-            .then(|| MobKind::Zombie.attack_damage() + (speed * weapon.multiplier).floor() as f32);
-        (z.retreat, damage)
+        // KineticWeapon checks contacts on every item-use tick. Goal counters
+        // advance only on full selector passes and can end the charge earlier.
+        if state.fleeing == 0 {
+            state.use_ticks += 1;
+        }
+        let hit = (state.fleeing == 0
+            && visible
+            && (2.0..=4.5).contains(&distance)
+            && (weapon.delay..=duration).contains(&state.use_ticks)
+            && speed >= f64::from(4.6_f32) * f64::from(0.2_f32))
+        .then(|| {
+            MobKind::Zombie.attack_damage() + (speed * f64::from(weapon.multiplier)).floor() as f32
+        });
+        (state.retreat, hit)
+    }
+}
+
+impl SpearEngagement {
+    /// Returns true exactly once, on the pass switching from charge to escape.
+    fn advance(&mut self, duration: u16) -> bool {
+        let mut start = false;
+        if self.fleeing == 0 {
+            self.passes += 1;
+            if self.passes >= duration.div_ceil(2) {
+                self.fleeing = 1;
+                start = true;
+            }
+        }
+        if self.fleeing > 0 {
+            self.fleeing += 1;
+            self.done = self.fleeing > 100_u8.div_ceil(2);
+        }
+        start
+    }
+}
+
+#[test]
+fn spear_counters_replay_patched_paper() {
+    for row in include_str!("../../../tests/fixtures/ai/spear.txt").lines() {
+        let mut numbers = row.split_whitespace().map(|n| n.parse::<u16>().unwrap());
+        let duration = numbers.next().unwrap();
+        let charge = numbers.next().unwrap();
+        let fleeing = numbers.next().unwrap();
+        let mut state = SpearEngagement::default();
+        for pass in 1..=charge + fleeing - 1 {
+            assert_eq!(state.advance(duration), pass == charge, "{row} pass {pass}");
+            assert_eq!(
+                state.done,
+                pass == charge + fleeing - 1,
+                "{row} pass {pass}"
+            );
+        }
     }
 }
 

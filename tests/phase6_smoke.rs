@@ -6594,3 +6594,40 @@ async fn zombie_routes_to_a_closed_door_and_cancels_progress_on_removal() {
     assert_eq!(level.get_world_block(door).await, wood);
     assert!(!level.mob_is_goal_running(id, MobGoal::BreakDoor));
 }
+
+#[tokio::test]
+async fn zombie_spear_repositions_when_too_close_and_yields_on_swap() {
+    let (mut level, _rx) = zombie_scene("Survivor").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    let target = Vec3::new(9.5, -48., 8.5);
+    level.set_entity_transform(1, target, None, None, true);
+    let id = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(8., -48., 8.5))
+        .unwrap();
+    level.set_mob_main_hand(id, ItemStack::from_name("minecraft:iron_spear", 1).unwrap());
+    level.remove_mob_goal(id, MobGoal::RandomStroll);
+    level.ai_budget.max_path_searches = 0;
+    tick_until_target(&mut level, id, 1).await;
+    for _ in 0..6 {
+        level.tick().await;
+    }
+    assert!(level.mob_is_goal_running(id, MobGoal::SpearUse));
+    assert!(level.mob_path(id).unwrap().is_empty());
+    level.ai_budget.max_path_searches = 1;
+    for _ in 0..60 {
+        level.tick().await;
+        let path = level.mob_path(id).unwrap();
+        if let Some(end) = path.last()
+            && (end.x - 9).pow(2) + (end.z - 8).pow(2) > 4
+        {
+            assert_eq!(level.entity_health(1), Some(20.));
+            assert!(level.set_mob_main_hand(id, ItemStack::empty()));
+            assert!(level.mob_path(id).unwrap().is_empty());
+            assert!(!level.mob_is_goal_running(id, MobGoal::SpearUse));
+            return;
+        }
+    }
+    panic!("spear user never planned a retreat from inside its minimum range");
+}

@@ -827,8 +827,7 @@ impl ServerLevel {
             .entities
             .query_one_mut::<&mut crate::entity::components::ZombieGoals>(id)
         {
-            z.spear_ticks = 0;
-            z.retreat = None;
+            z.spear = Default::default();
         }
         if needs_insert {
             self.entities.insert_one(
@@ -1062,8 +1061,7 @@ impl ServerLevel {
                     }
                 }
                 MobGoal::SpearUse => {
-                    z.spear_ticks = 0;
-                    z.retreat = None;
+                    z.spear = Default::default();
                 }
                 MobGoal::MoveThroughVillage => z.home = None,
                 MobGoal::AttackTurtleEgg => {
@@ -1399,7 +1397,11 @@ impl ServerLevel {
                         }
                     }
                     MobGoal::BreakDoor => inputs.zombie.door.is_some(),
-                    MobGoal::SpearUse => inputs.has_target && inputs.zombie.spear.is_some(),
+                    MobGoal::SpearUse => {
+                        inputs.has_target
+                            && inputs.zombie.spear.is_some()
+                            && (!running || !inputs.zombie.spear_done)
+                    }
                     MobGoal::MoveThroughVillage => inputs.zombie.home.is_some(),
                     MobGoal::AttackTurtleEgg => inputs.zombie.egg.is_some(),
                     MobGoal::RestrictSun => inputs.bright,
@@ -1557,6 +1559,14 @@ impl ServerLevel {
                     continue;
                 }
                 match d.goal {
+                    MobGoal::SpearUse => {
+                        if let Some(mut z) = self
+                            .entities
+                            .get_comp_mut::<crate::entity::components::ZombieGoals>(id)
+                        {
+                            z.spear = Default::default();
+                        }
+                    }
                     MobGoal::AvoidEntity(_) if started => look.escape = escape.get(),
                     MobGoal::RandomStroll if farm_or_hostile => {
                         look.stroll = if started { stroll.get() } else { None };
@@ -2756,8 +2766,24 @@ impl ServerLevel {
                             eye,
                             target_eye,
                         );
-                        let (away, hit) = self
-                            .spear_step(mob_id, mob_pos, target_id, target_pos, weapon, visible);
+                        let (away, hit) = self.spear_step(
+                            mob_id,
+                            target_id,
+                            weapon,
+                            full_ai,
+                            visible,
+                            |radius| {
+                                escape_ground(
+                                    dim_cache.for_dim(&dim_id),
+                                    body_spec,
+                                    mob_pos,
+                                    target_pos,
+                                    &mut target_random,
+                                    radius,
+                                    true,
+                                )
+                            },
+                        );
                         retreat = away;
                         if let Some(damage) = hit
                             && let Some(core) =
@@ -2771,7 +2797,7 @@ impl ServerLevel {
                     if let Some(away) = retreat {
                         self.tick_block_path(
                             mob_handle,
-                            away.block_pos(),
+                            away,
                             &dim_id,
                             dim_cache.for_dim(&dim_id),
                             nav_eval,
