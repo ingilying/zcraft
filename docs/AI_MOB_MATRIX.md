@@ -6,18 +6,18 @@
 
 ## A4
 
-八种生物共用[漫步](../tests/phase6_smoke.rs#L6407)、[注视](../tests/phase6_smoke.rs#L5571)和[专服固定场景](../tests/phase6_smoke.rs#L6190)。物种整体验收仍在进行。
+八种生物共用[漫步](../tests/phase6_smoke.rs#L6424)、[注视](../tests/phase6_smoke.rs#L5571)和[专服固定场景](../tests/phase6_smoke.rs#L6248)。五种农场动物另有[跟亲与繁殖专服对照](../tests/phase6_smoke.rs#L6653)。77 条注册中 38 条通过固定场景，39 条仍为近似。物种整体验收仍在进行。
 
 | 注册名 | Paper 类 | Rust | 重点验收场景 | 进度 |
 |---|---|---|---|---|
-| `cow` | [Cow](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/cow/Cow.java) | 枚举 | 小麦引诱、受惊抢占、恢复跟随和繁殖 | [浮水](../tests/phase6_smoke.rs#L5239)、[跟亲](../tests/phase6_smoke.rs#L5450)、[引诱与恐慌](../tests/phase6_smoke.rs#L6329)、[让位](../tests/phase6_smoke.rs#L5402)、[繁殖](../tests/phase6_smoke.rs#L2735) |
-| `pig` | [Pig](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/pig/Pig.java) | 枚举 | 胡萝卜引诱与骑手控制权交接 | [浮水](../tests/phase6_smoke.rs#L5239)、[跟亲](../tests/phase6_smoke.rs#L5450)、[引诱与恐慌](../tests/phase6_smoke.rs#L6329)、[骑手](../tests/phase6_smoke.rs#L2153)、[双引诱](../tests/phase6_smoke.rs#L2678) |
-| `chicken` | [Chicken](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/chicken/Chicken.java) | 枚举 | 种子引诱、幼体跟随、落地后继续寻路 | [浮水](../tests/phase6_smoke.rs#L5239)、[跟亲](../tests/phase6_smoke.rs#L5450)、[引诱与恐慌](../tests/phase6_smoke.rs#L6329) |
-| `sheep` | [Sheep](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/sheep/Sheep.java) | 枚举 | 啃草计时、剪毛后长毛、禁止破坏方块 | [浮水](../tests/phase6_smoke.rs#L5239)、[跟亲](../tests/phase6_smoke.rs#L5450)、[引诱与恐慌](../tests/phase6_smoke.rs#L6329)、[啃草](../tests/phase6_smoke.rs#L5633) |
-| `mooshroom` | [MushroomCow](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/cow/MushroomCow.java) | 通用 | 继承牛的目标，剪毛转换后清理目标 | [浮水](../tests/phase6_smoke.rs#L5239)、[跟亲](../tests/phase6_smoke.rs#L5450)、[引诱与恐慌](../tests/phase6_smoke.rs#L6329)、[剪毛转换](../tests/phase6_smoke.rs#L5346) |
+| `cow` | [Cow](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/cow/Cow.java) | 枚举 | 小麦引诱、受惊抢占、恢复跟随和繁殖 | [浮水](../tests/phase6_smoke.rs#L5239)、[跟亲](../tests/phase6_smoke.rs#L5450)、[引诱与恐慌](../tests/phase6_smoke.rs#L6346)、[让位](../tests/phase6_smoke.rs#L5402)、[繁殖](../tests/phase6_smoke.rs#L2735) |
+| `pig` | [Pig](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/pig/Pig.java) | 枚举 | 胡萝卜引诱与骑手控制权交接 | [浮水](../tests/phase6_smoke.rs#L5239)、[跟亲](../tests/phase6_smoke.rs#L5450)、[引诱与恐慌](../tests/phase6_smoke.rs#L6346)、[骑手](../tests/phase6_smoke.rs#L2153)、[双引诱](../tests/phase6_smoke.rs#L2678) |
+| `chicken` | [Chicken](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/chicken/Chicken.java) | 枚举 | 种子引诱、幼体跟随、落地后继续寻路 | [浮水](../tests/phase6_smoke.rs#L5239)、[跟亲](../tests/phase6_smoke.rs#L5450)、[引诱与恐慌](../tests/phase6_smoke.rs#L6346) |
+| `sheep` | [Sheep](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/sheep/Sheep.java) | 枚举 | 啃草计时、剪毛后长毛、禁止破坏方块 | [浮水](../tests/phase6_smoke.rs#L5239)、[跟亲](../tests/phase6_smoke.rs#L5450)、[引诱与恐慌](../tests/phase6_smoke.rs#L6346)、[啃草](../tests/phase6_smoke.rs#L5633) |
+| `mooshroom` | [MushroomCow](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/cow/MushroomCow.java) | 通用 | 继承牛的目标，剪毛转换后清理目标 | [浮水](../tests/phase6_smoke.rs#L5239)、[跟亲](../tests/phase6_smoke.rs#L5450)、[引诱与恐慌](../tests/phase6_smoke.rs#L6346)、[剪毛转换](../tests/phase6_smoke.rs#L5346) |
 | `creeper` | [Creeper](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Creeper.java) | 枚举 | 同时避猫和豹猫、遮挡后停止膨胀、点燃 | [避敌](../tests/phase6_smoke.rs#L2043)、[浮水](../tests/phase6_smoke.rs#L5239)、[点燃](../tests/phase6_smoke.rs#L6047) |
-| `zombie` | [Zombie](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Zombie.java) | 枚举 | 追村民与玩家、破门条件、转溺尸 | [选敌](../tests/phase6_smoke.rs#L711)、[破门](../tests/phase6_smoke.rs#L5817)、[海龟蛋](../tests/phase6_smoke.rs#L5905)、[长矛](../tests/phase6_smoke.rs#L5958)、[撤退](../tests/phase6_smoke.rs#L6599)、[村庄](../tests/phase6_smoke.rs#L5999)、[转化](../tests/phase6_smoke.rs#L6114) |
-| `skeleton` | [Skeleton](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Skeleton.java) | 枚举 | 换弓动态切换近战、侧移、避日 | [换装](../tests/phase6_smoke.rs#L851)、[避光与避狼](../tests/phase6_smoke.rs#L5740)、[防晒](../tests/phase6_smoke.rs#L6445) |
+| `zombie` | [Zombie](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Zombie.java) | 枚举 | 追村民与玩家、破门条件、转溺尸 | [选敌](../tests/phase6_smoke.rs#L711)、[破门](../tests/phase6_smoke.rs#L5817)、[海龟蛋](../tests/phase6_smoke.rs#L5905)、[长矛](../tests/phase6_smoke.rs#L5958)、[撤退](../tests/phase6_smoke.rs#L6616)、[村庄](../tests/phase6_smoke.rs#L5999)、[转化](../tests/phase6_smoke.rs#L6114) |
+| `skeleton` | [Skeleton](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Skeleton.java) | 枚举 | 换弓动态切换近战、侧移、避日 | [换装](../tests/phase6_smoke.rs#L851)、[避光与避狼](../tests/phase6_smoke.rs#L5740)、[防晒](../tests/phase6_smoke.rs#L6462) |
 
 ## A5
 
