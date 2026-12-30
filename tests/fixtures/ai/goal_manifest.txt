@@ -754,7 +754,7 @@ zombie	goal	8	LookAtPlayerGoal	Zombie.registerGoals:130	LOOK	-	-	pass:LookAtPlay
 zombie	goal	8	RandomLookAroundGoal	Zombie.registerGoals:131	MOVE|LOOK	-	-	pass:RandomLookAround	test:a4_look_goals_track_and_release_players
 zombie	goal	2	SpearUseGoal	Zombie.addBehaviourGoals:136	MOVE|LOOK	-	-	pass:SpearUse	test:a4_zombie_spear_pierces_targets_with_mob_reach_and_contact_cooldown
 zombie	goal	3	ZombieAttackGoal	Zombie.addBehaviourGoals:137	MOVE|LOOK	-	-	pass:MeleeChase	test:a4_melee_attack_enforces_aabb_reach_cooldown_and_zombie_arm_raising
-zombie	goal	6	MoveThroughVillageGoal	Zombie.addBehaviourGoals:138	MOVE	-	-	approx:MoveThroughVillage	test:zombie_visits_occupied_village_home_at_night
+zombie	goal	6	MoveThroughVillageGoal	Zombie.addBehaviourGoals:138	MOVE	-	-	pass:MoveThroughVillage	test:a4_zombie_move_through_village_truncates_at_door_and_marks_visited
 zombie	goal	7	WaterAvoidingRandomStrollGoal	Zombie.addBehaviourGoals:139	MOVE	-	-	pass:RandomStroll	test:a4_strolls_request_and_release_ground_paths
 zombie	target	1	HurtByTargetGoal	Zombie.addBehaviourGoals:140	TARGET	-	300	approx:HurtBy	test:a4_hostiles_acquire_players_and_retaliate
 zombie	target	2	NearestAttackableTargetGoal	Zombie.addBehaviourGoals:141	TARGET	10	60	approx:NearestPlayer	test:a4_hostiles_acquire_players_and_retaliate

@@ -152,7 +152,7 @@
 
 ### A4 第六批　导航、转化和专服对照
 
-- 八种生物共 77 条[目标注册](../tests/fixtures/ai/goal_manifest.txt)，每条均关联测试。第十九批后，浮水、跟亲、繁殖、引诱、恐慌、漫步、避敌、避光、避日、近战、远程拉弓、长矛冲锋、破门、踩蛋、注视、环顾、苦力怕膨胀和羊啃草共 65 条通过固定场景，12 条近似。检查脚本拒绝 A4 的空证据或待办行。
+- 八种生物共 77 条[目标注册](../tests/fixtures/ai/goal_manifest.txt)，每条均关联测试。第二十批后，浮水、跟亲、繁殖、引诱、恐慌、漫步、避敌、避光、避日、近战、远程拉弓、长矛冲锋、破门、踩蛋、夜间入村、注视、环顾、苦力怕膨胀和羊啃草共 66 条通过固定场景，11 条近似（全部为敌对目标选择类）。检查脚本拒绝 A4 的空证据或待办行。
 - [随机漫步](../tests/phase6_smoke.rs#L6455)先申请漫步启动预算，再申请寻路预算。[五种动物](../tests/phase6_smoke.rs#L6377)在没有近距离玩家时也能受惊逃跑，引诱和繁殖通过地面导航移动。[三种敌对生物](../tests/phase6_smoke.rs#L6429)覆盖主动索敌和反击。
 - [苦力怕](../tests/phase6_smoke.rs#L6078)支持打火石和火焰弹，保存点燃和引信配置。关闭生物破坏时仍造成实体伤害。[僵尸](../tests/phase6_smoke.rs#L6145)按眼部浸水累计转化时间，离水取消，读档恢复，转为溺尸时保留幼体状态和装备。
 - [生命周期对照](../tests/phase6_smoke.rs#L6279)默认回放[八帧快照](../tests/fixtures/ai/a4_server.json)。指定 `ZCRAFT_PAPER_SERVER_JAR` 后，[采样脚本](../tools/paper_a4.py)启动临时专服并冻结世界。第 2 刻五只幼体成年、僵尸转化，第 3 刻苦力怕消失且脚下泥土保留，在第 20、40、60 刻等采样点检查骷髅与狼的水平距离是否曾从 2 格增至 3 格以上。
@@ -229,6 +229,11 @@
 
 - 僵尸 [ZombieAttackTurtleEggGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Zombie.java#L579)（[MoveToBlockGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/MoveToBlockGoal.java) / [RemoveBlockGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/RemoveBlockGoal.java)）按原版 `(y, r, x, z)` 螺旋次序搜索水平 `24` 格、垂直 `y = 0, 1, -1, 2, -2, 3, -3`（偏移 `-4..=+2`）内已加载区块的 `turtle_egg` 且上方两格为空气，命中冷却 `reducedTickDelay(20) = 10`、未命中冷却 `reducedTickDelay(200 + rng.nextInt(200))`、`maxStayTicks = rng.nextInt(rng.nextInt(1200) + 1200) + 1200`，并修复 `mob_node_y_cached` 以支持小于 `max_up_step` 的矮方块（海龟蛋、地毯、矮雪）踏上通行。
 - 接近阶段按 `egg.above().closerToCenterThan(pos, 1.14)` 判定抵达、每 `tryTicks % 40 == 0` 重算 `reach=1` 路径并在 `tryTicks > 1200` 放弃；抵达后按 `[pos, below, W, E, N, S, below(2)]` 查找脚下蛋体，每刻设置 `vy = 0.3 / -0.3` 跳踩、每 `6` 刻播放 `entity.zombie.destroy_egg`，第 `61` 刻移除蛋体并播放 `entity.turtle.egg_break`，停止时设置 `fallDistance = 1.0`。[十四条 JAR 记录](../tests/fixtures/ai/turtle_egg.txt)核对螺旋优先级、搜索边界、随机冷却、40 刻重算与踩踏节奏，[踩蛋回归](../tests/phase6_smoke.rs#L7511)验证上方遮挡过滤、踏上踩碎与音效广播。
+
+### A4 第二十批　僵尸夜间入村选点、木门截断与到访队列
+
+- 僵尸 [MoveThroughVillageGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/MoveThroughVillageGoal.java) 按原版先执行 `updateVisited()`（FIFO 队列超过 `15` 条时移除最早条目），再校验 `onlyAtNight`（`!isBrightOutside`）与 `isCloseToVillage(pos, 6)`（6 个区块段切比雪夫距离），经 `LandRandomPos.getPos(15, 7)` 对 `1` 段村庄范围内 10 格内未到访的已占用村庄 POI（床、工作站、钟）按 `-poiPos.distSqr(mobPos)` 打分选点；直达路径为空时回退 `DefaultRandomPos.getPosTowards(10, 7, PI/2)`，扫描路径节点上方 `node.y + 1` 遇木门时截断重算至该门节点。
+- 持续条件对齐 `!nav.isDone() && !poiPos.closerToCenterThan(pos, bbWidth + 4.0)`（成体僵尸 `4.6` 格），停止时仅在 `nav.isDone() || poiPos.closerToCenterThan(pos, 4.0)` 将该 POI 记入到访队列。[九条 JAR 记录](../tests/fixtures/ai/village.txt)核对昼夜、村庄距离、4.55/4.60 持续边界、3.90/4.00 停止记录与 16→15 FIFO 淘汰，[入村回归](../tests/phase6_smoke.rs#L7597)验证木门截断路径、4.6 格停步与已访 POI 跳过。
 
 ### A4–A10　逐族接入
 
