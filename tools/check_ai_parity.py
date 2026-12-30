@@ -531,6 +531,8 @@ def check_goal_manifest(write):
         check_ticks(cols[6], cols[1], "\t".join(cols))
         check_ticks(cols[7], cols[1], "\t".join(cols))
         evidence = cols[9]
+        if cols[0] in {"cow", "mooshroom", "pig", "chicken", "sheep", "skeleton", "zombie", "creeper"}:
+            check(cols[8] != "pending" and evidence != "-", f"A4 goal lacks regression coverage {cols}")
         check(evidence == "-" or evidence.startswith("test:") and evidence[5:] in tests,
               f"Unknown evidence {cols}")
         check(not cols[8].startswith("pass:") or evidence != "-", f"Pass without evidence {cols}")

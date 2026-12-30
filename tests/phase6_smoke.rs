@@ -4834,6 +4834,16 @@ async fn ai_budget_default_matches_unlimited_under_normal_density() {
         let (mut level, handle) = make_level();
         level.ai_budget = budget;
         let _rx = join(&mut level, &handle, 1, "Target").await;
+        // Stroll samples can cross the chunk boundary before target acquisition.
+        for x in -1..=1 {
+            for z in -1..=1 {
+                level
+                    .chunks
+                    .encode_chunk_cached(ChunkPos::new(x, z))
+                    .await
+                    .unwrap();
+            }
+        }
         level
             .chunks
             .encode_chunk_cached(ChunkPos::ZERO)
@@ -6228,5 +6238,121 @@ async fn a4_lifecycle_matches_dedicated_paper() {
         });
         let actual = serde_json::json!({"tick":tick,"creeper":level.entity_to_nbt(creeper).is_some_and(|t|t.get_byte("ignited")==Some(1)),"zombie":level.has_entity(zombie),"floor":level.get_world_block(BlockPos::new(3,79,4)).await==dirt,"drowned":!level.find_mobs_by_kind(MobKind::Drowned).is_empty(),"ages":ages,"escaped":escaped});
         assert_eq!(actual, frame, "tick {tick}");
+    }
+}
+
+#[tokio::test]
+async fn a4_farm_animals_path_to_food_and_panic_without_a_nearby_player() {
+    for (kind, food) in [
+        (MobKind::Cow, "wheat"),
+        (MobKind::Sheep, "wheat"),
+        (MobKind::Chicken, "wheat_seeds"),
+        (MobKind::Pig, "carrot"),
+        (MobKind::by_name("mooshroom").unwrap(), "wheat"),
+    ] {
+        let (mut level, _rx) = zombie_scene("Farmer").await;
+        level.set_entity_transform(1, Vec3::new(12.5, -48., 8.5), None, None, true);
+        level
+            .with_player_mut(1, |p| {
+                p.inventory.set(
+                    36,
+                    ItemStack::from_name(&format!("minecraft:{food}"), 1).unwrap(),
+                )
+            })
+            .unwrap();
+        let id = level.spawn_mob(kind, Vec3::new(5.5, -48., 8.5)).unwrap();
+        level.ai_budget.max_path_searches = 0;
+        level.tick().await;
+        assert!(
+            level.mob_is_goal_running(id, MobGoal::TemptFood),
+            "{kind:?}"
+        );
+        assert!(level.mob_path(id).unwrap().is_empty());
+        level.ai_budget.max_path_searches = 1;
+        for _ in 0..10 {
+            if !level.mob_path(id).unwrap().is_empty() {
+                break;
+            }
+            level.tick().await;
+        }
+        assert!(!level.mob_path(id).unwrap().is_empty(), "{kind:?}");
+        level.set_entity_transform(1, Vec3::new(25.5, -48., 8.5), None, None, true);
+        level.set_mob_panic_ticks(id, 80);
+        for _ in 0..4 {
+            level.tick().await;
+        }
+        assert!(level.mob_is_goal_running(id, MobGoal::Panic), "{kind:?}");
+        assert!(!level.mob_is_goal_running(id, MobGoal::TemptFood));
+        for _ in 0..10 {
+            if !level.mob_path(id).unwrap().is_empty() {
+                break;
+            }
+            level.tick().await;
+        }
+        assert!(!level.mob_path(id).unwrap().is_empty(), "{kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn a4_hostiles_acquire_players_and_retaliate() {
+    for kind in [MobKind::Creeper, MobKind::Skeleton, MobKind::Zombie] {
+        let (mut level, _rx) = zombie_scene("Target").await;
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        level.level_data.difficulty = 2;
+        level.set_entity_transform(1, Vec3::new(13.5, -48., 8.5), None, None, true);
+        let id = level.spawn_mob(kind, Vec3::new(3.5, -48., 8.5)).unwrap();
+        tick_until_target(&mut level, id, 1).await;
+        if kind == MobKind::Creeper {
+            assert!(level.mob_is_goal_running(id, MobGoal::MeleeChase));
+        }
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+            .unwrap();
+        let attacker = level
+            .spawn_mob(MobKind::Cow, Vec3::new(7.5, -48., 5.5))
+            .unwrap();
+        level.set_mob_no_ai(attacker, true);
+        assert!(level.hurt(id, Some(attacker), DamageKind::Melee, 1.));
+        tick_until_target(&mut level, id, attacker).await;
+    }
+}
+
+#[tokio::test]
+async fn a4_strolls_request_and_release_ground_paths() {
+    for name in [
+        "cow",
+        "pig",
+        "chicken",
+        "sheep",
+        "mooshroom",
+        "creeper",
+        "zombie",
+        "skeleton",
+    ] {
+        let (mut level, _rx) = zombie_scene("Observer").await;
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+            .unwrap();
+        level.set_entity_transform(1, Vec3::new(14.5, -48., 14.5), None, None, true);
+        let id = level
+            .spawn_mob(MobKind::by_name(name).unwrap(), Vec3::new(7.5, -48., 7.5))
+            .unwrap();
+        for _ in 0..1200 {
+            level.tick().await;
+            if level.mob_is_goal_running(id, MobGoal::RandomStroll)
+                && !level.mob_path(id).unwrap().is_empty()
+            {
+                break;
+            }
+        }
+        assert!(
+            level.mob_is_goal_running(id, MobGoal::RandomStroll),
+            "{name}"
+        );
+        assert!(!level.mob_path(id).unwrap().is_empty(), "{name}");
+        assert!(level.remove_mob_goal(id, MobGoal::RandomStroll));
+        assert!(level.mob_path(id).unwrap().is_empty());
     }
 }

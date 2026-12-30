@@ -43,7 +43,7 @@ use super::navigation::{
     mob_max_up_step, should_advance_waypoint, smooth_swim_params,
 };
 pub(super) use super::navigation::{NavigationKind, can_open_wooden_door, navigation_kind};
-use super::systems::mob_ai::{NearestPlayers, Perception, player_wearing_gold_armor_data};
+use super::systems::mob_ai::{Perception, player_wearing_gold_armor_data};
 use super::world_sim::{OwnedChunkReadCache, OwnedDimChunkCache};
 use super::{OutboundPacket, ServerLevel};
 
@@ -1086,6 +1086,13 @@ impl ServerLevel {
         })
     }
 
+    fn active_block_goal(&self, id: EntityId) -> Option<BlockPos> {
+        self.entities.get_comp::<MobNavigation>(id).and_then(|nav| {
+            nav.target_pos
+                .filter(|_| !nav.is_done() || nav.delayed_recompute)
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn tick_block_path(
         &mut self,
@@ -2060,7 +2067,6 @@ impl ServerLevel {
             // Stage 1: Sensing.tick() — clear per-mob per-tick line-of-sight cache.
             sensing.tick();
             let brain_driven = mob_uses_brain(mob_kind);
-            let mut nearby = NearestPlayers::default();
             let mut nearest: Option<(EntityId, Vec3)> = None;
             if !brain_driven {
                 let mut eligible = |id, pos: Vec3, check_sight: bool| {
@@ -2090,7 +2096,7 @@ impl ServerLevel {
                     })
                 };
                 // Stage 2: targetSelector (full pass on first tick & even id+age; live check on odd ticks).
-                nearby = full_ai
+                let nearby = full_ai
                     .then(|| perception.players.get(&dim_id))
                     .flatten()
                     .map(|grid| {
@@ -2479,7 +2485,6 @@ impl ServerLevel {
                 } else {
                     Default::default()
                 };
-                let nearest_visible = nearby.visible;
                 action_state = self.update_mob_action_goals(
                     &ActionGoalInputs {
                         zombie,
@@ -2492,7 +2497,7 @@ impl ServerLevel {
                         has_target: nearest.is_some(),
                         holds_bow,
                         is_sitting,
-                        panic: panic_ticks > 0 && nearest_visible.is_some(),
+                        panic: panic_ticks > 0,
                         owner_distance: owner_pos.map(|(_, pos)| mob_pos.distance_squared(pos)),
                         can_float: float_can_use(fluid, eye.y - mob_pos.y),
                         can_swell,
@@ -2564,34 +2569,58 @@ impl ServerLevel {
                         );
                     }
                 } else if let Some(species) = action_state.avoid_species {
-                    if full_ai {
-                        let avoid_pos = match species {
-                            AvoidSpecies::Ocelot => avoid_ocelot.map(|(_, p)| p),
-                            AvoidSpecies::Cat => avoid_cat.map(|(_, p)| p),
-                            AvoidSpecies::Wolf => avoid_wolf,
+                    let threat = match species {
+                        AvoidSpecies::Ocelot => avoid_ocelot.map(|(_, p)| p),
+                        AvoidSpecies::Cat => avoid_cat.map(|(_, p)| p),
+                        AvoidSpecies::Wolf => avoid_wolf,
+                    };
+                    if let Some(threat) = threat {
+                        nav_speed_modifier = if mob_pos.distance_squared(threat) < 49. {
+                            1.2
+                        } else {
+                            1.
                         };
-                        if let Some(fpos) = avoid_pos {
-                            let mut dx = mob_pos.x - fpos.x;
-                            let dz = mob_pos.z - fpos.z;
-                            if dx.hypot(dz) < 1e-4 {
-                                dx = 1.0;
+                        let cache = dim_cache.for_dim(&dim_id);
+                        let goal = self.active_block_goal(mob_id).or_else(|| {
+                            if !full_ai {
+                                return None;
                             }
-                            let dist_sq = mob_pos.distance_squared(fpos);
-                            let len = dx.hypot(dz);
-                            let mult = if dist_sq < 49.0 { 1.2 } else { 1.0 };
-                            let away = Vec3::new(
-                                mob_pos.x + dx / len * 3.0,
-                                mob_pos.y,
-                                mob_pos.z + dz / len * 3.0,
+                            let dx = mob_pos.x - threat.x;
+                            let dz = mob_pos.z - threat.z;
+                            let len = dx.hypot(dz).max(0.001);
+                            for angle in [0_f64, 0.65, -0.65, 1.2, -1.2] {
+                                let (sin, cos) = angle.sin_cos();
+                                let p = mob_pos.block_pos().offset(
+                                    ((dx * cos - dz * sin) * 6. / len).round() as i32,
+                                    0,
+                                    ((dz * cos + dx * sin) * 6. / len).round() as i32,
+                                );
+                                if p != mob_pos.block_pos()
+                                    && cache.is_loaded(p.chunk_pos())
+                                    && mob_can_occupy_feet_cached(cache, body_spec, p).is_some()
+                                {
+                                    return Some(p);
+                                }
+                            }
+                            random_ground(
+                                cache,
+                                body_spec,
+                                mob_pos,
+                                &mut target_random,
+                                16,
+                                7,
+                                true,
+                            )
+                            .filter(|p| {
+                                Vec3::new(p.x as f64 + 0.5, p.y as f64, p.z as f64 + 0.5)
+                                    .distance_squared(threat)
+                                    > mob_pos.distance_squared(threat)
+                            })
+                        });
+                        if let Some(goal) = goal {
+                            self.tick_block_path(
+                                mob_handle, goal, &dim_id, cache, nav_eval, full_ai, 0,
                             );
-                            if let Some(nav) = self
-                                .entities
-                                .query_handle_mut::<&mut MobNavigation>(mob_handle)
-                            {
-                                nav.path.clear();
-                                nav.path_index = 0;
-                                nav.direct_move = Some((away, mult));
-                            }
                         }
                     }
                 } else if is_sitting {
@@ -2954,8 +2983,72 @@ impl ServerLevel {
                                 core.stroll_cooldown = 40 + ((h >> 16) & 0x3F) as u8;
                             }
                         }
-                    } else if full_ai {
-                        if active_goal == Some(MobGoal::FollowOwner)
+                    } else if active_goal == Some(MobGoal::Panic) {
+                        nav_speed_modifier = match mob_kind {
+                            MobKind::Cow | crate::entity::ai::MOOSHROOM => 2.,
+                            MobKind::Sheep | MobKind::Pig => 1.25,
+                            _ => 1.4,
+                        };
+                        let cache = dim_cache.for_dim(&dim_id);
+                        let goal = self.active_block_goal(mob_id).or_else(|| {
+                            if !full_ai {
+                                return None;
+                            }
+                            if was_burning {
+                                let mut best = None;
+                                let mut distance = i32::MAX;
+                                for dx in -5i32..=5 {
+                                    for dz in -5i32..=5 {
+                                        for dy in -1i32..=1 {
+                                            let p = mob_pos.block_pos().offset(dx, dy, dz);
+                                            let d = dx * dx + dy * dy + dz * dz;
+                                            if d < distance
+                                                && cache.is_loaded(p.chunk_pos())
+                                                && crate::entity::physics::is_water(
+                                                    cache.get_block(p),
+                                                )
+                                            {
+                                                best = Some(p);
+                                                distance = d;
+                                            }
+                                        }
+                                    }
+                                }
+                                if best.is_some() {
+                                    return best;
+                                }
+                            }
+                            random_ground(cache, body_spec, mob_pos, &mut target_random, 5, 4, true)
+                        });
+                        if let Some(goal) = goal {
+                            self.tick_block_path(
+                                mob_handle, goal, &dim_id, cache, nav_eval, full_ai, 0,
+                            );
+                        }
+                    } else {
+                        let breeding = active_goal == Some(MobGoal::Breed);
+                        nav_speed_modifier = match (active_goal, mob_kind) {
+                            (Some(MobGoal::TemptFood | MobGoal::TemptStick), MobKind::Pig) => 1.2,
+                            (
+                                Some(MobGoal::TemptFood),
+                                MobKind::Cow | crate::entity::ai::MOOSHROOM,
+                            ) => 1.25,
+                            (Some(MobGoal::TemptFood), MobKind::Sheep) => 1.1,
+                            _ => 1.0,
+                        };
+                        if !full_ai {
+                            if matches!(
+                                active_goal,
+                                Some(MobGoal::Breed | MobGoal::TemptFood | MobGoal::TemptStick)
+                            ) && let Some(goal) = self.active_block_goal(mob_id)
+                            {
+                                nav_eval.path_queue.renew(
+                                    mob_handle,
+                                    &dim_id,
+                                    RequestKey::WalkBlock(goal),
+                                );
+                            }
+                        } else if active_goal == Some(MobGoal::FollowOwner)
                             && let Some((owner_id, owner)) = owner_pos
                         {
                             let owner_eye = self.target_eye(owner_id, owner);
@@ -2970,27 +3063,7 @@ impl ServerLevel {
                                 nav.direct_move = Some((owner, 1.25));
                                 controls.look_control.set_look_at_default(owner_eye);
                             }
-                        } else if active_goal == Some(MobGoal::Panic)
-                            && let Some((_, ppos)) = nearest_visible
-                        {
-                            let dx = mob_pos.x - ppos.x;
-                            let dz = mob_pos.z - ppos.z;
-                            let len = dx.hypot(dz).max(1e-4);
-                            let away = Vec3::new(
-                                mob_pos.x + dx / len * 3.0,
-                                mob_pos.y,
-                                mob_pos.z + dz / len * 3.0,
-                            );
-                            if let Some(nav) = self
-                                .entities
-                                .query_handle_mut::<&mut MobNavigation>(mob_handle)
-                            {
-                                nav.path.clear();
-                                nav.path_index = 0;
-                                nav.direct_move = Some((away, 1.4));
-                            }
                         } else if let Some((target, ppos)) = idle_target {
-                            let breeding = active_goal == Some(MobGoal::Breed);
                             let target_eye = self.target_eye(target, ppos);
                             let dist = mob_pos.distance_squared(ppos);
                             if breeding && let Some(other) = self.entities.handle(target) {
@@ -3023,12 +3096,18 @@ impl ServerLevel {
                                     LookControl::DEFAULT_MAX_HEAD_X_ROT,
                                 )
                             };
-                            let speed_mult = match (breeding, mob_kind) {
-                                (false, MobKind::Pig) => 1.2,
-                                (false, MobKind::Cow | crate::entity::ai::MOOSHROOM) => 1.25,
-                                (false, MobKind::Sheep) => 1.1,
-                                _ => 1.0,
-                            };
+                            let approach = dist >= if breeding { 1. } else { 6.25 };
+                            if approach {
+                                self.tick_block_path(
+                                    mob_handle,
+                                    ppos.block_pos(),
+                                    &dim_id,
+                                    dim_cache.for_dim(&dim_id),
+                                    nav_eval,
+                                    true,
+                                    if breeding { 0 } else { 1 },
+                                );
+                            }
                             if let Some((nav, controls)) =
                                 self.entities
                                     .query_handle_mut::<(&mut MobNavigation, &mut MobControls)>(
@@ -3040,11 +3119,7 @@ impl ServerLevel {
                                     y_rot_speed,
                                     x_rot_max,
                                 );
-                                if dist >= if breeding { 1.0 } else { 6.25 } {
-                                    nav.path.clear();
-                                    nav.path_index = 0;
-                                    nav.direct_move = Some((ppos, speed_mult));
-                                } else {
+                                if !approach {
                                     nav.stop();
                                     controls.move_control.set_wait();
                                 }
@@ -5459,7 +5534,7 @@ impl ServerLevel {
                         has_target: previous_target.is_some(),
                         holds_bow,
                         is_sitting,
-                        panic: panic_ticks > 0 && nearby.visible.is_some(),
+                        panic: panic_ticks > 0,
                         owner_distance: None,
                         can_float,
                         can_swell: false,

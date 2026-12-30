@@ -102,6 +102,7 @@ pub(in crate::server::level) struct PlayerGrid {
 
 #[derive(Default)]
 pub(in crate::server::level) struct NearestPlayers {
+    #[cfg(test)]
     pub visible: Option<(EntityId, Vec3)>,
     pub attackable: Option<(EntityId, Vec3, bool)>,
 }
@@ -159,6 +160,7 @@ impl PlayerGrid {
             }
         }
         NearestPlayers {
+            #[cfg(test)]
             visible: visible.map(|(_, p)| (p.id, p.position)),
             attackable: attackable.map(|(_, p)| (p.id, p.position, p.gold)),
         }
