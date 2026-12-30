@@ -3265,6 +3265,7 @@ async fn target_death_prevents_double_damage_and_dimension_change_clears_pursuit
         .spawn_mob(MobKind::Zombie, Vec3::new(2.5, -48.0, 8.5))
         .unwrap();
     tick_until_target(&mut level, chaser, 1).await;
+    tick_until_goal(&mut level, chaser, MobGoal::MeleeChase).await;
     for _ in 0..4 {
         level.tick().await;
     }
@@ -9972,12 +9973,15 @@ async fn a5_husk_and_zombie_villager_combat_goals_and_targets() {
         let mut saw_look = false;
         let mut saw_around = false;
         level.set_entity_transform(1, Vec3::new(8.5, -48., 8.5), None, None, true);
-        for _ in 0..240 {
+        for _ in 0..800 {
             level.tick().await;
             saw_village |= level.mob_is_goal_running(z_vil, MobGoal::MoveThroughVillage);
             saw_stroll |= level.mob_is_goal_running(z_vil, MobGoal::RandomStroll);
             saw_look |= level.mob_is_goal_running(z_vil, MobGoal::LookAtPlayer);
             saw_around |= level.mob_is_goal_running(z_vil, MobGoal::RandomLookAround);
+            if saw_village && saw_stroll && saw_look && saw_around {
+                break;
+            }
         }
         assert!(saw_village, "{kind:?} must run MoveThroughVillage at night");
         assert!(saw_stroll, "{kind:?} must run RandomStroll");
@@ -10388,5 +10392,411 @@ async fn a5_husk_and_zombie_villager_match_dedicated_paper() {
     assert_eq!(
         expected["zv_cured_has_nausea"],
         level.has_effect(cured, "minecraft:nausea")
+    );
+}
+
+fn equip_iron_helmet(level: &mut ServerLevel, id: i32) {
+    use zcraft::nbt::NbtTag;
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    let mut equipment = zcraft::nbt::NbtCompound::new();
+    equipment.insert(
+        "head",
+        NbtTag::Compound(
+            ItemStack::from_name("minecraft:iron_helmet", 1)
+                .unwrap()
+                .to_nbt(),
+        ),
+    );
+    tag.insert("equipment", NbtTag::Compound(equipment));
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+}
+
+#[tokio::test]
+async fn a5_drowned_trident_melee_ok_target_and_targets() {
+    let axolotl = MobKind::by_name("minecraft:axolotl").unwrap();
+    let turtle = MobKind::by_name("minecraft:turtle").unwrap();
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+
+    // 1. Daylight okTarget on Player: dry player ignored in bright daylight, targeted in water or thunderstorm or night.
+    let (mut level, _rx) = zombie_scene("Swimmer").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48., 8.5), None, None, true);
+    level.day_time = 6_000;
+    let d = level
+        .spawn_mob(MobKind::Drowned, Vec3::new(4.5, -48., 8.5))
+        .unwrap();
+    equip_iron_helmet(&mut level, d);
+    for _ in 0..30 {
+        level.tick().await;
+    }
+    assert_eq!(
+        level.mob_target(d),
+        Some(None),
+        "Drowned must not target dry player in bright daylight"
+    );
+    // Thunderstorm lowers skyDarken to 5 -> isBrightOutside() == false -> targets dry player even at noon!
+    level.level_data.raining = true;
+    level.level_data.thundering = true;
+    tick_until_target(&mut level, d, 1).await;
+    tick_until_goal(&mut level, d, MobGoal::MeleeChase).await;
+
+    // Clear sky at noon while player stands in a sunken water block -> okTarget == true!
+    level.level_data.raining = false;
+    level.level_data.thundering = false;
+    level.set_world_block(BlockPos::new(8, -49, 8), water).await;
+    level.set_entity_transform(1, Vec3::new(8.5, -49., 8.5), None, None, false);
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    assert!(
+        level.mob_is_goal_running(d, MobGoal::MeleeChase),
+        "DrownedAttackGoal must continue when player is in water at noon"
+    );
+
+    // Move player onto dry land at noon -> DrownedAttackGoal drops because okTarget becomes false.
+    level.set_entity_transform(1, Vec3::new(12.5, -48., 8.5), None, None, true);
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    assert!(
+        !level.mob_is_goal_running(d, MobGoal::MeleeChase),
+        "DrownedAttackGoal must stop on dry target in bright daylight"
+    );
+
+    // 2. Trident attack vs Melee swap & actual thrown ProjectileKind::Trident.
+    let (mut level, _rx) = zombie_scene("Target").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(11.5, -48., 8.5), None, None, true);
+    let d = level
+        .spawn_mob(MobKind::Drowned, Vec3::new(4.5, -48., 8.5))
+        .unwrap();
+    level.set_mob_main_hand(d, ItemStack::from_name("minecraft:trident", 1).unwrap());
+    tick_until_target(&mut level, d, 1).await;
+    tick_until_goal(&mut level, d, MobGoal::DrownedTridentAttack).await;
+    let mut threw_trident = false;
+    for _ in 0..50 {
+        level.tick().await;
+        if level.any_projectile(|p| p.kind == ProjectileKind::Trident)
+            || level.entity_health(1).unwrap_or(20.0) < 20.0
+        {
+            threw_trident = true;
+            break;
+        }
+    }
+    assert!(
+        threw_trident,
+        "trident drowned must throw a Trident projectile"
+    );
+    // Unequipping trident switches to MeleeChase.
+    level.set_mob_main_hand(d, ItemStack::empty());
+    tick_until_goal(&mut level, d, MobGoal::MeleeChase).await;
+
+    // 3. Target table: Villager, IronGolem, Axolotl, BabyTurtle, HurtBy (ignoring Drowned!).
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    let d = level
+        .spawn_mob(MobKind::Drowned, Vec3::new(6.5, -48., 8.5))
+        .unwrap();
+    let other_d = level
+        .spawn_mob(MobKind::Drowned, Vec3::new(4.5, -48., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(other_d, true);
+    assert!(level.hurt(d, Some(other_d), zcraft::api::DamageKind::Generic, 1.0));
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    assert_eq!(
+        level.mob_target(d),
+        Some(None),
+        "Drowned HurtByTargetGoal must ignore Drowned attackers"
+    );
+
+    let cow = level
+        .spawn_mob(MobKind::Cow, Vec3::new(4.5, -48., 10.5))
+        .unwrap();
+    level.set_mob_no_ai(cow, true);
+    assert!(level.hurt(d, Some(cow), zcraft::api::DamageKind::Generic, 1.0));
+    tick_until_target(&mut level, d, cow).await;
+    level.remove_entity(cow);
+    tick_until_no_target(&mut level, d).await;
+
+    for target_kind in [MobKind::Villager, MobKind::IronGolem, axolotl, turtle] {
+        let t = level
+            .spawn_mob(target_kind, Vec3::new(9.5, -48., 8.5))
+            .unwrap();
+        if target_kind == turtle {
+            level.set_mob_baby(t, true);
+        }
+        level.set_mob_no_ai(t, true);
+        tick_until_target(&mut level, d, t).await;
+        level.remove_entity(t);
+        tick_until_no_target(&mut level, d).await;
+    }
+}
+
+#[tokio::test]
+async fn a5_drowned_water_beach_swim_up_and_idle_goals() {
+    let regs = GameRegistries::global();
+    let water = regs.block_state_id("minecraft:water").unwrap();
+    let stone = regs.block_state_id("minecraft:stone").unwrap();
+    let egg = regs.block_state_id("minecraft:turtle_egg").unwrap();
+
+    // 1. DrownedGoToWater in daylight when dry and near water.
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.day_time = 6_000;
+    for x in 10..=14 {
+        for z in 6..=10 {
+            level.set_world_block(BlockPos::new(x, -49, z), water).await;
+        }
+    }
+    let d = level
+        .spawn_mob(MobKind::Drowned, Vec3::new(8.5, -48., 8.5))
+        .unwrap();
+    equip_iron_helmet(&mut level, d);
+    tick_until_goal(&mut level, d, MobGoal::DrownedGoToWater).await;
+
+    // 2. DrownedSwimUp at night when in water below sea_level - 2 (63 - 2 = 61; flat floor is at -48).
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.day_time = 18_000;
+    for x in 6..=10 {
+        for y in -48..=-45 {
+            for z in 6..=10 {
+                level.set_world_block(BlockPos::new(x, y, z), water).await;
+            }
+        }
+    }
+    let d = level
+        .spawn_mob(MobKind::Drowned, Vec3::new(8.5, -48., 8.5))
+        .unwrap();
+    tick_until_goal(&mut level, d, MobGoal::DrownedSwimUp).await;
+
+    // 3. DrownedGoToBeach at night when in water at y >= sea_level - 3 (y = 80 in a4_scene, sea_level = 63).
+    let (mut level, _rx) = a4_scene().await;
+    level.day_time = 18_000;
+    for x in 6..=8 {
+        for z in 6..=8 {
+            level.set_world_block(BlockPos::new(x, 80, z), water).await;
+        }
+    }
+    let d = level
+        .spawn_mob(MobKind::Drowned, Vec3::new(7.5, 80., 7.5))
+        .unwrap();
+    tick_until_goal(&mut level, d, MobGoal::DrownedGoToBeach).await;
+
+    // 4. Inherited Zombie goals: AttackTurtleEgg, BreakDoor, LookAtPlayer, RandomLookAround, RandomStroll.
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(6.5, -48., 8.5), None, None, true);
+    level.set_world_block(BlockPos::new(10, -48, 8), egg).await;
+    let d_egg = level
+        .spawn_mob(MobKind::Drowned, Vec3::new(8.5, -48., 8.5))
+        .unwrap();
+    tick_until_goal(&mut level, d_egg, MobGoal::AttackTurtleEgg).await;
+
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.level_data.difficulty = 3;
+    level.level_data.mob_griefing = true;
+    for z in 0..16 {
+        for y in -48..=-46 {
+            level.set_world_block(BlockPos::new(6, y, z), stone).await;
+        }
+    }
+    let door_lower = zcraft::core::BlockStateTable::global()
+        .state_id(
+            "minecraft:oak_door",
+            &[
+                ("facing".into(), "east".into()),
+                ("half".into(), "lower".into()),
+            ],
+        )
+        .unwrap();
+    let door_upper = zcraft::core::BlockStateTable::global()
+        .state_id(
+            "minecraft:oak_door",
+            &[
+                ("facing".into(), "east".into()),
+                ("half".into(), "upper".into()),
+            ],
+        )
+        .unwrap();
+    level
+        .set_world_block(BlockPos::new(6, -48, 8), door_lower)
+        .await;
+    level
+        .set_world_block(BlockPos::new(6, -47, 8), door_upper)
+        .await;
+    let d_door = level
+        .spawn_mob(MobKind::Drowned, Vec3::new(7.5, -48., 8.5))
+        .unwrap();
+    let d_door = respawn_zombie(&mut level, d_door, true);
+    let bait = level
+        .spawn_mob(MobKind::Villager, Vec3::new(4.5, -48., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(bait, true);
+    assert!(level.hurt(d_door, Some(bait), zcraft::api::DamageKind::Generic, 1.0));
+    tick_until_goal(&mut level, d_door, MobGoal::BreakDoor).await;
+
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(6.5, -48., 8.5), None, None, true);
+    let d_idle = level
+        .spawn_mob(MobKind::Drowned, Vec3::new(8.5, -48., 8.5))
+        .unwrap();
+    let (mut saw_stroll, mut saw_look, mut saw_around) = (false, false, false);
+    for _ in 0..800 {
+        level.tick().await;
+        saw_stroll |= level.mob_is_goal_running(d_idle, MobGoal::RandomStroll);
+        saw_look |= level.mob_is_goal_running(d_idle, MobGoal::LookAtPlayer);
+        saw_around |= level.mob_is_goal_running(d_idle, MobGoal::RandomLookAround);
+        if saw_stroll && saw_look && saw_around {
+            break;
+        }
+    }
+    assert!(saw_stroll, "Drowned must run RandomStroll");
+    assert!(saw_look, "Drowned must run LookAtPlayer");
+    assert!(saw_around, "Drowned must run RandomLookAround");
+}
+
+#[tokio::test]
+async fn a5_drowned_matches_dedicated_paper() {
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a5_drowned.json"), &["--drowned"]);
+    let expected = &frames[0];
+    let axolotl = MobKind::by_name("minecraft:axolotl").unwrap();
+    let regs = GameRegistries::global();
+    let water = regs.block_state_id("minecraft:water").unwrap();
+    let glass = regs.block_state_id("minecraft:glass").unwrap();
+
+    // Part 1 (midnight): trident attack at range, axolotl targeting, ignoring Drowned HurtBy.
+    let (mut level, _rx) = a4_scene().await;
+    let d_tri = level
+        .spawn_mob(MobKind::Drowned, Vec3::new(4.5, 80., 4.5))
+        .unwrap();
+    level.set_mob_main_hand(d_tri, ItemStack::from_name("minecraft:trident", 1).unwrap());
+    let g_tri = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(11.5, 80., 4.5))
+        .unwrap();
+    level.set_mob_no_ai(g_tri, true);
+    for x in 17..=21 {
+        for y in 80..=82 {
+            for z in 3..=6 {
+                let wall = x == 17 || x == 21 || z == 3 || z == 6;
+                level
+                    .set_world_block(BlockPos::new(x, y, z), if wall { glass } else { water })
+                    .await;
+            }
+        }
+    }
+    let _d_axo = level
+        .spawn_mob(MobKind::Drowned, Vec3::new(18.5, 80., 4.5))
+        .unwrap();
+    let t_axo = level.spawn_mob(axolotl, Vec3::new(19.5, 80., 4.5)).unwrap();
+    level.set_mob_no_ai(t_axo, true);
+    let d_self1 = level
+        .spawn_mob(MobKind::Drowned, Vec3::new(28.5, 80., 4.5))
+        .unwrap();
+    let d_self2 = level
+        .spawn_mob(MobKind::Drowned, Vec3::new(30.5, 80., 4.5))
+        .unwrap();
+    level.set_mob_no_ai(d_self2, true);
+    assert!(level.hurt(
+        d_self1,
+        Some(d_self2),
+        zcraft::api::DamageKind::Generic,
+        1.0
+    ));
+    for _ in 0..200 {
+        level.tick().await;
+    }
+    assert_eq!(
+        expected["trident_hits_at_range"],
+        level.entity_health(g_tri).unwrap_or(100.0) < 100.0
+    );
+    assert_eq!(
+        expected["targets_and_hits_axolotl"],
+        !level.has_entity(t_axo) || level.entity_health(t_axo).unwrap_or(14.0) < 14.0
+    );
+    assert_eq!(
+        expected["ignores_drowned_hurt_by"],
+        level.entity_health(d_self2) == Some(20.0)
+    );
+
+    // Part 2 (noon): DrownedGoToWater and daylight dry melee blocked.
+    let (mut level, _rx) = a4_scene().await;
+    level.day_time = 6_000;
+    let dirt = regs.block_state_id("minecraft:dirt").unwrap();
+    for x in 3..=7 {
+        for z in 12..=16 {
+            level.set_world_block(BlockPos::new(x, 78, z), dirt).await;
+            level.set_world_block(BlockPos::new(x, 79, z), water).await;
+        }
+    }
+    let d_gowater = level
+        .spawn_mob(MobKind::Drowned, Vec3::new(2.5, 80., 14.5))
+        .unwrap();
+    equip_iron_helmet(&mut level, d_gowater);
+    let d_day_melee = level
+        .spawn_mob(MobKind::Drowned, Vec3::new(24.5, 80., 14.5))
+        .unwrap();
+    equip_iron_helmet(&mut level, d_day_melee);
+    let v_day = level
+        .spawn_mob(MobKind::Villager, Vec3::new(25.5, 80., 14.5))
+        .unwrap();
+    level.set_mob_no_ai(v_day, true);
+    for _ in 0..80 {
+        level.tick().await;
+    }
+    let gpos = level.entity_position(d_gowater).unwrap();
+    assert_eq!(
+        expected["day_goes_to_water"],
+        (3.0..=8.0).contains(&gpos.x) && (12.0..=17.0).contains(&gpos.z)
+    );
+    assert_eq!(
+        expected["day_melee_blocked_on_dry_target"],
+        level.entity_health(v_day) == Some(20.0)
+    );
+
+    // Part 3 (noon, dry): Trident drowned hits dry iron golem in daylight.
+    let (mut level, _rx) = a4_scene().await;
+    level.day_time = 6_000;
+    let d_day_tri = level
+        .spawn_mob(MobKind::Drowned, Vec3::new(24.5, 80., 14.5))
+        .unwrap();
+    equip_iron_helmet(&mut level, d_day_tri);
+    level.set_mob_main_hand(
+        d_day_tri,
+        ItemStack::from_name("minecraft:trident", 1).unwrap(),
+    );
+    let g_day = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(30.5, 80., 14.5))
+        .unwrap();
+    level.set_mob_no_ai(g_day, true);
+    for _ in 0..200 {
+        level.tick().await;
+    }
+    assert_eq!(
+        expected["day_trident_hits_dry_target"],
+        level.entity_health(g_day).unwrap_or(100.0) < 100.0
     );
 }

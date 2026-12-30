@@ -204,6 +204,7 @@ pub(in crate::server::level) struct Perception {
     farm_animals: MobGrid,
     pub villagers_grid: MobGrid,
     pub golems_grid: MobGrid,
+    pub axolotls_grid: MobGrid,
     pub piglins_grid: MobGrid,
     pub ocelots_grid: MobGrid,
     pub cats_grid: MobGrid,
@@ -248,6 +249,7 @@ impl Perception {
         let mut farm_animals: MobGrid = HashMap::new();
         let mut villagers_grid: MobGrid = HashMap::new();
         let mut golems_grid: MobGrid = HashMap::new();
+        let mut axolotls_grid: MobGrid = HashMap::new();
         let mut piglins_grid: MobGrid = HashMap::new();
         let mut ocelots_grid: MobGrid = HashMap::new();
         let mut cats_grid: MobGrid = HashMap::new();
@@ -300,6 +302,12 @@ impl Perception {
                     }
                     MobKind::IronGolem => {
                         golems_grid
+                            .entry(spatial_cell(tf.position))
+                            .or_default()
+                            .push((seq, handle));
+                    }
+                    kind if kind.entity_type_name() == "minecraft:axolotl" => {
+                        axolotls_grid
                             .entry(spatial_cell(tf.position))
                             .or_default()
                             .push((seq, handle));
@@ -386,6 +394,7 @@ impl Perception {
             farm_animals,
             villagers_grid,
             golems_grid,
+            axolotls_grid,
             piglins_grid,
             ocelots_grid,
             cats_grid,
@@ -531,6 +540,7 @@ impl Perception {
             TargetClass::Villager => &self.villagers_grid,
             TargetClass::BabyTurtle => &self.turtles,
             TargetClass::IronGolem => &self.golems_grid,
+            TargetClass::Axolotl => &self.axolotls_grid,
             TargetClass::Piglin => &self.piglins_grid,
             TargetClass::Hostile => &self.hostile_grid,
             TargetClass::Player => unreachable!("players use PlayerGrid"),

@@ -1,0 +1,10 @@
+[
+  {
+    "trident_hits_at_range": true,
+    "targets_and_hits_axolotl": true,
+    "ignores_drowned_hurt_by": true,
+    "day_goes_to_water": true,
+    "day_melee_blocked_on_dry_target": true,
+    "day_trident_hits_dry_target": true
+  }
+]

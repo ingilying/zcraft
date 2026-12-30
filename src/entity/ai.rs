@@ -453,10 +453,6 @@ impl MobKind {
         matches!(self, Self::Spider | CAVE_SPIDER)
     }
 
-    pub(crate) const fn is_standard_zombie(self) -> bool {
-        matches!(self, Self::Zombie | Self::ZombieVillager | HUSK)
-    }
-
     pub(crate) const fn is_zombie_family(self) -> bool {
         matches!(
             self,
@@ -802,6 +798,10 @@ pub enum MobGoal {
     ClimbPowderSnow,
     SilverfishWakeUpFriends,
     SilverfishMergeWithStone,
+    DrownedGoToWater,
+    DrownedTridentAttack,
+    DrownedGoToBeach,
+    DrownedSwimUp,
     LeapAtTarget,
     FollowParent,
     Panic,
@@ -837,6 +837,7 @@ impl MobGoal {
                 | Self::ClimbPowderSnow
                 | Self::MeleeChase
                 | Self::RangedBow
+                | Self::DrownedTridentAttack
                 | Self::CreeperSwell
         )
     }
@@ -885,6 +886,10 @@ pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
         MobGoal::Float | MobGoal::ClimbPowderSnow => GOAL_JUMP,
         MobGoal::SilverfishWakeUpFriends => 0,
         MobGoal::SilverfishMergeWithStone => GOAL_MOVE,
+        MobGoal::DrownedGoToWater => GOAL_MOVE,
+        MobGoal::DrownedTridentAttack => GOAL_MOVE | GOAL_LOOK,
+        MobGoal::DrownedGoToBeach => GOAL_MOVE | GOAL_JUMP,
+        MobGoal::DrownedSwimUp => 0,
         MobGoal::LeapAtTarget => GOAL_MOVE | GOAL_JUMP,
         MobGoal::FollowParent => 0,
         MobGoal::Panic
@@ -947,6 +952,10 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
         MobGoal::ClimbPowderSnow => 1,
         MobGoal::SilverfishWakeUpFriends => 3,
         MobGoal::SilverfishMergeWithStone => 5,
+        MobGoal::DrownedGoToWater => 1,
+        MobGoal::DrownedTridentAttack => 2,
+        MobGoal::DrownedGoToBeach => 5,
+        MobGoal::DrownedSwimUp => 6,
         MobGoal::LeapAtTarget => 3,
         MobGoal::FollowParent => 4,
         MobGoal::Panic | MobGoal::EndermanAnger => 1,
@@ -1232,6 +1241,7 @@ pub(crate) const fn target_goal_flags(kind: MobKind, goal: TargetGoal) -> u8 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetClass {
     BabyTurtle,
+    Axolotl,
     Player,
     Villager,
     IronGolem,
@@ -1296,6 +1306,7 @@ impl TargetGoal {
         const CREEPER_HURT: GoalDefinition<TargetGoal> = HurtBy.register(MobKind::Creeper);
         const GOLEM: GoalDefinition<TargetGoal> = Nearest(IronGolem).register(MobKind::Zombie);
         const VILLAGER: GoalDefinition<TargetGoal> = Nearest(Villager).register(MobKind::Zombie);
+        const AXOLOTL: GoalDefinition<TargetGoal> = Nearest(Axolotl).register(MobKind::Drowned);
         const PIGLIN: GoalDefinition<TargetGoal> =
             Nearest(Piglin).register(MobKind::WitherSkeleton);
         const GOLEM_PLAYER: GoalDefinition<TargetGoal> =
@@ -1342,6 +1353,14 @@ impl TargetGoal {
             VILLAGER,
             GOLEM,
             Nearest(BabyTurtle).register(MobKind::Zombie),
+        ]);
+        const DROWNED_TABLE: [GoalDefinition<TargetGoal>; 6] = TargetGoal::with_slots([
+            HURT,
+            PLAYER,
+            VILLAGER,
+            GOLEM,
+            AXOLOTL,
+            Nearest(BabyTurtle).register(MobKind::Drowned),
         ]);
         const SKELETON_TURTLE: [GoalDefinition<TargetGoal>; 4] = TargetGoal::with_slots([
             HURT,
@@ -1395,7 +1414,8 @@ impl TargetGoal {
             MobKind::Enderman => &ENDERMAN_TABLE,
             MobKind::Endermite | SILVERFISH => &ENDERMITE_TABLE,
             MobKind::Zombie | MobKind::ZombieVillager | HUSK => &ZOMBIE_TURTLE,
-            MobKind::Drowned | MobKind::Illusioner => &ZOMBIE_TABLE,
+            MobKind::Drowned => &DROWNED_TABLE,
+            MobKind::Illusioner => &ZOMBIE_TABLE,
             MobKind::Skeleton | BOGGED | STRAY | PARCHED => &SKELETON_TURTLE,
             MobKind::Spider | CAVE_SPIDER => &SKELETON_TABLE,
             // WitherSkeleton.registerGoals adds piglins before calling super.
@@ -1757,7 +1777,19 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::LookAtPlayer,
             MobGoal::RandomLookAround,
         ],
-        MobKind::MagmaCube | MobKind::Drowned | MobKind::Guardian | MobKind::Phantom => {
+        MobKind::Drowned => &[
+            MobGoal::AttackTurtleEgg,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+            MobGoal::DrownedGoToWater,
+            MobGoal::DrownedTridentAttack,
+            MobGoal::MeleeChase,
+            MobGoal::DrownedGoToBeach,
+            MobGoal::DrownedSwimUp,
+            MobGoal::RandomStroll,
+            MobGoal::BreakDoor,
+        ],
+        MobKind::MagmaCube | MobKind::Guardian | MobKind::Phantom => {
             &[MobGoal::MeleeChase, MobGoal::RandomStroll]
         }
         MobKind::Ghast | MobKind::Witch | MobKind::Illusioner => {
@@ -3396,6 +3428,10 @@ mod tests {
             MobGoal::ClimbPowderSnow => "ClimbPowderSnow",
             MobGoal::SilverfishWakeUpFriends => "SilverfishWakeUpFriends",
             MobGoal::SilverfishMergeWithStone => "SilverfishMergeWithStone",
+            MobGoal::DrownedGoToWater => "DrownedGoToWater",
+            MobGoal::DrownedTridentAttack => "DrownedTridentAttack",
+            MobGoal::DrownedGoToBeach => "DrownedGoToBeach",
+            MobGoal::DrownedSwimUp => "DrownedSwimUp",
             MobGoal::LeapAtTarget => "LeapAtTarget",
             MobGoal::FollowParent => "FollowParent",
             MobGoal::RandomStroll => "RandomStroll",
@@ -3431,6 +3467,10 @@ mod tests {
             MobGoal::ClimbPowderSnow,
             MobGoal::SilverfishWakeUpFriends,
             MobGoal::SilverfishMergeWithStone,
+            MobGoal::DrownedGoToWater,
+            MobGoal::DrownedTridentAttack,
+            MobGoal::DrownedGoToBeach,
+            MobGoal::DrownedSwimUp,
             MobGoal::LeapAtTarget,
             MobGoal::AvoidEntity(AvoidSpecies::Armadillo),
             MobGoal::FollowParent,
@@ -3461,6 +3501,7 @@ mod tests {
             TargetGoal::Nearest(TargetClass::Player),
             TargetGoal::Nearest(TargetClass::Villager),
             TargetGoal::Nearest(TargetClass::IronGolem),
+            TargetGoal::Nearest(TargetClass::Axolotl),
             TargetGoal::Nearest(TargetClass::Piglin),
             TargetGoal::Nearest(TargetClass::Hostile),
             TargetGoal::Nearest(TargetClass::BabyTurtle),
@@ -3497,6 +3538,7 @@ mod tests {
             TargetGoal::Nearest(TargetClass::Player) => "NearestPlayer",
             TargetGoal::Nearest(TargetClass::Villager) => "NearestVillager",
             TargetGoal::Nearest(TargetClass::IronGolem) => "NearestIronGolem",
+            TargetGoal::Nearest(TargetClass::Axolotl) => "NearestAxolotl",
             TargetGoal::Nearest(TargetClass::Piglin) => "NearestPiglin",
             TargetGoal::Nearest(TargetClass::Hostile) => "NearestHostile",
             TargetGoal::Nearest(TargetClass::BabyTurtle) => "NearestBabyTurtle",

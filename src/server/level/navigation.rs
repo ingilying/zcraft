@@ -80,7 +80,7 @@ pub(super) fn can_open_wooden_door(kind: MobKind) -> bool {
 /// Paper `LivingEntity.maxUpStep` (`Attributes.STEP_HEIGHT`) per species.
 pub(super) fn mob_max_up_step(kind: MobKind) -> f64 {
     match kind {
-        MobKind::IronGolem => 1.0,
+        MobKind::IronGolem | MobKind::Drowned => 1.0,
         MobKind::Generic(_) => match kind.entity_type_name() {
             "minecraft:horse"
             | "minecraft:donkey"
@@ -201,27 +201,11 @@ pub(super) fn can_update_path(
     }
 }
 
-/// Paper `Mob.getPathfindingMalus(PathType)` including `AmphibiousNodeEvaluator` and species overrides.
-pub(super) fn mob_path_malus(kind: MobKind, nav: NavigationKind, path_type: u8) -> f32 {
-    match nav {
-        NavigationKind::Amphibious => match path_type {
-            pt::WATER => return 0.0,
-            pt::WALKABLE => return 6.0,
-            pt::WATER_BORDER => return 4.0,
-            _ => {}
-        },
-        NavigationKind::Water => match path_type {
-            pt::WATER => return 0.0,
-            pt::BREACH => return 4.0,
-            _ => return -1.0,
-        },
-        NavigationKind::Air => match path_type {
-            pt::OPEN | pt::WALKABLE | pt::ON_TOP_OF_TRAPDOOR | pt::ON_TOP_OF_POWDER_SNOW => {
-                return 0.0;
-            }
-            _ => {}
-        },
-        NavigationKind::Ground | NavigationKind::Climber => {}
+/// Paper `Mob.getPathfindingMalus(PathType)` outside `AmphibiousNodeEvaluator.prepare()`
+/// (used by `RandomPos.generateRandomPosTowardDirection`).
+pub(super) fn mob_base_path_malus(kind: MobKind, path_type: u8) -> f32 {
+    if navigation_kind(kind) == NavigationKind::Amphibious && path_type == pt::WATER {
+        return 0.0;
     }
     match kind {
         MobKind::Enderman if path_type == pt::WATER => return -1.0,
@@ -244,6 +228,31 @@ pub(super) fn mob_path_malus(kind: MobKind, nav: NavigationKind, path_type: u8) 
         _ => {}
     }
     path_type::default_malus(path_type)
+}
+
+/// Paper `Mob.getPathfindingMalus(PathType)` including `AmphibiousNodeEvaluator` and species overrides.
+pub(super) fn mob_path_malus(kind: MobKind, nav: NavigationKind, path_type: u8) -> f32 {
+    match nav {
+        NavigationKind::Amphibious => match path_type {
+            pt::WATER => return 0.0,
+            pt::WALKABLE => return 6.0,
+            pt::WATER_BORDER => return 4.0,
+            _ => {}
+        },
+        NavigationKind::Water => match path_type {
+            pt::WATER => return 0.0,
+            pt::BREACH => return 4.0,
+            _ => return -1.0,
+        },
+        NavigationKind::Air => match path_type {
+            pt::OPEN | pt::WALKABLE | pt::ON_TOP_OF_TRAPDOOR | pt::ON_TOP_OF_POWDER_SNOW => {
+                return 0.0;
+            }
+            _ => {}
+        },
+        NavigationKind::Ground | NavigationKind::Climber => {}
+    }
+    mob_base_path_malus(kind, path_type)
 }
 
 /// Per-search configuration mirroring Paper `NodeEvaluator.prepare(level, mob)`.

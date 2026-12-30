@@ -371,6 +371,37 @@ pub(crate) struct SilverfishState {
     pub admitted: bool,
 }
 
+/// Runtime-only state for Drowned goals (`DrownedGoToWaterGoal`, `DrownedTridentAttackGoal`,
+/// `DrownedGoToBeachGoal`, `DrownedSwimUpGoal`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DrownedState {
+    pub searching_for_land: bool,
+    pub swim_up_stuck: bool,
+    pub water_target: Option<BlockPos>,
+    pub water_admitted: bool,
+    pub beach_target: Option<BlockPos>,
+    pub beach_try_ticks: u16,
+    pub beach_cooldown: u16,
+    pub trident_attack_time: i32,
+    pub trident_see_time: i32,
+}
+
+impl Default for DrownedState {
+    fn default() -> Self {
+        Self {
+            searching_for_land: false,
+            swim_up_stuck: false,
+            water_target: None,
+            water_admitted: false,
+            beach_target: None,
+            beach_try_ticks: 0,
+            beach_cooldown: 0,
+            trident_attack_time: -1,
+            trident_see_time: 0,
+        }
+    }
+}
+
 /// Armadillo.state from Paper NBT. Only idle armadillos repel spiders.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ArmadilloState {
@@ -691,6 +722,13 @@ impl HandEquipment {
         (!self.main_hand.is_empty() && self.main_hand.item_id == bow_id)
             || (!self.off_hand.is_empty() && self.off_hand.item_id == bow_id)
     }
+
+    pub fn holds_trident(&self) -> bool {
+        let Some(trident_id) = GameRegistries::global().item_id("minecraft:trident") else {
+            return false;
+        };
+        !self.main_hand.is_empty() && self.main_hand.item_id == trident_id
+    }
 }
 
 /// Layer 2 breeding, baby, and panic state mounted on ageable/passive mobs.
@@ -974,8 +1012,11 @@ pub fn build_mob_entity(
         builder.add(CubeSize(1));
     }
     builder.add(MobCore::new(mob_kind));
-    if mob_kind.is_standard_zombie() {
+    if mob_kind.is_zombie_family() {
         builder.add(ZombieGoals::default());
+    }
+    if mob_kind == MobKind::Drowned {
+        builder.add(DrownedState::default());
     }
     if mob_kind == MobKind::ZombieVillager {
         builder.add(ZombieVillagerCuring::default());

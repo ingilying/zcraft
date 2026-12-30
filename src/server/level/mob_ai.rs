@@ -15,7 +15,7 @@ use crate::entity::ai::{
     TargetGoal, active_mob_goal_definitions, goals_for_mob, mob_goal_definitions,
     reduced_tick_delay, rotate_towards, target_goal_interval, target_goal_unseen_ticks,
 };
-use crate::entity::components::{EndermiteState, Retaliation, SilverfishState};
+use crate::entity::components::{DrownedState, EndermiteState, Retaliation, SilverfishState};
 use crate::entity::physics::{Fluid, body_fluid};
 use crate::entity::{
     ActivationState, Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind,
@@ -340,6 +340,11 @@ struct ActionGoalInputs<'a> {
     perception: &'a Perception,
     has_target: bool,
     holds_bow: bool,
+    holds_trident: bool,
+    in_water: bool,
+    drowned_bright: bool,
+    drowned_ok_target: bool,
+    sea_level: i32,
     is_sitting: bool,
     owner_distance: Option<f64>,
     can_float: bool,
@@ -367,6 +372,9 @@ struct ActionGoalState {
     climbing_snow: bool,
     silverfish_wake: bool,
     silverfish_merge: Option<BlockPos>,
+    drowned_water: Option<BlockPos>,
+    drowned_beach: Option<BlockPos>,
+    drowned_swim_up: bool,
     dropped_target: bool,
     creeper_swell: bool,
     escape: Option<(EntityId, BlockPos, bool)>,
@@ -1102,7 +1110,7 @@ impl ServerLevel {
             Option<&mut SkeletonRangedState>,
         )>(id)
             && (core.mob_kind.is_abstract_skeleton()
-                || core.mob_kind.is_standard_zombie()
+                || core.mob_kind.is_zombie_family()
                 || core.mob_kind == MobKind::Illusioner)
         {
             // reassessWeaponGoal removes the old registration immediately, stopping it once
@@ -1114,7 +1122,10 @@ impl ServerLevel {
                 |d| {
                     matches!(
                         d.goal,
-                        MobGoal::MeleeChase | MobGoal::RangedBow | MobGoal::SpearUse
+                        MobGoal::MeleeChase
+                            | MobGoal::RangedBow
+                            | MobGoal::SpearUse
+                            | MobGoal::DrownedTridentAttack
                     )
                 },
                 |_| stopped = true,
@@ -1701,6 +1712,8 @@ impl ServerLevel {
             let leap_target = Cell::new(None);
             let sf_merge = Cell::new(None);
             let sf_stroll = Cell::new(None);
+            let drowned_water = Cell::new(None);
+            let drowned_beach = Cell::new(None);
             let watching = Cell::new(look.look_player);
             let remaining = look.look_ticks;
             let stroll = Cell::new(None);
@@ -2028,13 +2041,109 @@ impl ServerLevel {
                         sf_stroll.set(goal);
                         goal.is_some()
                     }
+                    MobGoal::DrownedGoToWater => {
+                        if running {
+                            return self.entities.get_comp::<DrownedState>(id).is_some_and(|d| {
+                                d.water_target.is_some()
+                                    && (!d.water_admitted
+                                        || self.entities.get_comp::<MobNavigation>(id).is_some_and(
+                                            |nav| !nav.is_done() || nav.delayed_recompute,
+                                        ))
+                            });
+                        }
+                        if !inputs.drowned_bright || inputs.in_water {
+                            return false;
+                        }
+                        let mut cache =
+                            OwnedChunkReadCache::new(self.chunks_for_dimension(inputs.dim));
+                        let base = inputs.pos.block_pos();
+                        let mut found = None;
+                        for _ in 0..10 {
+                            let dx = rng.borrow_mut().next_u32_bounded(20) as i32 - 10;
+                            let dy = 2 - rng.borrow_mut().next_u32_bounded(8) as i32;
+                            let dz = rng.borrow_mut().next_u32_bounded(20) as i32 - 10;
+                            let p = base.offset(dx, dy, dz);
+                            if cache.is_loaded(p.chunk_pos())
+                                && crate::entity::physics::is_water(cache.get_block(p))
+                            {
+                                found = Some(p);
+                                break;
+                            }
+                        }
+                        drowned_water.set(found);
+                        found.is_some()
+                    }
+                    MobGoal::DrownedTridentAttack => {
+                        if running {
+                            inputs.holds_trident
+                                && !inputs.is_sitting
+                                && (inputs.has_target
+                                    || self
+                                        .entities
+                                        .get_comp::<MobNavigation>(id)
+                                        .is_some_and(|nav| !nav.is_done()))
+                        } else {
+                            inputs.has_target && inputs.holds_trident && !inputs.is_sitting
+                        }
+                    }
+                    MobGoal::DrownedGoToBeach => {
+                        let mut cache =
+                            OwnedChunkReadCache::new(self.chunks_for_dimension(inputs.dim));
+                        if running {
+                            return self.entities.get_comp::<DrownedState>(id).is_some_and(|d| {
+                                d.beach_try_ticks <= 1200
+                                    && d.beach_target
+                                        .is_some_and(|p| is_valid_drowned_beach(&mut cache, p))
+                            });
+                        }
+                        if inputs.drowned_bright
+                            || !inputs.in_water
+                            || inputs.pos.y < f64::from(inputs.sea_level - 3)
+                        {
+                            return false;
+                        }
+                        if let Some(mut d) = self.entities.get_comp_mut::<DrownedState>(id)
+                            && d.beach_cooldown > 0
+                        {
+                            d.beach_cooldown -= 1;
+                            return false;
+                        }
+                        let found = find_drowned_beach(&mut cache, inputs.pos.block_pos());
+                        if let Some(mut d) = self.entities.get_comp_mut::<DrownedState>(id) {
+                            d.beach_cooldown = if found.is_some() {
+                                reduced_tick_delay(20) as u16
+                            } else {
+                                reduced_tick_delay(200 + rng.borrow_mut().next_u32_bounded(200))
+                                    as u16
+                            };
+                        }
+                        drowned_beach.set(found);
+                        found.is_some()
+                    }
+                    MobGoal::DrownedSwimUp => {
+                        let base_ok = !inputs.drowned_bright
+                            && inputs.in_water
+                            && inputs.pos.y < f64::from(inputs.sea_level - 2);
+                        if running {
+                            base_ok
+                                && self
+                                    .entities
+                                    .get_comp::<DrownedState>(id)
+                                    .is_some_and(|d| !d.swim_up_stuck)
+                        } else {
+                            base_ok
+                        }
+                    }
                     MobGoal::FollowParent => {
                         parent.is_some() && (!running || previous_parent == parent)
                     }
                     MobGoal::CreeperSwell => inputs.can_swell,
                     MobGoal::MeleeChase if uses_melee_attack_goal(kind) => {
                         if running {
-                            if !inputs.has_target || inputs.is_sitting {
+                            if !inputs.has_target
+                                || inputs.is_sitting
+                                || (kind == MobKind::Drowned && !inputs.drowned_ok_target)
+                            {
                                 return false;
                             }
                             if kind.is_spider() {
@@ -2058,6 +2167,9 @@ impl ServerLevel {
                                 .entities
                                 .get_comp::<MobNavigation>(id)
                                 .is_some_and(|nav| !nav.is_done() || nav.delayed_recompute);
+                        }
+                        if kind == MobKind::Drowned && !inputs.drowned_ok_target {
+                            return false;
                         }
                         if let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(id)
                         {
@@ -2187,17 +2299,33 @@ impl ServerLevel {
                             .dimensions
                             .get(inputs.dim)
                             .map_or(0.0, |d| d.dimension_type.ambient_light);
-                        let goal = stroll_ground(
-                            &mut cache,
-                            GroundQuery {
-                                kind,
-                                pos: inputs.pos,
-                                day_time: self.day_time,
-                                ambient_light,
-                            },
-                            &mut rng.borrow_mut(),
-                            water,
-                        );
+                        let goal = if kind == MobKind::Drowned {
+                            random_ground(
+                                &mut cache,
+                                GroundQuery {
+                                    kind,
+                                    pos: inputs.pos,
+                                    day_time: self.day_time,
+                                    ambient_light,
+                                },
+                                &mut rng.borrow_mut(),
+                                10,
+                                7,
+                                false,
+                            )
+                        } else {
+                            stroll_ground(
+                                &mut cache,
+                                GroundQuery {
+                                    kind,
+                                    pos: inputs.pos,
+                                    day_time: self.day_time,
+                                    ambient_light,
+                                },
+                                &mut rng.borrow_mut(),
+                                water,
+                            )
+                        };
                         stroll.set(goal);
                         goal.is_some()
                     }
@@ -2404,6 +2532,43 @@ impl ServerLevel {
                             }
                         }
                     }
+                    MobGoal::DrownedGoToWater => {
+                        if let Some(mut d) = self.entities.get_comp_mut::<DrownedState>(id) {
+                            if started {
+                                d.water_target = drowned_water.get();
+                                d.water_admitted = false;
+                            } else {
+                                d.water_target = None;
+                                d.water_admitted = false;
+                            }
+                        }
+                    }
+                    MobGoal::DrownedTridentAttack => {
+                        if let Some(mut d) = self.entities.get_comp_mut::<DrownedState>(id) {
+                            d.trident_attack_time = -1;
+                            d.trident_see_time = 0;
+                        }
+                    }
+                    MobGoal::DrownedGoToBeach => {
+                        if let Some(mut d) = self.entities.get_comp_mut::<DrownedState>(id) {
+                            if started {
+                                d.searching_for_land = false;
+                                d.beach_target = drowned_beach.get();
+                                d.beach_try_ticks = 0;
+                            } else {
+                                d.beach_target = None;
+                                d.beach_try_ticks = 0;
+                            }
+                        }
+                    }
+                    MobGoal::DrownedSwimUp => {
+                        if let Some(mut d) = self.entities.get_comp_mut::<DrownedState>(id) {
+                            d.searching_for_land = started;
+                            if started {
+                                d.swim_up_stuck = false;
+                            }
+                        }
+                    }
                     MobGoal::LookAtPlayer if started => {
                         look.look_player = watching.get();
                         look.look_ticks = watch_duration(rng);
@@ -2530,6 +2695,28 @@ impl ServerLevel {
                         state.stroll = sf.stroll;
                     }
                 }
+                MobGoal::DrownedGoToWater if state.idle_goal.is_none() => {
+                    if let Some(d) = self.entities.get_comp::<DrownedState>(id)
+                        && d.water_target.is_some()
+                    {
+                        state.idle_goal = Some(def.goal);
+                        state.drowned_water = d.water_target;
+                    }
+                }
+                MobGoal::DrownedGoToBeach if state.idle_goal.is_none() => {
+                    if let Some(mut d) = self.entities.get_comp_mut::<DrownedState>(id)
+                        && d.beach_target.is_some()
+                    {
+                        if core.goal_selector.should_tick(def, full_ai) {
+                            d.beach_try_ticks = d.beach_try_ticks.saturating_add(1);
+                        }
+                        state.idle_goal = Some(def.goal);
+                        state.drowned_beach = d.beach_target;
+                    }
+                }
+                MobGoal::DrownedSwimUp if core.goal_selector.should_tick(def, full_ai) => {
+                    state.drowned_swim_up = true;
+                }
                 MobGoal::Float if core.goal_selector.should_tick(def, full_ai) => {
                     state.floating = true
                 }
@@ -2548,7 +2735,7 @@ impl ServerLevel {
                     state.escape = look.escape;
                 }
                 MobGoal::SpearUse => state.combat_goal = Some(def.goal),
-                MobGoal::MeleeChase | MobGoal::RangedBow
+                MobGoal::MeleeChase | MobGoal::RangedBow | MobGoal::DrownedTridentAttack
                     if state.combat_goal.is_none()
                         && core.goal_selector.should_tick(def, full_ai) =>
                 {
@@ -3122,16 +3309,14 @@ impl ServerLevel {
             let mut nearest: Option<(EntityId, Vec3)> = None;
             let spider_in_light = mob_kind.is_spider()
                 && self.spider_in_light(&dim_id, eye, dim_cache.for_dim(&dim_id));
+            let drowned_bright = mob_kind == MobKind::Drowned && self.is_bright_outside(&dim_id);
             if !brain_driven {
-                let mut eligible = |id, pos: Vec3, check_sight: bool| {
+                let mut eligible = |id, pos: Vec3, check_sight: bool, require_water: bool| {
                     if self.ai_allies(mob_id, id) || !self.mob_can_attack(mob_kind, id) {
                         return false;
                     }
                     let cache = dim_cache.for_dim(&dim_id);
-                    if mob_kind == MobKind::Drowned
-                        && is_daytime
-                        && path_block(cache.get_block(pos.block_pos())) != PathBlock::Water
-                    {
+                    if require_water && !self.entity_in_water(id, pos, cache) {
                         return false;
                     }
                     if !check_sight {
@@ -3174,7 +3359,7 @@ impl ServerLevel {
                     };
                     nearest = previous_target
                         .and_then(live_target)
-                        .filter(|(id, pos)| eligible(*id, *pos, false));
+                        .filter(|(id, pos)| eligible(*id, *pos, false, false));
                     let mut alert_attacker = None;
                     let mut reset_universal_anger = false;
                     if full_ai {
@@ -3189,12 +3374,12 @@ impl ServerLevel {
                         if nearest.is_none()
                             && let Some(hurt_id) = hurt_target_fallback(&combat, definitions)
                         {
-                            nearest =
-                                live_target(hurt_id).filter(|(id, pos)| eligible(*id, *pos, false));
+                            nearest = live_target(hurt_id)
+                                .filter(|(id, pos)| eligible(*id, *pos, false, false));
                         }
                         nearest = nearest.filter(|&(id, pos)| {
                             retains_target_in_sight_memory(&mut combat, mob_kind, || {
-                                eligible(id, pos, true)
+                                eligible(id, pos, true, false)
                             })
                         });
                         let retained = nearest;
@@ -3227,8 +3412,9 @@ impl ServerLevel {
                                     TargetGoal::OwnerHurtBy | TargetGoal::OwnerHurt => self
                                         .wolf_owner_target(mob_id, goal)
                                         .and_then(|(id, tick)| {
-                                            let pair = live_target(id)
-                                                .filter(|(id, pos)| eligible(*id, *pos, true))?;
+                                            let pair = live_target(id).filter(|(id, pos)| {
+                                                eligible(*id, *pos, true, false)
+                                            })?;
                                             owner_event = Some((goal, tick));
                                             Some(pair)
                                         }),
@@ -3239,7 +3425,7 @@ impl ServerLevel {
                                         |id| self.entities.player(id).is_some(),
                                     )
                                     .and_then(live_target_any_range)
-                                    .filter(|(id, pos)| eligible(*id, *pos, false)),
+                                    .filter(|(id, pos)| eligible(*id, *pos, false, false)),
                                     TargetGoal::Nearest(TargetClass::Player) => {
                                         perception.players.get(&dim_id).and_then(|grid| {
                                             grid.nearest_attackable_player(
@@ -3256,7 +3442,7 @@ impl ServerLevel {
                                                             mob_kind,
                                                             MobKind::Ghast | MobKind::MagmaCube
                                                         ) || (mob_pos.y - pos.y).abs() <= 4.0)
-                                                        && eligible(id, pos, true)
+                                                        && eligible(id, pos, true, drowned_bright)
                                                 },
                                             )
                                         })
@@ -3272,7 +3458,7 @@ impl ServerLevel {
                                         |id, pos| {
                                             (class != TargetClass::BabyTurtle
                                                 || self.turtle_on_land(id, &dim_id, pos))
-                                                && eligible(id, pos, true)
+                                                && eligible(id, pos, true, false)
                                         },
                                     ),
                                     TargetGoal::ResetUniversalAnger => unreachable!(),
@@ -3523,11 +3709,21 @@ impl ServerLevel {
                 } else {
                     (None, false, false)
                 };
-                let zombie = if mob_kind.is_standard_zombie() {
+                let zombie = if mob_kind.is_zombie_family() {
                     self.zombie_inputs(mob_id)
                 } else {
                     Default::default()
                 };
+                let holds_trident = self
+                    .entities
+                    .get_comp::<HandEquipment>(mob_id)
+                    .is_some_and(|h| h.holds_trident());
+                let drowned_ok_target = mob_kind == MobKind::Drowned
+                    && nearest.is_some_and(|(tid, tpos)| {
+                        !drowned_bright
+                            || self.entity_in_water(tid, tpos, dim_cache.for_dim(&dim_id))
+                    });
+                let sea_level = self.dimensions.get(&dim_id).map_or(63, |d| d.sea_level);
                 action_state = self.update_mob_action_goals(
                     &ActionGoalInputs {
                         zombie,
@@ -3539,6 +3735,11 @@ impl ServerLevel {
                         perception: &perception,
                         has_target: nearest.is_some(),
                         holds_bow,
+                        holds_trident,
+                        in_water: fluid.water(),
+                        drowned_bright,
+                        drowned_ok_target,
+                        sea_level,
                         is_sitting,
                         owner_distance: owner_pos.map(|(_, pos)| mob_pos.distance_squared(pos)),
                         can_climb_snow,
@@ -3599,7 +3800,7 @@ impl ServerLevel {
                     && holds_bow;
                 combat_goal = action_state.combat_goal;
 
-                if mob_kind.is_standard_zombie()
+                if mob_kind.is_zombie_family()
                     && let Some((goal, reach, force_path)) = self
                         .zombie_blocks(
                             mob_id,
@@ -3696,20 +3897,39 @@ impl ServerLevel {
                     {
                         nav.direct_move = None;
                     }
-                    let handled_ranged = (skeleton_uses_bow
-                        || matches!(mob_kind, MobKind::Blaze | MobKind::Ghast | MobKind::Witch))
-                        && self.tick_ranged_attack(
+                    let handled_trident = combat_goal == Some(MobGoal::DrownedTridentAttack)
+                        && self.tick_drowned_trident(
                             mob_id,
-                            body_spec,
+                            mob_handle,
                             &dim_id,
                             mob_pos,
                             eye,
-                            Some((target_id, target_pos)),
+                            target_id,
+                            target_pos,
+                            target_eye,
                             dim_cache.for_dim(&dim_id),
                             sensing,
                             &mut target_random,
                             &mut ranged_shots,
                         );
+                    let handled_ranged = handled_trident
+                        || ((skeleton_uses_bow
+                            || matches!(
+                                mob_kind,
+                                MobKind::Blaze | MobKind::Ghast | MobKind::Witch
+                            ))
+                            && self.tick_ranged_attack(
+                                mob_id,
+                                body_spec,
+                                &dim_id,
+                                mob_pos,
+                                eye,
+                                Some((target_id, target_pos)),
+                                dim_cache.for_dim(&dim_id),
+                                sensing,
+                                &mut target_random,
+                                &mut ranged_shots,
+                            ));
                     let using_spear = combat_goal == Some(MobGoal::SpearUse);
                     let mut retreat = None;
                     if using_spear && let Some(weapon) = zombie.spear {
@@ -3853,7 +4073,7 @@ impl ServerLevel {
                                     avoid_sun,
                                     0,
                                 );
-                                if mob_kind.is_standard_zombie() {
+                                if mob_kind.is_zombie_family() {
                                     eval_cfg.can_open_doors =
                                         self.zombie_can_plan_doors(mob_id, mob_kind, &dim_id);
                                 }
@@ -4039,7 +4259,7 @@ impl ServerLevel {
                                 avoid_sun,
                                 0,
                             );
-                            if mob_kind.is_standard_zombie() {
+                            if mob_kind.is_zombie_family() {
                                 eval_cfg.can_open_doors =
                                     self.zombie_can_plan_doors(mob_id, mob_kind, &dim_id);
                             }
@@ -4121,6 +4341,103 @@ impl ServerLevel {
                     }
                     let active_goal = action_state.idle_goal;
                     let idle_target = action_state.idle_target;
+                    if let Some(goal) = action_state.drowned_water {
+                        let need_path = self
+                            .entities
+                            .query_handle_mut::<&mut DrownedState>(mob_handle)
+                            .is_some_and(|d| {
+                                let fresh = !d.water_admitted;
+                                d.water_admitted = true;
+                                fresh
+                            })
+                            || self
+                                .entities
+                                .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                                .is_some_and(|nav| {
+                                    nav.delayed_recompute && nav.target_pos == Some(goal)
+                                });
+                        if need_path {
+                            self.tick_block_path(
+                                mob_handle,
+                                goal,
+                                &dim_id,
+                                dim_cache.for_dim(&dim_id),
+                                nav_eval,
+                                true,
+                                0,
+                            );
+                        }
+                    } else if let Some(goal) = action_state.drowned_beach {
+                        let try_ticks = self
+                            .entities
+                            .get_comp::<DrownedState>(mob_id)
+                            .map_or(0, |d| d.beach_try_ticks);
+                        if try_ticks <= 1 || try_ticks.is_multiple_of(40) {
+                            self.tick_block_path(
+                                mob_handle,
+                                goal.offset(0, 1, 0),
+                                &dim_id,
+                                dim_cache.for_dim(&dim_id),
+                                nav_eval,
+                                true,
+                                1,
+                            );
+                        }
+                    } else if action_state.drowned_swim_up {
+                        let sea_level = self.dimensions.get(&dim_id).map_or(63, |d| d.sea_level);
+                        let need_up = mob_pos.y < f64::from(sea_level - 1)
+                            && self
+                                .entities
+                                .get_comp::<MobNavigation>(mob_id)
+                                .is_some_and(|nav| {
+                                    nav.is_done()
+                                        || nav.target_pos.is_some_and(|tp| {
+                                            mob_pos.distance_squared(Vec3::new(
+                                                f64::from(tp.x),
+                                                f64::from(tp.y),
+                                                f64::from(tp.z),
+                                            )) < 4.0
+                                        })
+                                });
+                        if need_up {
+                            let cache = dim_cache.for_dim(&dim_id);
+                            let base = mob_pos.block_pos();
+                            let mut picked = None;
+                            for _ in 0..10 {
+                                let dx = target_random.next_u32_bounded(9) as i32 - 4;
+                                let dy = target_random.next_u32_bounded(8) as i32;
+                                let dz = target_random.next_u32_bounded(9) as i32 - 4;
+                                let p = BlockPos::new(
+                                    base.x + dx,
+                                    (base.y + dy).min(sea_level - 1),
+                                    base.z + dz,
+                                );
+                                if cache.is_loaded(p.chunk_pos())
+                                    && (crate::entity::physics::is_water(cache.get_block(p))
+                                        || cache.get_block(p) == 0)
+                                {
+                                    picked = Some(p);
+                                    break;
+                                }
+                            }
+                            if let Some(goal) = picked {
+                                self.tick_block_path(
+                                    mob_handle,
+                                    goal,
+                                    &dim_id,
+                                    dim_cache.for_dim(&dim_id),
+                                    nav_eval,
+                                    true,
+                                    1,
+                                );
+                            } else if let Some(d) = self
+                                .entities
+                                .query_handle_mut::<&mut DrownedState>(mob_handle)
+                            {
+                                d.swim_up_stuck = true;
+                            }
+                        }
+                    }
                     let stroll_goal = matches!(
                         active_goal,
                         Some(MobGoal::RandomStroll | MobGoal::SilverfishMergeWithStone)
@@ -4446,7 +4763,7 @@ impl ServerLevel {
                                 mob_pos.z + dz / dist * step_speed,
                             );
                             let allow_wood_doors = can_open_wooden_door(mob_kind)
-                                || (mob_kind.is_standard_zombie()
+                                || (mob_kind.is_zombie_family()
                                     && self.zombie_can_plan_doors(mob_id, mob_kind, &dim_id));
                             if mob_can_occupy_feet_with_doors(
                                 dim_cache.for_dim(&dim_id),
@@ -4502,7 +4819,7 @@ impl ServerLevel {
                             }
                         }
                         let allow_wood_doors = can_open_wooden_door(mob_kind)
-                            || (mob_kind.is_standard_zombie()
+                            || (mob_kind.is_zombie_family()
                                 && self.zombie_can_plan_doors(mob_id, mob_kind, &dim_id));
                         if let Some(feet_state) = mob_can_occupy_feet_with_doors(
                             dim_cache.for_dim(&dim_id),
@@ -4510,7 +4827,8 @@ impl ServerLevel {
                             wp,
                             allow_wood_doors,
                         ) {
-                            water_landing = path_block(feet_state) == PathBlock::Water;
+                            water_landing =
+                                !on_ground && path_block(feet_state) == PathBlock::Water;
                             let stuck = self
                                 .entities
                                 .query_handle_mut::<&mut MobNavigation>(mob_handle)
@@ -4740,9 +5058,11 @@ impl ServerLevel {
                     0
                 };
                 let aggressive = if mob_kind.is_zombie_family() {
-                    combat_goal == Some(MobGoal::SpearUse)
-                        || (combat_goal == Some(MobGoal::MeleeChase)
-                            && zombie_is_aggressive(core.attack_goal_ticks, core.attack_cooldown))
+                    matches!(
+                        combat_goal,
+                        Some(MobGoal::SpearUse | MobGoal::DrownedTridentAttack)
+                    ) || (combat_goal == Some(MobGoal::MeleeChase)
+                        && zombie_is_aggressive(core.attack_goal_ticks, core.attack_cooldown))
                 } else {
                     combat_goal.is_some()
                 };
@@ -6878,15 +7198,15 @@ impl ServerLevel {
                 && dim_cache.get_sky_light_if_dim(&dim_id, mob_pos.block_pos()) >= 15;
             let spider_in_light = mob_kind.is_spider()
                 && self.spider_in_light(&dim_id, eye, dim_cache.for_dim(&dim_id));
-            let mut eligible = |id, pos: Vec3, check_sight: bool| {
+            let drowned_bright = mob_kind == MobKind::Drowned && self.is_bright_outside(&dim_id);
+            let drowned_in_water = mob_kind == MobKind::Drowned
+                && self.entity_in_water(mob_id, mob_pos, dim_cache.for_dim(&dim_id));
+            let mut eligible = |id, pos: Vec3, check_sight: bool, require_water: bool| {
                 if self.ai_allies(mob_id, id) || !self.mob_can_attack(mob_kind, id) {
                     return false;
                 }
                 let cache = dim_cache.for_dim(&dim_id);
-                if mob_kind == MobKind::Drowned
-                    && is_daytime
-                    && path_block(cache.get_block(pos.block_pos())) != PathBlock::Water
-                {
+                if require_water && !self.entity_in_water(id, pos, cache) {
                     return false;
                 }
                 !check_sight || mob_has_line_of_sight_cached(cache, eye, self.target_eye(id, pos))
@@ -6905,6 +7225,11 @@ impl ServerLevel {
                     .entities
                     .get_comp::<Tameable>(mob_id)
                     .is_some_and(|t| t.sitting);
+                let holds_trident = self
+                    .entities
+                    .get_comp::<HandEquipment>(mob_id)
+                    .is_some_and(|h| h.holds_trident());
+                let sea_level = self.dimensions.get(&dim_id).map_or(63, |d| d.sea_level);
                 let mut inactive_nav = NavEvalScratch::default();
                 let state = self.update_mob_action_goals(
                     &ActionGoalInputs {
@@ -6917,6 +7242,11 @@ impl ServerLevel {
                         perception,
                         has_target: previous_target.is_some(),
                         holds_bow,
+                        holds_trident,
+                        in_water: drowned_in_water,
+                        drowned_bright,
+                        drowned_ok_target: mob_kind == MobKind::Drowned && !drowned_bright,
+                        sea_level,
                         is_sitting,
                         owner_distance: None,
                         can_float,
@@ -6982,7 +7312,7 @@ impl ServerLevel {
                 };
                 let mut nearest = previous_target
                     .and_then(live_target)
-                    .filter(|(id, pos)| eligible(*id, *pos, false));
+                    .filter(|(id, pos)| eligible(*id, *pos, false, false));
                 let mut alert_attacker = None;
                 let mut reset_universal_anger = false;
                 if let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob_id) {
@@ -6990,12 +7320,12 @@ impl ServerLevel {
                     if nearest.is_none()
                         && let Some(hurt_id) = hurt_target_fallback(&combat, definitions)
                     {
-                        nearest =
-                            live_target(hurt_id).filter(|(id, pos)| eligible(*id, *pos, false));
+                        nearest = live_target(hurt_id)
+                            .filter(|(id, pos)| eligible(*id, *pos, false, false));
                     }
                     nearest = nearest.filter(|&(id, pos)| {
                         retains_target_in_sight_memory(&mut combat, mob_kind, || {
-                            eligible(id, pos, true)
+                            eligible(id, pos, true, false)
                         })
                     });
                     let retained = nearest;
@@ -7028,7 +7358,7 @@ impl ServerLevel {
                                 TargetGoal::OwnerHurtBy | TargetGoal::OwnerHurt => {
                                     self.wolf_owner_target(mob_id, goal).and_then(|(id, tick)| {
                                         let pair = live_target(id)
-                                            .filter(|(id, pos)| eligible(*id, *pos, true))?;
+                                            .filter(|(id, pos)| eligible(*id, *pos, true, false))?;
                                         owner_event = Some((goal, tick));
                                         Some(pair)
                                     })
@@ -7040,7 +7370,7 @@ impl ServerLevel {
                                     |id| self.entities.player(id).is_some(),
                                 )
                                 .and_then(live_target_any_range)
-                                .filter(|(id, pos)| eligible(*id, *pos, false)),
+                                .filter(|(id, pos)| eligible(*id, *pos, false, false)),
                                 TargetGoal::Nearest(TargetClass::Player) => {
                                     perception.players.get(&dim_id).and_then(|grid| {
                                         grid.nearest_attackable_player(
@@ -7057,7 +7387,7 @@ impl ServerLevel {
                                                         mob_kind,
                                                         MobKind::Ghast | MobKind::MagmaCube
                                                     ) || (mob_pos.y - pos.y).abs() <= 4.0)
-                                                    && eligible(id, pos, true)
+                                                    && eligible(id, pos, true, drowned_bright)
                                             },
                                         )
                                     })
@@ -7073,7 +7403,7 @@ impl ServerLevel {
                                     |id, pos| {
                                         (class != TargetClass::BabyTurtle
                                             || self.turtle_on_land(id, &dim_id, pos))
-                                            && eligible(id, pos, true)
+                                            && eligible(id, pos, true, false)
                                     },
                                 ),
                                 TargetGoal::ResetUniversalAnger => unreachable!(),
@@ -8465,6 +8795,98 @@ impl ServerLevel {
             .then_some((below, regs.block_state_id("minecraft:dirt")?))
     }
 
+    fn entity_in_water(&self, id: EntityId, pos: Vec3, cache: &mut OwnedChunkReadCache) -> bool {
+        let collider = self
+            .entities
+            .get_comp::<Collider>(id)
+            .map(|c| *c)
+            .unwrap_or_else(|| Collider::new(0.3, 1.8));
+        body_fluid(collider.bounding_box(pos), |p| cache.get_block(p)).water()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tick_drowned_trident(
+        &mut self,
+        mob_id: EntityId,
+        mob_handle: hecs::Entity,
+        dim_id: &str,
+        mob_pos: Vec3,
+        eye: Vec3,
+        target_id: EntityId,
+        target_pos: Vec3,
+        target_eye: Vec3,
+        cache: &mut OwnedChunkReadCache,
+        sensing: &mut MobSensing,
+        rng: &mut LegacyRandomSource,
+        ranged_shots: &mut Vec<(String, EntityId, Vec3, Vec3, ProjectileKind)>,
+    ) -> bool {
+        let dist_sq = mob_pos.distance_squared(target_pos);
+        let has_los = sensing.has_line_of_sight(target_id, || {
+            mob_has_line_of_sight_cached(cache, eye, target_eye)
+        });
+        let (stop_nav, fire) = if let Some(d) = self
+            .entities
+            .query_handle_mut::<&mut DrownedState>(mob_handle)
+        {
+            if has_los {
+                d.trident_see_time = d.trident_see_time.saturating_add(1);
+            } else {
+                d.trident_see_time = 0;
+            }
+            let stop_nav = dist_sq <= 100.0 && d.trident_see_time >= 5;
+            d.trident_attack_time -= 1;
+            let fire = if d.trident_attack_time == 0 {
+                if has_los {
+                    d.trident_attack_time = 40;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                if d.trident_attack_time < 0 {
+                    d.trident_attack_time = 40;
+                }
+                false
+            };
+            (stop_nav, fire)
+        } else {
+            return false;
+        };
+        if fire {
+            let target_height = self
+                .entities
+                .get_comp::<Collider>(target_id)
+                .map_or(1.8, |c| c.height);
+            let origin = Vec3::new(mob_pos.x, eye.y - 0.1, mob_pos.z);
+            let vel = skeleton_arrow_velocity(
+                origin,
+                target_pos,
+                target_height,
+                self.level_data.difficulty,
+                rng,
+            );
+            ranged_shots.push((
+                dim_id.to_owned(),
+                mob_id,
+                origin,
+                vel,
+                ProjectileKind::Trident,
+            ));
+        }
+        if stop_nav {
+            if let Some((nav, controls)) = self
+                .entities
+                .query_handle_mut::<(&mut MobNavigation, &mut MobControls)>(mob_handle)
+            {
+                nav.stop();
+                controls.move_control.set_wait();
+            }
+            true
+        } else {
+            false
+        }
+    }
+
     async fn silverfish_merge_into(&mut self, dim: &str, mob_id: EntityId, pos: BlockPos) -> bool {
         if !self.level_data.mob_griefing {
             return false;
@@ -8724,10 +9146,48 @@ fn skeleton_bow_interval(kind: MobKind, difficulty: u8) -> i16 {
     }
 }
 
+fn is_valid_drowned_beach(cache: &mut OwnedChunkReadCache, pos: BlockPos) -> bool {
+    if !cache.is_loaded(pos.chunk_pos()) {
+        return false;
+    }
+    let state = cache.get_block(pos);
+    if state == 0 || crate::entity::physics::is_water(state) {
+        return false;
+    }
+    if BlockCollisionTable::global().boxes(state).is_empty() {
+        return false;
+    }
+    let above1 = pos.offset(0, 1, 0);
+    let above2 = pos.offset(0, 2, 0);
+    cache.get_block(above1) == 0 && cache.get_block(above2) == 0
+}
+
+fn find_drowned_beach(cache: &mut OwnedChunkReadCache, base: BlockPos) -> Option<BlockPos> {
+    // Paper `MoveToBlockGoal(drowned, 1.0, 8, 2)` spiral search order.
+    const Y_OFFS: [i32; 3] = [0, 1, -1];
+    for y in Y_OFFS {
+        for r in 0..=8_i32 {
+            let mut x = 0_i32;
+            while x <= r {
+                let mut z = if x < r && x > -r { r } else { 0 };
+                while z <= r {
+                    let p = base.offset(x, y, z);
+                    if is_valid_drowned_beach(cache, p) {
+                        return Some(p);
+                    }
+                    z = if z > 0 { -z } else { 1 - z };
+                }
+                x = if x > 0 { -x } else { 1 - x };
+            }
+        }
+    }
+    None
+}
+
 fn uses_melee_attack_goal(kind: MobKind) -> bool {
     kind.is_spider()
         || kind.is_abstract_skeleton()
-        || kind.is_standard_zombie()
+        || kind.is_zombie_family()
         || matches!(
             kind,
             MobKind::Creeper | MobKind::Endermite | crate::entity::ai::SILVERFISH
@@ -9027,7 +9487,7 @@ pub(super) fn sample_ground_weighted(
         }
         let nav = navigation_kind(query.kind);
         let path_type = super::navigation::static_path_type(cache, nav, p);
-        if super::navigation::mob_path_malus(query.kind, nav, path_type) != 0. {
+        if super::navigation::mob_base_path_malus(query.kind, path_type) != 0. {
             continue;
         }
         let score = score_fn(cache, p);

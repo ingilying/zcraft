@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -22,6 +22,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
             raise RuntimeError("Unloaded A4 probe chunk")
     animals = ["cow", "mooshroom", "sheep", "pig", "chicken"]
     console.command("fill 0 79 -16 47 79 31 dirt")
+    if drowned:
+        return drowned_scene(console)
     if zombies:
         return zombie_variant_scene(console)
     if silverfish:
@@ -78,6 +80,68 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
             "escaped": escaped if tick == 60 else None,
         })
     return frames
+
+
+def drowned_scene(console):
+    # Part 1 (midnight): Drowned with trident throws trident at iron golem (within 10 blocks);
+    # unarmed drowned targets axolotl and deals melee damage; drowned hurt by drowned does NOT retaliate.
+    console.command(
+        "time set midnight",
+        'summon drowned 4.5 80 4.5 {PersistenceRequired:1b,equipment:{mainhand:{id:"minecraft:trident",count:1}},Tags:["d_tri"]}',
+        'summon iron_golem 11.5 80 4.5 {NoAI:1b,PersistenceRequired:1b,Tags:["g_tri"]}',
+        "fill 17 80 3 21 82 6 glass", "fill 18 80 4 20 82 5 water",
+        'summon drowned 18.5 80 4.5 {PersistenceRequired:1b,Tags:["d_axo"]}',
+        'summon axolotl 19.5 80 4.5 {NoAI:1b,PersistenceRequired:1b,Tags:["t_axo"]}',
+        'summon drowned 28.5 80 4.5 {PersistenceRequired:1b,Tags:["d_self1"]}',
+        'summon drowned 30.5 80 4.5 {NoAI:1b,PersistenceRequired:1b,Tags:["d_self2"]}',
+        "damage @e[tag=d_self1,limit=1] 1 minecraft:generic by @e[tag=d_self2,limit=1]",
+    )
+    console.step(200)
+    g_hp = float(re.search(r"entity data: ([0-9.]+)f", console.command("data get entity @e[tag=g_tri,limit=1] Health")).group(1))
+    axo_out = console.command(
+        "data modify storage zcraft:a5 dr set value {self2_hp:20}",
+        "execute store result storage zcraft:a5 dr.self2_hp int 1 run data get entity @e[tag=d_self2,limit=1] Health",
+        "data get storage zcraft:a5 dr",
+    )
+    axo_hp_str = console.command("data get entity @e[tag=t_axo,limit=1] Health")
+    axo_damaged = ("No entity was found" in axo_hp_str) or (float(re.search(r"entity data: ([0-9.]+)f", axo_hp_str).group(1)) < 14.0)
+    self2_hp = int(re.search(r"self2_hp: (\d+)", axo_out).group(1))
+
+    # Part 2 (noon): DrownedGoToWater moves dry drowned into nearby water pool;
+    # unarmed drowned in daylight does NOT melee a dry villager (okTarget false).
+    console.command(
+        "kill @e[type=drowned]", "kill @e[type=iron_golem]", "kill @e[type=axolotl]", "kill @e[type=trident]",
+        "fill 17 80 3 21 82 6 air",
+        "time set noon",
+        "fill 1 79 10 9 79 18 dirt",
+        "fill 3 79 12 7 79 16 water",
+        'summon drowned 2.5 80 14.5 {PersistenceRequired:1b,equipment:{head:{id:"minecraft:iron_helmet",count:1}},Tags:["d_gowater"]}',
+        'summon drowned 24.5 80 14.5 {PersistenceRequired:1b,equipment:{head:{id:"minecraft:iron_helmet",count:1}},Tags:["d_day_melee"]}',
+        'summon villager 25.5 80 14.5 {NoAI:1b,PersistenceRequired:1b,Tags:["v_day"]}',
+    )
+    console.step(80)
+    gx, gy, gz = probe_position(console, "d_gowater")
+    went_to_water = (3.0 <= gx <= 8.0 and 12.0 <= gz <= 17.0)
+    v_day_hp = float(re.search(r"entity data: ([0-9.]+)f", console.command("data get entity @e[tag=v_day,limit=1] Health")).group(1))
+
+    # Part 3 (noon, dry): Trident drowned (far from water, no villager) DOES shoot a dry iron golem in daylight.
+    console.command(
+        "kill @e[type=drowned]", "kill @e[type=villager]",
+        "fill 3 79 12 7 79 16 dirt",
+        'summon drowned 24.5 80 14.5 {PersistenceRequired:1b,equipment:{head:{id:"minecraft:iron_helmet",count:1},mainhand:{id:"minecraft:trident",count:1}},Tags:["d_day_tri"]}',
+        'summon iron_golem 30.5 80 14.5 {NoAI:1b,PersistenceRequired:1b,Tags:["g_day"]}',
+    )
+    console.step(200)
+    g_day_hp = float(re.search(r"entity data: ([0-9.]+)f", console.command("data get entity @e[tag=g_day,limit=1] Health")).group(1))
+
+    return [{
+        "trident_hits_at_range": g_hp < 100.0,
+        "targets_and_hits_axolotl": axo_damaged,
+        "ignores_drowned_hurt_by": self2_hp == 20,
+        "day_goes_to_water": went_to_water,
+        "day_melee_blocked_on_dry_target": v_day_hp == 20.0,
+        "day_trident_hits_dry_target": g_day_hp < 100.0,
+    }]
 
 
 def zombie_variant_scene(console):
@@ -461,4 +525,5 @@ if __name__ == "__main__":
                 "--skeletons" in sys.argv[2:],
                 "--silverfish" in sys.argv[2:],
                 "--zombies" in sys.argv[2:],
+                "--drowned" in sys.argv[2:],
             ), indent=2))
