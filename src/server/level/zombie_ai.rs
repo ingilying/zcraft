@@ -23,8 +23,44 @@ pub(super) struct ZombieInputs {
 #[derive(Clone, Copy)]
 pub(super) struct Spear {
     delay: u16,
+    dismount_ticks: u16,
+    dismount_speed: f32,
+    knockback_ticks: u16,
+    knockback_speed: f32,
     duration: u16,
+    damage_speed: f32,
     multiplier: f32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SpearHit {
+    pub target: EntityId,
+    pub damage: Option<f32>,
+    pub knockback: Option<Vec3>,
+    pub dismount: bool,
+}
+
+impl Spear {
+    pub(super) const MOB_MIN_REACH: f64 = 2.0 * 0.5;
+    pub(super) const MOB_MAX_REACH: f64 = 4.5 * 0.5;
+    pub(super) const HITBOX_MARGIN: f64 = 0.125;
+    pub(super) const CONTACT_COOLDOWN_TICKS: u64 = 10;
+
+    fn evaluate_conditions(
+        self,
+        elapsed: u16,
+        attacker_speed: f64,
+        relative_speed: f64,
+        entity_factor: f64,
+    ) -> (bool, bool, bool) {
+        let dismount = elapsed <= self.dismount_ticks
+            && attacker_speed >= f64::from(self.dismount_speed) * entity_factor;
+        let knockback = elapsed <= self.knockback_ticks
+            && attacker_speed >= f64::from(self.knockback_speed) * entity_factor;
+        let damage = elapsed <= self.duration
+            && relative_speed >= f64::from(self.damage_speed) * entity_factor;
+        (dismount, knockback, damage)
+    }
 }
 
 fn center(p: BlockPos) -> Vec3 {
@@ -38,22 +74,81 @@ fn spear(hand: &HandEquipment) -> Option<Spear> {
     let name = GameRegistries::global()
         .items
         .get_key_by_id(hand.main_hand.item_id)?;
-    // Items.java, converted to ticks by Item.Properties.spear.
-    let (delay, duration, multiplier) = match name.path() {
-        "wooden_spear" => (15, 300, 0.7),
-        "stone_spear" => (14, 275, 0.82),
-        "copper_spear" => (13, 250, 0.82),
-        "iron_spear" => (12, 225, 0.95),
-        "golden_spear" => (14, 275, 0.7),
-        "diamond_spear" => (10, 200, 1.075),
-        "netherite_spear" => (8, 175, 1.2),
+    // Items.java:2475-2493, converted to ticks by Item.Properties.spear (seconds * 20).
+    let (
+        delay,
+        dismount_ticks,
+        dismount_speed,
+        knockback_ticks,
+        knockback_speed,
+        duration,
+        damage_speed,
+        multiplier,
+    ) = match name.path() {
+        "wooden_spear" => (15, 100, 14.0, 200, 5.1, 300, 4.6, 0.7),
+        "stone_spear" => (14, 90, 13.0, 180, 5.1, 275, 4.6, 0.82),
+        "copper_spear" => (13, 80, 12.0, 165, 5.1, 250, 4.6, 0.82),
+        "iron_spear" => (12, 50, 11.0, 135, 5.1, 225, 4.6, 0.95),
+        "golden_spear" => (14, 70, 13.0, 170, 5.1, 275, 4.6, 0.7),
+        "diamond_spear" => (10, 60, 10.0, 130, 5.1, 200, 4.6, 1.075),
+        "netherite_spear" => (8, 50, 9.0, 110, 5.1, 175, 4.6, 1.2),
         _ => return None,
     };
     Some(Spear {
         delay,
+        dismount_ticks,
+        dismount_speed,
+        knockback_ticks,
+        knockback_speed,
         duration,
+        damage_speed,
         multiplier,
     })
+}
+
+fn look_direction(yaw: f32, pitch: f32) -> Vec3 {
+    let yaw_rad = f64::from(yaw).to_radians();
+    let pitch_rad = f64::from(pitch).to_radians();
+    let cos_p = pitch_rad.cos();
+    Vec3::new(
+        -yaw_rad.sin() * cos_p,
+        -pitch_rad.sin(),
+        yaw_rad.cos() * cos_p,
+    )
+}
+
+fn segment_aabb_hit(aabb: crate::core::Aabb, from: Vec3, to: Vec3) -> Option<Vec3> {
+    let d = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
+    let mut tmin = 0.0_f64;
+    let mut tmax = 1.0_f64;
+    for (start, delta, min_b, max_b) in [
+        (from.x, d.x, aabb.min_x, aabb.max_x),
+        (from.y, d.y, aabb.min_y, aabb.max_y),
+        (from.z, d.z, aabb.min_z, aabb.max_z),
+    ] {
+        if delta.abs() < 1.0e-9 {
+            if start < min_b || start > max_b {
+                return None;
+            }
+        } else {
+            let inv = 1.0 / delta;
+            let mut t1 = (min_b - start) * inv;
+            let mut t2 = (max_b - start) * inv;
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            tmin = tmin.max(t1);
+            tmax = tmax.min(t2);
+            if tmin > tmax {
+                return None;
+            }
+        }
+    }
+    Some(Vec3::new(
+        from.x + d.x * tmin,
+        from.y + d.y * tmin,
+        from.z + d.z * tmin,
+    ))
 }
 
 impl ServerLevel {
@@ -358,67 +453,233 @@ impl ServerLevel {
         destination
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn spear_step(
         &mut self,
         id: EntityId,
         target: EntityId,
+        dim: &str,
+        eye: Vec3,
+        target_eye: Vec3,
         weapon: Spear,
         full: bool,
-        visible: bool,
-        mut away: impl FnMut((f64, f64)) -> Option<BlockPos>,
-    ) -> (Option<BlockPos>, Option<f32>) {
+        cache: &mut super::world_sim::OwnedChunkReadCache,
+        mut away: impl FnMut(&mut super::world_sim::OwnedChunkReadCache, (f64, f64)) -> Option<BlockPos>,
+        mut clear_ray: impl FnMut(&mut super::world_sim::OwnedChunkReadCache, Vec3, Vec3) -> bool,
+    ) -> (Option<BlockPos>, Vec<SpearHit>) {
         let (Some(pos), Some(to)) = (self.entities.position(id), self.entities.position(target))
         else {
-            return (None, None);
+            return (None, Vec::new());
         };
-        let distance = pos.distance_squared(to).sqrt();
-        let project = |entity| {
-            self.entity_velocity(entity).map_or(0., |v| {
-                (v.x * (to.x - pos.x) + v.y * (to.y - pos.y) + v.z * (to.z - pos.z)) * 20.
-                    / distance.max(0.001)
-            })
+        let target_dist_sq = pos.distance_squared(to);
+        let distance = target_dist_sq.sqrt();
+        // Paper SpearUseGoal.tick: mob.lookAt(target, 30.0F, 30.0F).
+        let (yaw, pitch) = {
+            let dx = target_eye.x - eye.x;
+            let dy = target_eye.y - eye.y;
+            let dz = target_eye.z - eye.z;
+            let horiz = (dx * dx + dz * dz).sqrt();
+            let target_yaw = dz.atan2(dx).to_degrees() as f32 - 90.0;
+            let target_pitch = -(dy.atan2(horiz).to_degrees() as f32);
+            if let Some(tf) = self
+                .entities
+                .query_one_mut::<&mut crate::entity::Transform>(id)
+            {
+                tf.yaw = crate::entity::ai::rotate_towards(tf.yaw, target_yaw, 30.0);
+                tf.pitch = crate::entity::ai::rotate_towards(tf.pitch, target_pitch, 30.0);
+                tf.dirty = true;
+                (tf.yaw, tf.pitch)
+            } else {
+                (target_yaw, target_pitch)
+            }
         };
-        let speed = (project(id) - project(target)).max(0.);
-        let Some((z, nav)) = self
+        // Paper SpearUseGoal + KineticWeapon.getMotion: check root vehicle when mounted.
+        let mount_id = self
             .entities
-            .query_one_mut::<(&mut ZombieGoals, &mut crate::entity::MobNavigation)>(id)
-        else {
-            return (None, None);
+            .query::<(&crate::entity::EntityIdentity, &crate::entity::MobMount)>()
+            .iter()
+            .find(|(ident, mount)| mount.passenger_id == Some(id) && ident.id != id)
+            .map(|(ident, _)| ident.id);
+        let mount_distance = if mount_id.is_some() { 2.0 } else { 0.0 };
+        let own_vel = self.entity_velocity(id).unwrap_or(Vec3::ZERO);
+        let motion_vel = mount_id
+            .and_then(|mid| self.entity_velocity(mid))
+            .unwrap_or(own_vel);
+        let now = self.current_tick;
+        let (retreat, check_damage, use_ticks, stabbed_snapshot) = {
+            let Some((z, nav)) = self
+                .entities
+                .query_one_mut::<(&mut ZombieGoals, &mut crate::entity::MobNavigation)>(id)
+            else {
+                return (None, Vec::new());
+            };
+            let state = &mut z.spear;
+            if state.done || (state.passes == 0 && (!full || target_dist_sq > 100.0)) {
+                return (None, Vec::new());
+            }
+            let duration = weapon.delay + weapon.duration;
+            if full {
+                let path_done = nav.is_done() && !nav.delayed_recompute;
+                if state.advance(duration) {
+                    state.retreat = away(
+                        cache,
+                        (
+                            (9.0 + mount_distance - distance).max(0.0),
+                            (11.0 + mount_distance - distance).max(1.0),
+                        ),
+                    );
+                } else if !state.done {
+                    if state.retreat.is_some() && path_done {
+                        state.retreat = None;
+                        state.done = state.fleeing > 0;
+                    } else if state.retreat.is_none() && (target_dist_sq < 4.0 || path_done) {
+                        state.retreat = away(
+                            cache,
+                            (
+                                6.0 + mount_distance - distance,
+                                7.0 + mount_distance - distance,
+                            ),
+                        );
+                    }
+                }
+                if state.done {
+                    state.retreat = None;
+                    nav.stop();
+                }
+            }
+            let active_charge = state.fleeing == 0 && !state.done;
+            let ticks_before = state.use_ticks;
+            if active_charge {
+                state.use_ticks = state.use_ticks.saturating_add(1);
+            }
+            (state.retreat, active_charge, ticks_before, state.stabbed)
         };
-        let state = &mut z.spear;
-        if state.done || (state.passes == 0 && (!full || distance > 10.)) {
-            return (None, None);
-        }
-        let duration = weapon.delay + weapon.duration;
-        if full {
-            let path_done = nav.is_done() && !nav.delayed_recompute;
-            if state.advance(duration) {
-                state.retreat = away(((9. - distance).max(0.), (11. - distance).max(1.)));
-            } else if state.retreat.is_some() && path_done {
-                state.retreat = None;
-                state.done = state.fleeing > 0;
-            } else if state.retreat.is_none() && distance < 2. {
-                state.retreat = away((6. - distance, 7. - distance));
+        let mut hits = Vec::new();
+        // Paper KineticWeapon.damageEntities runs every tick while actively charging.
+        if check_damage && use_ticks >= weapon.delay {
+            let elapsed = use_ticks - weapon.delay;
+            let look = look_direction(yaw, pitch);
+            let attacker_motion = Vec3::new(
+                motion_vel.x * 20.0,
+                motion_vel.y * 20.0,
+                motion_vel.z * 20.0,
+            );
+            let attacker_speed = look.x * attacker_motion.x
+                + look.y * attacker_motion.y
+                + look.z * attacker_motion.z;
+            let forward_move =
+                (own_vel.x * look.x + own_vel.y * look.y + own_vel.z * look.z).max(0.0);
+            let from = Vec3::new(
+                eye.x + look.x * Spear::MOB_MIN_REACH,
+                eye.y + look.y * Spear::MOB_MIN_REACH,
+                eye.z + look.z * Spear::MOB_MIN_REACH,
+            );
+            let max_dist = Spear::MOB_MAX_REACH + forward_move;
+            let to_pt = Vec3::new(
+                eye.x + look.x * max_dist,
+                eye.y + look.y * max_dist,
+                eye.z + look.z * max_dist,
+            );
+            let mut candidates: Vec<(EntityId, Vec3, Vec3)> = Vec::new();
+            for (ident, tf, col, living, vel, player) in self
+                .entities
+                .query::<(
+                    &crate::entity::EntityIdentity,
+                    &crate::entity::Transform,
+                    &crate::entity::Collider,
+                    &crate::entity::LivingStats,
+                    Option<&crate::entity::Velocity>,
+                    Option<&crate::entity::PlayerState>,
+                )>()
+                .iter()
+            {
+                if ident.id == id
+                    || Some(ident.id) == mount_id
+                    || ident.dimension != dim
+                    || living.dead
+                    || player.is_some_and(|p| {
+                        !matches!(
+                            p.game_mode,
+                            crate::entity::GameMode::Survival | crate::entity::GameMode::Adventure
+                        )
+                    })
+                {
+                    continue;
+                }
+                if stabbed_snapshot.iter().any(|entry| {
+                    entry.is_some_and(|(eid, tick)| {
+                        eid == ident.id && now.saturating_sub(tick) < Spear::CONTACT_COOLDOWN_TICKS
+                    })
+                }) {
+                    continue;
+                }
+                let raw_box = col.bounding_box(tf.position);
+                let inflated = crate::core::Aabb::new(
+                    raw_box.min_x - Spear::HITBOX_MARGIN,
+                    raw_box.min_y - Spear::HITBOX_MARGIN,
+                    raw_box.min_z - Spear::HITBOX_MARGIN,
+                    raw_box.max_x + Spear::HITBOX_MARGIN,
+                    raw_box.max_y + Spear::HITBOX_MARGIN,
+                    raw_box.max_z + Spear::HITBOX_MARGIN,
+                );
+                if let Some(hit_pt) = segment_aabb_hit(inflated, from, to_pt)
+                    && clear_ray(cache, eye, hit_pt)
+                {
+                    candidates.push((ident.id, hit_pt, vel.map_or(Vec3::ZERO, |v| v.0)));
+                }
             }
-            if state.done {
-                state.retreat = None;
-                nav.stop();
+            candidates.sort_by(|a, b| {
+                a.1.distance_squared(eye)
+                    .total_cmp(&b.1.distance_squared(eye))
+            });
+            let mut newly_stabbed = Vec::new();
+            for (other_id, _, other_vel) in candidates {
+                let target_motion =
+                    Vec3::new(other_vel.x * 20.0, other_vel.y * 20.0, other_vel.z * 20.0);
+                let target_speed =
+                    look.x * target_motion.x + look.y * target_motion.y + look.z * target_motion.z;
+                let rel_speed = (attacker_speed - target_speed).max(0.0);
+                let (dismount, knockback, damage) =
+                    weapon.evaluate_conditions(elapsed, attacker_speed, rel_speed, 0.2);
+                newly_stabbed.push(other_id);
+                if dismount || knockback || damage {
+                    let dmg = damage.then(|| {
+                        MobKind::Zombie.attack_damage()
+                            + (rel_speed * f64::from(weapon.multiplier)).floor() as f32
+                    });
+                    let kb = knockback.then(|| {
+                        let horiz = look.x.hypot(look.z).max(1.0e-4);
+                        Vec3::new(look.x / horiz * 0.4, 0.1, look.z / horiz * 0.4)
+                    });
+                    hits.push(SpearHit {
+                        target: other_id,
+                        damage: dmg,
+                        knockback: kb,
+                        dismount,
+                    });
+                }
+            }
+            if !newly_stabbed.is_empty()
+                && let Some(z) = self.entities.query_one_mut::<&mut ZombieGoals>(id)
+            {
+                for other_id in newly_stabbed {
+                    if let Some(slot) = z
+                        .spear
+                        .stabbed
+                        .iter_mut()
+                        .find(|e| e.is_some_and(|(eid, _)| eid == other_id))
+                    {
+                        *slot = Some((other_id, now));
+                    } else if let Some(slot) = z.spear.stabbed.iter_mut().find(|e| e.is_none()) {
+                        *slot = Some((other_id, now));
+                    } else {
+                        z.spear.stabbed.rotate_left(1);
+                        z.spear.stabbed[7] = Some((other_id, now));
+                    }
+                }
             }
         }
-        // KineticWeapon checks contacts on every item-use tick. Goal counters
-        // advance only on full selector passes and can end the charge earlier.
-        if state.fleeing == 0 {
-            state.use_ticks += 1;
-        }
-        let hit = (state.fleeing == 0
-            && visible
-            && (2.0..=4.5).contains(&distance)
-            && (weapon.delay..=duration).contains(&state.use_ticks)
-            && speed >= f64::from(4.6_f32) * f64::from(0.2_f32))
-        .then(|| {
-            MobKind::Zombie.attack_damage() + (speed * f64::from(weapon.multiplier)).floor() as f32
-        });
-        (state.retreat, hit)
+        (retreat, hits)
     }
 }
 
@@ -438,6 +699,41 @@ impl SpearEngagement {
             self.done = self.fleeing > 100_u8.div_ceil(2);
         }
         start
+    }
+}
+
+#[test]
+fn spear_kinetic_replays_patched_paper() {
+    let iron = Spear {
+        delay: 12,
+        dismount_ticks: 50,
+        dismount_speed: 11.0,
+        knockback_ticks: 135,
+        knockback_speed: 5.1,
+        duration: 225,
+        damage_speed: 4.6,
+        multiplier: 0.95,
+    };
+    for row in include_str!("../../../tests/fixtures/ai/spear_kinetic.txt").lines() {
+        let v: Vec<_> = row.split_whitespace().collect();
+        match v[0] {
+            "range" => {
+                assert_eq!(Spear::MOB_MIN_REACH, v[1].parse::<f64>().unwrap(), "{row}");
+                assert_eq!(Spear::MOB_MAX_REACH, v[2].parse::<f64>().unwrap(), "{row}");
+                assert_eq!(Spear::HITBOX_MARGIN, v[3].parse::<f64>().unwrap(), "{row}");
+            }
+            "cond" => {
+                let t: u16 = v[1].parse().unwrap();
+                let attacker: f64 = v[2].parse().unwrap();
+                let relative: f64 = v[3].parse().unwrap();
+                let (dismount, knockback, damage) =
+                    iron.evaluate_conditions(t, attacker, relative, 0.2);
+                assert_eq!(dismount, v[4].parse::<bool>().unwrap(), "{row}");
+                assert_eq!(knockback, v[5].parse::<bool>().unwrap(), "{row}");
+                assert_eq!(damage, v[6].parse::<bool>().unwrap(), "{row}");
+            }
+            _ => {}
+        }
     }
 }
 

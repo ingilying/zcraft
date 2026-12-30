@@ -2161,6 +2161,7 @@ impl ServerLevel {
         );
 
         let mut melee_attacks = Vec::new();
+        let mut spear_hits: Vec<(String, EntityId, super::zombie_ai::SpearHit)> = Vec::new();
         let mut melee_swings: Vec<(String, EntityId)> = Vec::new();
         let mut beam_attacks = Vec::new();
         let mut explosions: Vec<(String, EntityId, Vec3, f32)> = Vec::new();
@@ -3067,11 +3068,6 @@ impl ServerLevel {
                     let using_spear = combat_goal == Some(MobGoal::SpearUse);
                     let mut retreat = None;
                     if using_spear && let Some(weapon) = zombie.spear {
-                        let visible = mob_has_line_of_sight_cached(
-                            dim_cache.for_dim(&dim_id),
-                            eye,
-                            target_eye,
-                        );
                         let query = GroundQuery {
                             kind: mob_kind,
                             pos: mob_pos,
@@ -3081,15 +3077,18 @@ impl ServerLevel {
                                 .get(&dim_id)
                                 .map_or(0.0, |d| d.dimension_type.ambient_light),
                         };
-                        let (away, hit) = self.spear_step(
+                        let (away, hits) = self.spear_step(
                             mob_id,
                             target_id,
+                            &dim_id,
+                            eye,
+                            target_eye,
                             weapon,
                             full_ai,
-                            visible,
-                            |radius| {
+                            dim_cache.for_dim(&dim_id),
+                            |cache, radius| {
                                 escape_ground(
-                                    dim_cache.for_dim(&dim_id),
+                                    cache,
                                     query,
                                     target_pos,
                                     &mut target_random,
@@ -3097,15 +3096,11 @@ impl ServerLevel {
                                     true,
                                 )
                             },
+                            mob_has_line_of_sight_cached,
                         );
                         retreat = away;
-                        if let Some(damage) = hit
-                            && let Some(core) =
-                                self.entities.query_handle_mut::<&mut MobCore>(mob_handle)
-                            && core.attack_cooldown == 0
-                        {
-                            core.attack_cooldown = 10;
-                            melee_attacks.push((mob_id, target_id, damage));
+                        for hit in hits {
+                            spear_hits.push((dim_id.clone(), mob_id, hit));
                         }
                     }
                     if let Some(away) = retreat {
@@ -3116,7 +3111,7 @@ impl ServerLevel {
                             dim_cache.for_dim(&dim_id),
                             nav_eval,
                             full_ai,
-                            0,
+                            1,
                         );
                     } else if handled_ranged {
                         skip_navigation = true;
@@ -4483,6 +4478,41 @@ impl ServerLevel {
                 OutboundPacket::new(
                     ids::PLAY_CB_ANIMATE,
                     crate::protocol::packets::encode_animate(mob_id, 0),
+                ),
+            );
+        }
+        let mut kinetic_event_mobs: Vec<(String, EntityId)> = Vec::new();
+        for (dim, mob_id, hit) in spear_hits {
+            if !self.valid_mob_attack(mob_id, hit.target) {
+                continue;
+            }
+            let mut affected = hit.knockback.is_some();
+            if let Some(dmg) = hit.damage {
+                affected |= self.hurt(hit.target, Some(mob_id), DamageKind::Melee, dmg);
+            }
+            if let Some(kb) = hit.knockback
+                && let Some(vel) = self.entity_velocity(hit.target)
+            {
+                self.set_entity_velocity(
+                    hit.target,
+                    Vec3::new(vel.x + kb.x, (vel.y + kb.y).min(0.4), vel.z + kb.z),
+                );
+            }
+            if hit.dismount {
+                affected |= self.dismount_entity(hit.target);
+            }
+            if affected && !kinetic_event_mobs.iter().any(|(_, id)| *id == mob_id) {
+                kinetic_event_mobs.push((dim, mob_id));
+            }
+        }
+        for (dim, mob_id) in kinetic_event_mobs {
+            self.broadcast_to_observers(
+                &dim,
+                mob_id,
+                false,
+                OutboundPacket::new(
+                    ids::PLAY_CB_ENTITY_EVENT,
+                    crate::protocol::packets::encode_entity_event(mob_id, 2),
                 ),
             );
         }

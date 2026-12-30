@@ -881,6 +881,37 @@ public class AiRuntimeTrace {
         return lines.toString();
     }
 
+    static String spearKinetic() throws Exception {
+        var zombie = fixture(MeleeZombie.class);
+        var range = new net.minecraft.world.item.component.AttackRange(2.0f, 4.5f, 2.0f, 6.5f, 0.125f, 0.5f);
+        var lines = new StringBuilder();
+        lines.append("range " + range.effectiveMinRange(zombie) + " " + range.effectiveMaxRange(zombie)
+            + " " + range.hitboxMargin() + "\n");
+        // Iron spear conditions from Items.java: dismount(50, 11.0), knockback(135, 5.1), damage(225, 4.6)
+        var dismount = net.minecraft.world.item.component.KineticWeapon.Condition.ofAttackerSpeed(50, 11.0f).get();
+        var knockback = net.minecraft.world.item.component.KineticWeapon.Condition.ofAttackerSpeed(135, 5.1f).get();
+        var damage = net.minecraft.world.item.component.KineticWeapon.Condition.ofRelativeSpeed(225, 4.6f).get();
+        for (double[] c : new double[][]{
+            {0, 0.91, 0.91},
+            {0, 0.92, 0.92},
+            {0, 1.02, 0.50},
+            {0, 2.20, 0.50},
+            {50, 2.20, 2.20},
+            {51, 2.20, 2.20},
+            {135, 1.02, 1.02},
+            {136, 1.02, 1.02},
+            {225, 0.92, 0.92},
+            {226, 0.92, 0.92},
+        }) {
+            int t = (int) c[0];
+            lines.append("cond " + t + " " + c[1] + " " + c[2] + " "
+                + dismount.test(t, c[1], c[2], 0.2) + " "
+                + knockback.test(t, c[1], c[2], 0.2) + " "
+                + damage.test(t, c[1], c[2], 0.2) + "\n");
+        }
+        return lines.toString();
+    }
+
     static String grazing() throws Exception {
         var pasture = fixture(Pasture.class);
         var mob = fixture(Grazer.class);
@@ -1150,6 +1181,7 @@ public class AiRuntimeTrace {
         Files.writeString(dir.resolve("sunlight.txt"), sunlight());
         Files.writeString(dir.resolve("melee.txt"), melee());
         Files.writeString(dir.resolve("bow.txt"), bow());
+        Files.writeString(dir.resolve("spear_kinetic.txt"), spearKinetic());
         Files.writeString(dir.resolve("terrain.txt"), lines);
     }
 }

@@ -1,0 +1,11 @@
+range 1.0 2.25 0.125
+cond 0 0.91 0.91 false false false
+cond 0 0.92 0.92 false false true
+cond 0 1.02 0.5 false true false
+cond 0 2.2 0.5 true true false
+cond 50 2.2 2.2 true true true
+cond 51 2.2 2.2 false true true
+cond 135 1.02 1.02 false true true
+cond 136 1.02 1.02 false false true
+cond 225 0.92 0.92 false false true
+cond 226 0.92 0.92 false false false

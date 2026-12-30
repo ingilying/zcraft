@@ -7188,3 +7188,104 @@ async fn a4_skeleton_bow_cadence_los_and_normal_vs_hard_intervals() {
         );
     }
 }
+
+#[tokio::test]
+async fn a4_zombie_spear_pierces_targets_with_mob_reach_and_contact_cooldown() {
+    let (mut level, mut rx) = zombie_scene("SpearObserver").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -45.0, 14.5), None, None, false);
+
+    // Line up two non-overlapping villagers at x=6.4 (1.2 blocks) and x=7.1 (1.9 blocks) ahead of
+    // a charging iron-spear zombie at x=5.2, plus a third far villager at x=8.8 (3.6 blocks > mob
+    // max reach 2.25).
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(5.2, -48.0, 8.5))
+        .unwrap();
+    assert!(level.set_mob_main_hand(
+        zombie,
+        ItemStack::from_name("minecraft:iron_spear", 1).unwrap()
+    ));
+    let v_near = level
+        .spawn_mob(MobKind::Villager, Vec3::new(6.4, -48.0, 8.5))
+        .unwrap();
+    let v_mid = level
+        .spawn_mob(MobKind::Villager, Vec3::new(7.1, -48.0, 8.5))
+        .unwrap();
+    let v_far = level
+        .spawn_mob(MobKind::Villager, Vec3::new(8.8, -48.0, 8.5))
+        .unwrap();
+    for v in [v_near, v_mid, v_far] {
+        level.set_mob_no_ai(v, true);
+    }
+    level.ai_budget.max_path_searches = 0;
+    tick_until_target(&mut level, zombie, v_near).await;
+    drain(&mut rx);
+    // Charge across the 12-tick iron spear delay with forward velocity > 4.6*0.2/20 = 0.046/tick.
+    for _ in 0..16 {
+        level.set_entity_transform(
+            zombie,
+            Vec3::new(5.2, -48.0, 8.5),
+            Some(-90.0),
+            Some(0.0),
+            true,
+        );
+        level.set_entity_velocity(zombie, Vec3::new(0.12, 0.0, 0.0));
+        for (v, x) in [(v_near, 6.4), (v_mid, 7.1), (v_far, 8.8)] {
+            level.set_entity_transform(v, Vec3::new(x, -48.0, 8.5), None, None, true);
+            level.set_entity_velocity(v, Vec3::ZERO);
+        }
+        level.tick().await;
+    }
+    let near_after_first = level.entity_health(v_near).unwrap();
+    let mid_after_first = level.entity_health(v_mid).unwrap();
+    assert_eq!(
+        near_after_first, 15.0,
+        "first villager inside mob reach 1.0..2.25 must take 3 + floor(2.4*0.95) = 5 damage once"
+    );
+    assert_eq!(
+        mid_after_first, 15.0,
+        "second villager along look ray must also be pierced once in the same charge"
+    );
+    assert_eq!(
+        level.entity_health(v_far).unwrap(),
+        20.0,
+        "villager at 3.6 blocks exceeds mob effectiveMaxRange (2.25)"
+    );
+    let events = drain(&mut rx);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|p| p.id == ids::PLAY_CB_ENTITY_EVENT)
+            .count(),
+        1,
+        "kinetic spear hit must broadcast EntityEvent.KINETIC_HIT once for the piercing tick"
+    );
+    // Keep charging past the 10-tick contact cooldown: both targets are pierced a second time.
+    for _ in 0..10 {
+        level.set_entity_transform(
+            zombie,
+            Vec3::new(5.2, -48.0, 8.5),
+            Some(-90.0),
+            Some(0.0),
+            true,
+        );
+        level.set_entity_velocity(zombie, Vec3::new(0.12, 0.0, 0.0));
+        for (v, x) in [(v_near, 6.4), (v_mid, 7.1), (v_far, 8.8)] {
+            level.set_entity_transform(v, Vec3::new(x, -48.0, 8.5), None, None, true);
+            level.set_entity_velocity(v, Vec3::ZERO);
+        }
+        level.tick().await;
+    }
+    assert_eq!(
+        level.entity_health(v_near).unwrap(),
+        10.0,
+        "contact cooldown (10 ticks) must expire and allow a second pierce"
+    );
+    assert_eq!(
+        level.entity_health(v_mid).unwrap(),
+        10.0,
+        "second villager must also be pierced again after the 10-tick contact cooldown"
+    );
+}

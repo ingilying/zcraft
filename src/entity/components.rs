@@ -1044,4 +1044,5 @@ pub(crate) struct SpearEngagement {
     pub fleeing: u8,
     pub retreat: Option<BlockPos>,
     pub done: bool,
+    pub stabbed: [Option<(EntityId, u64)>; 8],
 }
