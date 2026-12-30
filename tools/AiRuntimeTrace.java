@@ -13,6 +13,8 @@ import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.ai.Brain;
 import net.minecraft.world.entity.ai.control.JumpControl;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
+import net.minecraft.world.entity.ai.goal.SpearUseGoal;
+import net.minecraft.world.entity.ai.util.RandomPos;
 import net.minecraft.world.entity.ai.goal.LookAtPlayerGoal;
 import net.minecraft.world.entity.ai.goal.RandomLookAroundGoal;
 import net.minecraft.world.entity.ai.goal.WaterAvoidingRandomStrollGoal;
@@ -104,6 +106,43 @@ public class AiRuntimeTrace {
     }
 
     // Isolate the use gate from terrain. Each row consumes one shared Java random stream.
+    static String escape() {
+        var lines = new StringBuilder();
+        for (int seed : new int[]{0, 1, 42, 1000}) {
+            var rng = RandomSource.create(seed);
+            for (int i = 0; i < 18; i++) {
+                int x = i % 5 - 2, z = i % 7 - 3;
+                int min = i % 3 == 0 ? 0 : i % 3 == 1 ? 4 : 7;
+                int max = min == 0 ? 16 : min == 4 ? 5 : 9;
+                var pos = RandomPos.generateRandomDirectionWithinRadians(
+                    rng, min, max, 7, 0, x, z, (float) (Math.PI / 2));
+                lines.append(seed + " " + x + " " + z + " " + min + " " + max + " ")
+                    .append(pos == null ? "-" : pos.getX() + " " + pos.getY() + " " + pos.getZ())
+                    .append("\n");
+            }
+        }
+        return lines.toString();
+    }
+
+    static String spear() throws Exception {
+        var lines = new StringBuilder();
+        var flee = SpearUseGoal.SpearUseState.class.getDeclaredField("fleeingTime");
+        flee.setAccessible(true);
+        // Durations from Item.Properties.spear. Drive the actual Paper goal
+        // counters independently of item registry and terrain initialization.
+        for (int duration : new int[]{1, 2, 3, 183, 210, 237, 263, 289, 315}) {
+            var state = new SpearUseGoal.SpearUseState();
+            state.startEngagement((duration + 1) / 2);
+            int passes = 1;
+            while (!state.tickAndCheckEngagement() && passes < 1000) passes++;
+            flee.setInt(state, 1);
+            int fleeing = 1;
+            while (!state.tickAndCheckFleeing() && fleeing < 1000) fleeing++;
+            lines.append(duration + " " + passes + " " + fleeing + "\n");
+        }
+        return lines.toString();
+    }
+
     static String idle() throws Exception {
         var body = fixture(Body.class);
         var stroll = new WaterAvoidingRandomStrollGoal(body, 1.0) {
@@ -264,6 +303,8 @@ public class AiRuntimeTrace {
         Files.writeString(dir.resolve("float.txt"), floating());
         Files.writeString(dir.resolve("parent.txt"), parent());
         Files.writeString(dir.resolve("idle.txt"), idle());
+        Files.writeString(dir.resolve("escape.txt"), escape());
+        Files.writeString(dir.resolve("spear.txt"), spear());
         // Bootstrap alone does not load datapack fluid tags.
         var bind = Holder.Reference.class.getDeclaredMethod("bindTags", Collection.class);
         bind.setAccessible(true);
