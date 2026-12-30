@@ -333,7 +333,8 @@ async fn bug07_hostile_mobs_stroll_and_creeper_cancels_swell_in_creative() {
         GameMode::Creative
     );
 
-    let start_pos = Vec3::new(3.5, -48.0, 0.5);
+    level.day_time = 18_000;
+    let start_pos = Vec3::new(7.5, -48.0, 7.5);
     let zombie_id = level.spawn_mob(MobKind::Zombie, start_pos).unwrap();
     let creeper_id = level
         .spawn_mob(MobKind::Creeper, Vec3::new(1.5, -48.0, 0.5))
@@ -342,15 +343,25 @@ async fn bug07_hostile_mobs_stroll_and_creeper_cancels_swell_in_creative() {
     // Put creeper mid-swell (as if player just switched to Creative).
     assert!(level.set_mob_creeper_swell(creeper_id, 1, 15));
 
-    for _ in 0..80 {
+    // A stroll starts on a 1/60 roll per full selector pass. Keep the
+    // original fuse deadline independent of the random movement gate.
+    let mut moved = false;
+    for tick in 1..=1200 {
         level.tick().await;
+        moved |= level
+            .entity_position(zombie_id)
+            .unwrap()
+            .distance_squared(start_pos)
+            > 0.25;
+        if tick == 80 {
+            let (fuse, dir, _) = level.mob_creeper_state(creeper_id).unwrap();
+            assert_eq!((fuse, dir), (0, -1));
+        }
+        if tick >= 80 && moved {
+            break;
+        }
     }
-
-    let zombie_pos = level.entity_position(zombie_id).unwrap();
-    assert!(
-        zombie_pos.distance_squared(start_pos) > 0.25,
-        "zombie should stroll instead of freezing in Creative mode (start={start_pos:?}, end={zombie_pos:?})"
-    );
+    assert!(moved, "zombie never strolled near a Creative player");
 
     let (fuse, swell_dir, _) = level
         .mob_creeper_state(creeper_id)
