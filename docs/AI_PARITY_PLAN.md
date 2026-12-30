@@ -152,7 +152,7 @@
 
 ### A4 第六批　导航、转化和专服对照
 
-- 八种生物共 77 条[目标注册](../tests/fixtures/ai/goal_manifest.txt)，每条均关联测试。第十五批后，浮水、跟亲、繁殖、引诱、恐慌、漫步、避敌、避光、避日、近战、注视、环顾、苦力怕膨胀和羊啃草共 61 条通过固定场景，16 条近似。检查脚本拒绝 A4 的空证据或待办行。
+- 八种生物共 77 条[目标注册](../tests/fixtures/ai/goal_manifest.txt)，每条均关联测试。第十六批后，浮水、跟亲、繁殖、引诱、恐慌、漫步、避敌、避光、避日、近战、远程拉弓、注视、环顾、苦力怕膨胀和羊啃草共 62 条通过固定场景，15 条近似。检查脚本拒绝 A4 的空证据或待办行。
 - [随机漫步](../tests/phase6_smoke.rs#L6455)先申请漫步启动预算，再申请寻路预算。[五种动物](../tests/phase6_smoke.rs#L6377)在没有近距离玩家时也能受惊逃跑，引诱和繁殖通过地面导航移动。[三种敌对生物](../tests/phase6_smoke.rs#L6429)覆盖主动索敌和反击。
 - [苦力怕](../tests/phase6_smoke.rs#L6078)支持打火石和火焰弹，保存点燃和引信配置。关闭生物破坏时仍造成实体伤害。[僵尸](../tests/phase6_smoke.rs#L6145)按眼部浸水累计转化时间，离水取消，读档恢复，转为溺尸时保留幼体状态和装备。
 - [生命周期对照](../tests/phase6_smoke.rs#L6279)默认回放[八帧快照](../tests/fixtures/ai/a4_server.json)。指定 `ZCRAFT_PAPER_SERVER_JAR` 后，[采样脚本](../tools/paper_a4.py)启动临时专服并冻结世界。第 2 刻五只幼体成年、僵尸转化，第 3 刻苦力怕消失且脚下泥土保留，在第 20、40、60 刻等采样点检查骷髅与狼的水平距离是否曾从 2 格增至 3 格以上。
@@ -209,6 +209,11 @@
 
 - 苦力怕、骷髅与僵尸的 [MeleeAttackGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/MeleeAttackGoal.java) / [ZombieAttackGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/ZombieAttackGoal.java) 按原版实现 `COOLDOWN_BETWEEN_CAN_USE_CHECKS = 20` 冷却、每刻执行、仅在 `hasLineOfSight && repath_ticks == 0 && (目标移动>=1格 || 5%随机)` 触发重算与分档退避（`4..=10`、`>256` 加 `5`、`>1024` 加 `10`、失败加 `15`）、攻击时不中断追击路径，并按 `Mob.isWithinMeleeAttackRange`（`sqrt(2.04f) - 0.6f` 水平扩展碰撞箱、含坐骑并集、无垂直扩展）判定命中、广播主手挥臂 `PLAY_CB_ANIMATE(0)`。骷髅近战使用 `1.2` 移速倍率，苦力怕 `doHurtTarget` 仅挥臂不造成直接近战伤害，僵尸按 `raiseArmTicks >= 5 && ticksUntilNextAttack < 10` 同步举臂标志。
 - [三十五条 JAR 记录](../tests/fixtures/ai/melee.txt)核对 0.6/1.4 宽体与垂直碰撞箱边界、20 刻 `canUse` 冷却、22 刻僵尸举臂与攻击节奏及四档重算延迟；[近战场景回归](../tests/phase6_smoke.rs#L7085)验证宽体铁傀儡命中、垂直隔离、举臂回落与苦力怕零伤挥臂。
+
+### A4 第十六批　骷髅远程拉弓、侧移与箭矢物理
+
+- 骷髅 [RangedBowAttackGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/RangedBowAttackGoal.java) 按原版分离 `hasLineOfSight` 与射程 `15` 格，视线翻转时 `seeTime` 立即归零；`attackTime` 初值 `-1`，仅在非拉弓时递减，拉弓第 20 刻（`pullTime >= 20`）发射后按难度重置为困难 `20` 刻或普通 `40` 刻，仅在 `!hasLineOfSight && seeTime < -60` 中断拉弓；`strafingTime` 初值 `-1`，使用关卡随机源 `nextFloat() < 0.3` 翻转侧移方向，并支持副手持弓及 `AbstractSkeleton.performRangedAttack`（`1.6` 初速、`+0.2*dist` 抬角、`triangle(0, 0.0172275*(14-4*diff))` 散布）。
+- [二十一条 JAR 记录](../tests/fixtures/ai/bow.txt)核对普通/困难发射周期、`-60`/`-61` 失视中断与重获视线重置、以及 5/14/16 格三段侧移方向；[拉弓回归](../tests/phase6_smoke.rs#L7155)验证第 19 刻不射、第 20 刻发射及普通 `40`/困难 `20` 冷却。
 
 ### A4–A10　逐族接入
 

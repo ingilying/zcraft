@@ -537,7 +537,7 @@ skeleton	target	1	HurtByTargetGoal	AbstractSkeleton.registerGoals:84	TARGET	-	30
 skeleton	target	2	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:85	TARGET	10	60	approx:NearestPlayer	test:a4_hostiles_acquire_players_and_retaliate
 skeleton	target	3	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:86	TARGET	10	60	approx:NearestIronGolem	test:skeleton_targets_golem_and_uses_hard_difficulty_bow_interval
 skeleton	target	3	NearestAttackableTargetGoal#2	AbstractSkeleton.registerGoals:87	TARGET	10	60	approx:NearestBabyTurtle	test:undead_target_only_land_baby_turtles
-skeleton	goal	4	bowGoal	AbstractSkeleton.reassessWeaponGoal:160	MOVE|LOOK	-	-	approx:RangedBow	test:skeleton_switches_between_melee_and_bow_when_equipped
+skeleton	goal	4	bowGoal	AbstractSkeleton.reassessWeaponGoal:160	MOVE|LOOK	-	-	pass:RangedBow	test:a4_skeleton_bow_cadence_los_and_normal_vs_hard_intervals
 skeleton	goal	4	meleeGoal	AbstractSkeleton.reassessWeaponGoal:162	MOVE|LOOK	-	-	pass:MeleeChase	test:skeleton_switches_between_melee_and_bow_when_equipped
 skeleton_horse	goal	1	skeletonTrapGoal	SkeletonHorse.setTrap:161	-	-	-	pending	-
 skeleton_horse	goal	1	RunAroundLikeCrazyGoal	AbstractHorse.registerGoals:136	MOVE	-	-	pending	-
