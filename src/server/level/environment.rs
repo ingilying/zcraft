@@ -107,15 +107,18 @@ impl ServerLevel {
             let current_tick = self.current_tick;
             let mut chunk_cache = super::world_sim::DimChunkCache::new(dimensions, fallback_chunks);
 
-            for (ident, act, tf, col, living, player_opt, mob_opt) in self.entities.query_mut::<(
-                &EntityIdentity,
-                &ActivationState,
-                &Transform,
-                &Collider,
-                &mut LivingStats,
-                Option<&PlayerState>,
-                Option<&MobCore>,
-            )>() {
+            for (ident, act, tf, col, living, player_opt, mob_opt, effects) in
+                self.entities.query_mut::<(
+                    &EntityIdentity,
+                    &ActivationState,
+                    &Transform,
+                    &Collider,
+                    &mut LivingStats,
+                    Option<&PlayerState>,
+                    Option<&MobCore>,
+                    Option<&super::effects::MobMotionEffects>,
+                )>()
+            {
                 if living.dead
                     || (player_opt.is_none() && !act.active)
                     || player_opt.is_some_and(|p| p.game_mode == GameMode::Spectator)
@@ -278,11 +281,16 @@ impl ServerLevel {
                         }
                     }
                 } else if eye_submerged {
-                    let has_water_breathing = player_opt.is_some_and(|p| {
-                        crate::entity::has_effect(&p.effects, "minecraft:water_breathing")
-                            || crate::entity::has_effect(&p.effects, "minecraft:conduit_power")
-                    });
-                    if !has_water_breathing && !breathes_underwater(ident.entity_type_id) {
+                    let active_effects = player_opt
+                        .map(|p| p.effects.as_slice())
+                        .or_else(|| effects.map(|e| e.0.as_slice()))
+                        .unwrap_or_default();
+                    let has_water_breathing =
+                        crate::entity::has_effect(active_effects, "minecraft:water_breathing")
+                            || crate::entity::has_effect(active_effects, "minecraft:conduit_power");
+                    if has_water_breathing {
+                        living.air_supply = (living.air_supply + 4).min(MAX_AIR_SUPPLY);
+                    } else if !breathes_underwater(ident.entity_type_id) {
                         let respiration_lvl = player_opt
                             .and_then(|p| {
                                 crate::entity::mining::enchantment_level(

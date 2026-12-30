@@ -4409,6 +4409,11 @@ impl ServerLevel {
                 }
             }
 
+            let mut eye = mob_pos;
+            eye.y += mob_kind.eye_height() * (collider.height / mob_kind.dimensions().1);
+            if mob_kind == MobKind::Witch {
+                self.tick_witch_ai_step(mob_id, &dim_id, mob_pos, eye, &mut target_random);
+            }
             // World effects and aging still run. NoAI suppresses all AI; unaware mobs
             // skip AI unless Paper's `spawnerNerfedMobsShouldJump` runs `goalFloat` + `jumpControl`.
             if no_ai {
@@ -4508,8 +4513,6 @@ impl ServerLevel {
             } else {
                 range
             };
-            let mut eye = mob_pos;
-            eye.y += mob_kind.eye_height() * (collider.height / mob_kind.dimensions().1);
 
             if !full_ai && let Some(id) = hurt_by_target {
                 nav_eval
@@ -5012,9 +5015,6 @@ impl ServerLevel {
                 }
             }
 
-            if mob_kind == MobKind::Witch {
-                self.tick_witch_ai_step(mob_id, &dim_id, mob_pos, eye, &mut target_random);
-            }
             if let Some(core) = self.entities.query_handle_mut::<&MobCore>(mob_handle)
                 && core.goal_selector.disabled_flags() & GOAL_MOVE != 0
             {
@@ -6754,6 +6754,12 @@ impl ServerLevel {
                 .boxes(feet_state)
                 .iter()
                 .any(|b| mob_pos.y < f64::from(feet_bp.y) + b[4]);
+            let move_speed = if mob_kind == MobKind::Witch {
+                self.witch_movement_speed(mob_id)
+                    .unwrap_or_else(|| mob_kind.move_speed())
+            } else {
+                mob_kind.move_speed()
+            };
             if let Some((
                 tf,
                 nav,
@@ -6912,7 +6918,7 @@ impl ServerLevel {
                         mob_pos,
                         on_ground,
                         in_fluid,
-                        mob_kind.move_speed(),
+                        move_speed,
                         mob_max_up_step(mob_kind),
                         bb_width,
                         ground_mode,
@@ -9420,6 +9426,7 @@ impl ServerLevel {
 }
 
 impl ServerLevel {
+    // Witch.aiStep runs before Mob.aiStep, including for NoAI witches.
     fn tick_witch_ai_step(
         &mut self,
         mob_id: EntityId,
@@ -9428,87 +9435,136 @@ impl ServerLevel {
         eye: Vec3,
         rng: &mut LegacyRandomSource,
     ) {
-        let Some(mut state) = self
-            .entities
-            .get_comp::<WitchState>(mob_id)
-            .map(|s| (*s).clone())
-        else {
+        let Some(living) = self.entity_living(mob_id).filter(|l| !l.dead) else {
+            return;
+        };
+        let Some(mut state) = self.entities.get_comp_mut::<WitchState>(mob_id) else {
             return;
         };
         state.heal_raiders_cooldown = state.heal_raiders_cooldown.saturating_sub(1);
-        let (health, max_health, fire_ticks) = self
-            .entities
-            .get_comp::<LivingStats>(mob_id)
-            .map(|l| (l.health, l.max_health, l.fire_ticks))
-            .unwrap_or((20.0, 20.0, 0));
-        if state.using_item {
+        let drinking = state.using_item;
+        let recent_fire = state
+            .last_fire_damage_tick
+            .is_some_and(|tick| self.current_tick.saturating_sub(tick) <= 40);
+        // Paper checks usingTime-- <= 0, so zero is still a visible drinking tick.
+        let finished = drinking && state.using_time <= 0;
+        if drinking {
             state.using_time -= 1;
-            if state.using_time <= 0 {
-                state.using_item = false;
-                let potion = state.potion.take().unwrap_or_default();
-                if let Some(mut current) = self.entities.get_comp_mut::<WitchState>(mob_id) {
-                    *current = state;
+        }
+        drop(state);
+        if finished {
+            let potion = self
+                .entities
+                .get_comp::<HandEquipment>(mob_id)
+                .and_then(|hand| {
+                    (Some(hand.main_hand.item_id)
+                        == GameRegistries::global().item_id("minecraft:potion"))
+                    .then(|| hand.main_hand.components().potion_id.clone())
+                    .flatten()
+                });
+            self.set_witch_drink(mob_id, dim, None);
+            match potion.as_deref() {
+                Some(name @ ("minecraft:water_breathing" | "minecraft:fire_resistance")) => {
+                    self.apply_effect(mob_id, name, 3600, 0);
                 }
-                match potion.as_str() {
-                    "minecraft:water_breathing" => {
-                        self.apply_effect(mob_id, "minecraft:water_breathing", 3600, 0);
-                    }
-                    "minecraft:fire_resistance" => {
-                        self.apply_effect(mob_id, "minecraft:fire_resistance", 3600, 0);
-                    }
-                    "minecraft:swiftness" => {
-                        self.apply_effect(mob_id, "minecraft:speed", 3600, 0);
-                    }
-                    "minecraft:healing" => {
-                        if let Some(living) = self.entities.living_mut(mob_id) {
-                            living.health = (living.health + 4.0).min(living.max_health);
-                        }
-                    }
-                    _ => {}
+                Some("minecraft:swiftness") => {
+                    self.apply_effect(mob_id, "minecraft:speed", 3600, 0)
                 }
-            } else if let Some(mut current) = self.entities.get_comp_mut::<WitchState>(mob_id) {
-                *current = state;
+                Some("minecraft:healing") => {
+                    if let Some(living) = self.entities.living_mut(mob_id) {
+                        living.health = (living.health + 4.0).min(living.max_health);
+                    }
+                }
+                _ => {}
             }
+        } else if !drinking {
+            let bp = eye.block_pos();
+            let potion = if rng.next_f32() < 0.15
+                && crate::entity::physics::eyes_in_water(
+                    eye.y,
+                    bp,
+                    self.get_world_block_sync(dim, bp),
+                    || self.get_world_block_sync(dim, bp.offset(0, 1, 0)),
+                )
+                && !self.has_effect(mob_id, "minecraft:water_breathing")
+            {
+                Some("minecraft:water_breathing")
+            } else if rng.next_f32() < 0.15
+                && (living.fire_ticks > 0 || recent_fire)
+                && !self.has_effect(mob_id, "minecraft:fire_resistance")
+            {
+                Some("minecraft:fire_resistance")
+            } else if rng.next_f32() < 0.05 && living.health < living.max_health {
+                Some("minecraft:healing")
+            } else if rng.next_f32() < 0.5
+                && !self.has_effect(mob_id, "minecraft:speed")
+                && self
+                    .mob_target(mob_id)
+                    .flatten()
+                    .and_then(|id| self.entities.position(id))
+                    .is_some_and(|pos| pos.distance_squared(mob_pos) > 121.0)
+            {
+                Some("minecraft:swiftness")
+            } else {
+                None
+            };
+            if potion.is_some() {
+                self.set_witch_drink(mob_id, dim, potion);
+            }
+        }
+        if rng.next_f32() < 7.5e-4 {
+            self.broadcast_to_observers(
+                dim,
+                mob_id,
+                false,
+                OutboundPacket::new(
+                    ids::PLAY_CB_ENTITY_EVENT,
+                    crate::protocol::packets::encode_entity_event(mob_id, 15),
+                ),
+            );
+        }
+    }
+
+    fn set_witch_drink(&mut self, id: EntityId, dim: &str, potion: Option<&str>) {
+        let Some((state, hand)) = self
+            .entities
+            .query_one_mut::<(&mut WitchState, &mut HandEquipment)>(id)
+        else {
             return;
-        }
-        let eye_bp = BlockPos::new(
-            eye.x.floor() as i32,
-            eye.y.floor() as i32,
-            eye.z.floor() as i32,
+        };
+        let stack = if let Some(name) = potion {
+            let Some(mut stack) = ItemStack::from_name("minecraft:potion", 1) else {
+                return;
+            };
+            stack.components_mut().potion_id = Some(name.to_owned());
+            stack
+        } else {
+            ItemStack::empty()
+        };
+        hand.main_hand = stack.clone();
+        state.using_item = potion.is_some();
+        state.using_time = if state.using_item { 32 } else { -1 };
+        state.potion = potion.map(str::to_owned);
+        self.broadcast_to_observers(
+            dim,
+            id,
+            false,
+            OutboundPacket::new(
+                ids::PLAY_CB_SET_EQUIPMENT,
+                encode_set_equipment(id, &[(0, stack)]),
+            ),
         );
-        let in_water = crate::entity::physics::is_water(self.get_world_block_sync(dim, eye_bp));
-        let target = self.mob_target(mob_id).flatten();
-        let target_far = target
-            .and_then(|tid| self.entities.position(tid))
-            .is_some_and(|pos| pos.distance_squared(mob_pos) > 121.0);
-        let mut potion: Option<&'static str> = None;
-        if rng.next_f32() < 0.15
-            && in_water
-            && !self.has_effect(mob_id, "minecraft:water_breathing")
-        {
-            potion = Some("water_breathing");
-        } else if rng.next_f32() < 0.15
-            && (fire_ticks > 0 || state.last_hurt_fire)
-            && !self.has_effect(mob_id, "minecraft:fire_resistance")
-        {
-            potion = Some("fire_resistance");
-        } else if rng.next_f32() < 0.05 && health < max_health {
-            potion = Some("healing");
-        } else if rng.next_f32() < 0.5
-            && target.is_some()
-            && !self.has_effect(mob_id, "minecraft:speed")
-            && target_far
-        {
-            potion = Some("swiftness");
-        }
-        if let Some(potion) = potion {
-            state.using_item = true;
-            state.using_time = 32;
-            state.potion = Some(format!("minecraft:{potion}"));
-        }
-        let _hat_magic = rng.next_f32() < 7.5e-4;
-        if let Some(mut current) = self.entities.get_comp_mut::<WitchState>(mob_id) {
-            *current = state;
+        let entry = (
+            crate::protocol::entity_data::DATA_WITCH_USING_ITEM,
+            EntityDataValue::Boolean(potion.is_some()),
+        );
+        if let Ok(body) = encode_set_entity_data(id, &[entry]) {
+            self.broadcast_to_observers(
+                dim,
+                id,
+                false,
+                OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
+            );
         }
     }
 

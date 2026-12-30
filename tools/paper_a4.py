@@ -535,18 +535,38 @@ def witch_scene(console):
     console.command("time set midnight", "difficulty normal")
     # Sealed 1x1 water column; idle Witch should drink water breathing.
     console.command(
-        "fill 3 80 3 5 82 5 stone",
-        "fill 3 80 3 5 82 5 air",
-        "fill 4 80 4 4 82 4 stone",
-        "setblock 4 80 4 water",
-        "setblock 4 81 4 water",
-        "setblock 4 82 4 water",
-        'summon witch 4.5 80 4.5 {PersistenceRequired:1b,Tags:["w_drink"]}',
+        "fill 3 80 3 5 83 5 stone",
+        "fill 4 80 4 4 82 4 water",
+        'summon witch 4.5 80 4.5 {NoAI:1b,PersistenceRequired:1b,Tags:["w_drink"]}',
     )
-    console.step(160)
-    effects = console.command(
-        "data get entity @e[tag=w_drink,limit=1] active_effects")
+    witch = "@e[tag=w_drink,limit=1]"
+
+    def drinking():
+        return "minecraft:potion" in console.command(f"data get entity {witch} equipment.mainhand")
+
+    for _ in range(160):
+        console.step(1)
+        if drinking():
+            break
+    else:
+        raise RuntimeError("Submerged witch did not equip a potion")
+    speed = console.command(
+        f"execute store result storage zcraft:a5 drink.speed int 1 run attribute {witch} minecraft:movement_speed get 100",
+        "data get storage zcraft:a5 drink")
+    console.step(32)
+    holding_after_32 = drinking()
+    console.step(1)
+    holding_after_33 = drinking()
+    effects = console.command(f"data get entity {witch} active_effects")
     drinks_water_breathing = "water_breathing" in effects
+
+    def air():
+        data = console.command(f"data get entity {witch} Air")
+        return int(re.search(r"entity data: (-?\d+)", data).group(1))
+
+    before = air()
+    console.step(5)
+    air_change = air() - before
 
     # Witch magic damage resistance (15%) and no self damage source.
     console.command(
@@ -559,6 +579,10 @@ def witch_scene(console):
         "attribute @e[tag=w_resist,limit=1] minecraft:movement_speed get")
     return [{
         "drinks_water_breathing": drinks_water_breathing,
+        "holding_after_32": holding_after_32,
+        "holding_after_33": holding_after_33,
+        "air_change": air_change,
+        "drinking_speed": int(re.search(r"speed: (\d+)", speed).group(1)) / 100,
         "magic_resistance_15pct": abs(magic_hp - 24.5) < 1e-4,
         "movement_speed_matches": "0.25" in speed_out,
     }]

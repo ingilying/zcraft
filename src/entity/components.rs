@@ -458,7 +458,7 @@ pub struct WitchState {
     pub potion: Option<String>,
     pub heal_raiders_cooldown: i32,
     pub raid_active: bool,
-    pub last_hurt_fire: bool,
+    pub last_fire_damage_tick: Option<u64>,
 }
 
 /// Runtime & persisted state for Enderman (`carriedBlockState`, stare aggro,
@@ -1260,7 +1260,7 @@ pub const fn mob_has_leashable(kind: MobKind) -> bool {
 /// Whether `kind` mounts [`HandEquipment`] by default.
 #[inline]
 pub const fn mob_has_default_hand_equipment(kind: MobKind) -> bool {
-    kind.is_abstract_skeleton() || matches!(kind, MobKind::Illusioner)
+    kind.is_abstract_skeleton() || matches!(kind, MobKind::Illusioner | MobKind::Witch)
 }
 
 /// Whether `kind` mounts [`SkeletonRangedState`].

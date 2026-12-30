@@ -8435,7 +8435,7 @@ async fn a5_witch_scene() -> (ServerLevel, OutboundReceiver) {
 #[tokio::test]
 async fn a5_witch_goals_potions_drinking_and_raider_heal() {
     // Idle goals run and float is registered at its Witch priority.
-    let (mut level, _rx) = a5_witch_scene().await;
+    let (mut level, mut rx) = a5_witch_scene().await;
     let witch = level
         .spawn_mob(MobKind::Witch, Vec3::new(8.5, -48.0, 8.5))
         .unwrap();
@@ -8492,6 +8492,25 @@ async fn a5_witch_goals_potions_drinking_and_raider_heal() {
         level.mob_witch_state(witch).map(|s| s.0),
         Some(false),
         "finished drinking clears using item"
+    );
+
+    use zcraft::protocol::entity_data::{
+        DATA_WITCH_USING_ITEM, EntityDataValue, decode_set_entity_data,
+    };
+    let drinking_updates: Vec<_> = drain(&mut rx)
+        .iter()
+        .filter(|packet| packet.id == ids::PLAY_CB_SET_ENTITY_DATA)
+        .filter_map(|packet| decode_set_entity_data(&packet.body).ok())
+        .filter(|(id, _)| *id == witch)
+        .flat_map(|(_, data)| data)
+        .filter_map(|entry| match entry {
+            (DATA_WITCH_USING_ITEM, EntityDataValue::Boolean(value)) => Some(value),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        drinking_updates.ends_with(&[true, false]),
+        "{drinking_updates:?}"
     );
 
     // Potion throw selection and hurt-by raider ignore.
@@ -8656,9 +8675,46 @@ async fn a5_witch_matches_dedicated_paper() {
     let witch = level
         .spawn_mob(MobKind::Witch, Vec3::new(8.5, -48.0, 8.5))
         .unwrap();
+    level.set_mob_no_ai(witch, true);
     for _ in 0..160 {
         level.tick().await;
+        if level.mob_witch_state(witch).unwrap().0 {
+            break;
+        }
     }
+    let hand = |level: &ServerLevel| {
+        level
+            .entities
+            .get_comp::<zcraft::entity::HandEquipment>(witch)
+            .unwrap()
+            .main_hand
+            .clone()
+    };
+    assert_eq!(
+        hand(&level).components().potion_id.as_deref(),
+        Some("minecraft:water_breathing")
+    );
+    assert_eq!(
+        level.witch_movement_speed(witch),
+        expected["drinking_speed"].as_f64()
+    );
+    for _ in 0..32 {
+        level.tick().await;
+    }
+    assert_eq!(expected["holding_after_32"], !hand(&level).is_empty());
+    assert_eq!(level.mob_witch_state(witch).unwrap().1, 0);
+    assert!(!level.has_effect(witch, "minecraft:water_breathing"));
+    level.tick().await;
+    assert_eq!(expected["holding_after_33"], !hand(&level).is_empty());
+    assert_eq!(level.witch_movement_speed(witch), Some(0.25));
+    let air = level.entity_living(witch).unwrap().air_supply;
+    for _ in 0..5 {
+        level.tick().await;
+    }
+    assert_eq!(
+        expected["air_change"],
+        level.entity_living(witch).unwrap().air_supply - air
+    );
     assert_eq!(
         expected["drinks_water_breathing"],
         level.has_effect(witch, "minecraft:water_breathing")
@@ -13092,4 +13148,33 @@ async fn a5_sulfur_cubes_match_dedicated_paper() {
         expected["buoyant_hp"],
         level.entity_health(buoy) == Some(8.0)
     );
+}
+
+#[tokio::test]
+async fn a5_witch_fire_resistance_blocks_damage_until_removed() {
+    let (mut level, _rx) = a5_witch_scene().await;
+    let witch = level
+        .spawn_mob(MobKind::Witch, Vec3::new(8.5, -48., 8.5))
+        .unwrap();
+    level.with_living_mut(witch, |l| l.fire_ticks = 300);
+    for _ in 0..160 {
+        level.tick().await;
+        if level.has_effect(witch, "minecraft:fire_resistance") {
+            break;
+        }
+    }
+    assert!(level.has_effect(witch, "minecraft:fire_resistance"));
+    level.with_living_mut(witch, |l| l.invulnerable_ticks = 0);
+    let health = level.entity_health(witch);
+    for damage in [
+        DamageKind::Lava,
+        DamageKind::OnFire,
+        DamageKind::HotFloor,
+        DamageKind::InFire,
+    ] {
+        assert!(!level.hurt(witch, None, damage, 1.));
+    }
+    assert_eq!(level.entity_health(witch), health);
+    level.remove_effect(witch, "minecraft:fire_resistance");
+    assert!(level.hurt(witch, None, DamageKind::InFire, 1.));
 }

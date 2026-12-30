@@ -889,6 +889,22 @@ impl ServerLevel {
         true
     }
 
+    /// Witch movement speed after the drinking modifier and swiftness.
+    pub fn witch_movement_speed(&self, id: EntityId) -> Option<f64> {
+        let state = self
+            .entities
+            .get_comp::<crate::entity::components::WitchState>(id)?;
+        if state.using_item {
+            return Some(0.);
+        }
+        let speed = self
+            .entities
+            .get_comp::<super::effects::MobMotionEffects>(id)
+            .and_then(|effects| crate::entity::effect_amplifier(&effects.0, "minecraft:speed"))
+            .map_or(1., |amp| 1. + 0.2 * (f64::from(amp) + 1.));
+        Some(MobKind::Witch.move_speed() * speed)
+    }
+
     /// Returns Witch `(using_item, using_time, potion, heal_raiders_cooldown, raid_active)`.
     pub fn mob_witch_state(&self, id: EntityId) -> Option<(bool, i32, Option<String>, i32, bool)> {
         self.entities

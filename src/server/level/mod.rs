@@ -2014,6 +2014,17 @@ impl ServerLevel {
             ));
         }
         let mut mob_metadata = Vec::new();
+        if mob_opt.is_some_and(|m| m.mob_kind == MobKind::Witch)
+            && self
+                .entities
+                .get_comp::<crate::entity::components::WitchState>(target_id)
+                .is_some_and(|w| w.using_item)
+        {
+            mob_metadata.push((
+                crate::protocol::entity_data::DATA_WITCH_USING_ITEM,
+                crate::protocol::entity_data::EntityDataValue::Boolean(true),
+            ));
+        }
         if self
             .entities
             .get_comp::<crate::entity::SheepState>(target_id)

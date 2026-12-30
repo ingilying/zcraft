@@ -1,6 +1,10 @@
 [
   {
     "drinks_water_breathing": true,
+    "holding_after_32": true,
+    "holding_after_33": false,
+    "air_change": 20,
+    "drinking_speed": 0.0,
     "magic_resistance_15pct": true,
     "movement_speed_matches": true
   }
