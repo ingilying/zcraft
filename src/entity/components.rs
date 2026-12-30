@@ -684,7 +684,10 @@ pub struct MobMount {
 /// Layer 4 species-specific state mounted only on `Creeper`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CreeperState {
-    pub fuse: u8,
+    pub fuse: u16,
+    pub max_fuse: u16,
+    pub explosion_radius: u8,
+    pub ignited: bool,
     pub swell_dir: i32,
     pub powered: bool,
 }
@@ -693,6 +696,9 @@ impl Default for CreeperState {
     fn default() -> Self {
         Self {
             fuse: 0,
+            max_fuse: 30,
+            explosion_radius: 3,
+            ignited: false,
             swell_dir: -1,
             powered: false,
         }
@@ -968,6 +974,8 @@ pub(crate) struct IdleLook {
 #[derive(Default, Clone, Copy)]
 pub(crate) struct ZombieGoals {
     pub can_break_doors: bool,
+    pub in_water_time: i32,
+    pub conversion: Option<i32>,
     pub door: Option<BlockPos>,
     pub door_ticks: u16,
     pub egg: Option<BlockPos>,

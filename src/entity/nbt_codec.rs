@@ -93,9 +93,20 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
         );
     }
     if let Some(z) = entity.get::<&super::components::ZombieGoals>() {
+        tag.insert("InWaterTime", NbtTag::Int(z.in_water_time));
+        tag.insert(
+            "DrownedConversionTime",
+            NbtTag::Int(z.conversion.unwrap_or(-1)),
+        );
         tag.insert("CanBreakDoors", NbtTag::Byte(i8::from(z.can_break_doors)));
     }
     if let Some(creeper) = entity.get::<&CreeperState>() {
+        tag.insert("Fuse", NbtTag::Short(creeper.max_fuse as i16));
+        tag.insert(
+            "ExplosionRadius",
+            NbtTag::Byte(creeper.explosion_radius as i8),
+        );
+        tag.insert("ignited", NbtTag::Byte(i8::from(creeper.ignited)));
         tag.insert("powered", NbtTag::Byte(i8::from(creeper.powered)));
     }
     if let Some(hand) = entity.get::<&HandEquipment>() {
@@ -323,6 +334,9 @@ pub fn entity_from_nbt_at(
         living.health = h.max(0.0).min(living.max_health);
     }
     if let Some(creeper) = out.get_mut::<&mut CreeperState>() {
+        creeper.ignited = tag.get_byte("ignited").unwrap_or_default() != 0;
+        creeper.max_fuse = tag.get_short("Fuse").unwrap_or(30).max(0) as u16;
+        creeper.explosion_radius = tag.get_byte("ExplosionRadius").unwrap_or(3).max(0) as u8;
         creeper.powered = tag.get_byte("powered").unwrap_or(0) != 0;
     }
     if let Some(NbtTag::List(hands)) = tag.get("HandItems") {
@@ -415,6 +429,11 @@ pub fn entity_from_nbt_at(
         nav.repath_cooldown = tag.get_short("ZCraftRepathCooldown").unwrap_or(0).max(0) as u16;
     }
     if let Some(z) = out.get_mut::<&mut super::components::ZombieGoals>() {
+        z.in_water_time = tag
+            .get_int("InWaterTime")
+            .unwrap_or_default()
+            .clamp(-1, 600);
+        z.conversion = tag.get_int("DrownedConversionTime").filter(|t| *t >= 0);
         z.can_break_doors = tag.get_byte("CanBreakDoors").unwrap_or(0) != 0;
     }
     if let Some(core) = out.get_mut::<&mut MobCore>() {

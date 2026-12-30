@@ -896,14 +896,14 @@ impl ServerLevel {
     pub fn mob_creeper_state(&self, id: EntityId) -> Option<(u8, i32, bool)> {
         self.entities
             .get_comp::<CreeperState>(id)
-            .map(|c| (c.fuse, c.swell_dir, c.powered))
+            .map(|c| (c.fuse.min(255) as u8, c.swell_dir, c.powered))
     }
 
     /// Sets a creeper's `swell_dir` and `fuse` directly.
     pub fn set_mob_creeper_swell(&mut self, id: EntityId, swell_dir: i32, fuse: u8) -> bool {
         if let Some(c) = self.entities.query_one_mut::<&mut CreeperState>(id) {
             c.swell_dir = swell_dir;
-            c.fuse = fuse;
+            c.fuse = u16::from(fuse);
             true
         } else {
             false

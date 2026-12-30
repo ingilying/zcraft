@@ -338,3 +338,100 @@ impl ServerLevel {
         (z.retreat, damage)
     }
 }
+
+impl ServerLevel {
+    /// ConversionTracker counts from zero on first spawn and from -1 after leaving water.
+    pub(super) fn tick_zombie_conversion(
+        &mut self,
+        id: EntityId,
+        dim: &str,
+        submerged: bool,
+        updates: &mut Vec<super::mob_ai::MetadataBroadcast>,
+    ) -> bool {
+        use crate::entity::{Ageable, Collider, LivingStats, MobCore, Transform, Velocity};
+        use crate::protocol::entity_data::{DATA_ZOMBIE_DROWNED_CONVERSION, EntityDataValue};
+        let Some(z) = self.entities.query_one_mut::<&mut ZombieGoals>(id) else {
+            return false;
+        };
+        let was = z.conversion.is_some();
+        if !submerged {
+            z.in_water_time = -1;
+            z.conversion = None;
+        } else if let Some(t) = z.conversion.as_mut() {
+            *t -= 1;
+        } else {
+            z.in_water_time += 1;
+            if z.in_water_time >= 600 {
+                z.conversion = Some(300);
+            }
+        }
+        if was != z.conversion.is_some() {
+            updates.push((
+                dim.to_owned(),
+                id,
+                vec![(
+                    DATA_ZOMBIE_DROWNED_CONVERSION,
+                    EntityDataValue::Boolean(!was),
+                )],
+            ));
+        }
+        if z.conversion != Some(-1) {
+            return false;
+        }
+        let (tf, vel, baby, hand, persistent, aware) = {
+            let mut q = self.entities.query_one::<(
+                &Transform,
+                &Velocity,
+                &Ageable,
+                Option<&HandEquipment>,
+                &MobCore,
+                &LivingStats,
+            )>(id);
+            let Ok((tf, vel, age, hand, core, living)) = q.get() else {
+                return false;
+            };
+            if living.dead {
+                return false;
+            }
+            (
+                *tf,
+                *vel,
+                age.is_baby,
+                hand.cloned(),
+                core.persistence_required,
+                core.aware,
+            )
+        };
+        self.entities.despawn(id);
+        self.untrack_and_notify_removed(dim, &[id]);
+        self.insert_mob(dim, MobKind::Drowned, tf.position, |builder| {
+            builder.add(tf);
+            builder.add(vel);
+            if let Some(hand) = hand {
+                builder.add(hand);
+            }
+            if let Some(age) = builder.get_mut::<&mut Ageable>() {
+                age.is_baby = baby;
+            }
+            builder.add(Collider::for_mob(MobKind::Drowned, baby));
+            if let Some(core) = builder.get_mut::<&mut MobCore>() {
+                core.persistence_required = persistent;
+                core.aware = aware;
+            }
+        });
+        self.broadcast_chunk_in_dimension(
+            dim,
+            tf.position.block_pos().chunk_pos(),
+            super::OutboundPacket::new(
+                crate::protocol::packets::ids::PLAY_CB_LEVEL_EVENT,
+                crate::protocol::packets::encode_level_event(
+                    1040,
+                    tf.position.block_pos(),
+                    0,
+                    false,
+                ),
+            ),
+        );
+        true
+    }
+}

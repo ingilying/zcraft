@@ -1849,6 +1849,37 @@ impl ServerLevel {
                     .await;
             }
 
+            // Ignition is part of Creeper.tick, independent of awareness and NoAI.
+            let ignited = mob_kind == MobKind::Creeper
+                && self
+                    .entities
+                    .get_comp::<CreeperState>(mob_id)
+                    .is_some_and(|c| c.ignited);
+            if ignited
+                && self.advance_creeper_fuse(
+                    mob_id,
+                    &dim_id,
+                    mob_pos,
+                    true,
+                    &mut metadata_broadcasts,
+                    &mut explosions,
+                )
+            {
+                continue;
+            }
+            if mob_kind == MobKind::Zombie && !no_ai {
+                let eye_y =
+                    mob_pos.y + mob_kind.eye_height() * (collider.height / mob_kind.dimensions().1);
+                let eye = Vec3::new(mob_pos.x, eye_y, mob_pos.z).block_pos();
+                let cache = dim_cache.for_dim(&dim_id);
+                let water =
+                    crate::entity::physics::eyes_in_water(eye_y, eye, cache.get_block(eye), || {
+                        cache.get_block(eye.offset(0, 1, 0))
+                    });
+                if self.tick_zombie_conversion(mob_id, &dim_id, water, &mut metadata_broadcasts) {
+                    continue;
+                }
+            }
             // 1. Undead daylight burning (Zombie / Skeleton in Overworld open sky during daytime)
             if mob_kind.burns_in_daylight() && dim_id == DIM_OVERWORLD && is_daytime {
                 let bp = mob_pos.block_pos();
@@ -2257,17 +2288,18 @@ impl ServerLevel {
                             .entities
                             .get_comp::<CreeperState>(mob_id)
                             .is_some_and(|c| c.swell_dir == 1);
-                        let can_swell = nearest.is_some_and(|(tid, tpos)| {
-                            let distance = mob_pos.distance_squared(tpos);
-                            if distance > 49.0 || (distance > 9.0 && !was_swelling) {
-                                return false;
-                            }
-                            let target_eye = self.target_eye(tid, tpos);
-                            let cache = dim_cache.for_dim(&dim_id);
-                            sensing.has_line_of_sight(tid, || {
-                                mob_has_line_of_sight_cached(cache, eye, target_eye)
-                            })
-                        });
+                        let can_swell = ignited
+                            || nearest.is_some_and(|(tid, tpos)| {
+                                let distance = mob_pos.distance_squared(tpos);
+                                if distance > 49.0 || (distance >= 9.0 && !was_swelling) {
+                                    return false;
+                                }
+                                let target_eye = self.target_eye(tid, tpos);
+                                let cache = dim_cache.for_dim(&dim_id);
+                                sensing.has_line_of_sight(tid, || {
+                                    mob_has_line_of_sight_cached(cache, eye, target_eye)
+                                })
+                            });
                         let creeper_defs = mob_goal_definitions(mob_kind);
                         let (ocelot_running, cat_running) = self
                             .entities
@@ -3281,17 +3313,18 @@ impl ServerLevel {
                 }
             }
             if mob_kind == crate::entity::MobKind::Creeper
-                && self.tick_creeper_swell(
-                    mob_id,
-                    &dim_id,
-                    mob_pos,
-                    eye,
-                    action_state.creeper_swell.then_some(nearest).flatten(),
-                    dim_cache.for_dim(&dim_id),
-                    sensing,
-                    &mut metadata_broadcasts,
-                    &mut explosions,
-                )
+                && (ignited
+                    || self.tick_creeper_swell(
+                        mob_id,
+                        &dim_id,
+                        mob_pos,
+                        eye,
+                        action_state.creeper_swell.then_some(nearest).flatten(),
+                        dim_cache.for_dim(&dim_id),
+                        sensing,
+                        &mut metadata_broadcasts,
+                        &mut explosions,
+                    ))
             {
                 if let Some((velocity, controls)) = self
                     .entities
@@ -3715,8 +3748,14 @@ impl ServerLevel {
         for (dim, creeper_id, pos, radius) in explosions {
             self.entities.despawn(creeper_id);
             self.untrack_and_notify_removed(&dim, &[creeper_id]);
-            self.trigger_explosion(&dim, Some(creeper_id), pos, radius, true)
-                .await;
+            self.trigger_explosion(
+                &dim,
+                Some(creeper_id),
+                pos,
+                radius,
+                self.level_data.mob_griefing,
+            )
+            .await;
         }
     }
 
@@ -4262,7 +4301,7 @@ impl ServerLevel {
             .is_some_and(|c| c.swell_dir == 1);
         let can_swell = target.is_some_and(|(target_id, target_pos)| {
             let distance = mob_pos.distance_squared(target_pos);
-            if distance > 49.0 || (distance > 9.0 && !was_swelling) {
+            if distance > 49.0 || (distance >= 9.0 && !was_swelling) {
                 return false;
             }
             let target_eye = self.target_eye(target_id, target_pos);
@@ -4270,6 +4309,56 @@ impl ServerLevel {
                 mob_has_line_of_sight_cached(cache, eye, target_eye)
             })
         });
+        self.advance_creeper_fuse(
+            mob_id,
+            dim_id,
+            mob_pos,
+            can_swell,
+            metadata_broadcasts,
+            explosions,
+        );
+        can_swell
+    }
+
+    pub(super) fn creeper_sound(&self, dim: &str, pos: Vec3, name: &str, pitch: f32) {
+        if let Some(sound) = GameplayTables::global().sound_event_id(name) {
+            self.broadcast_within_range_in_dimension(
+                dim,
+                pos,
+                -1,
+                256.,
+                OutboundPacket::new(
+                    ids::PLAY_CB_SOUND,
+                    crate::protocol::packets::encode_sound(
+                        sound,
+                        5,
+                        pos,
+                        1.,
+                        pitch,
+                        self.current_tick as i64,
+                    ),
+                ),
+            );
+        }
+    }
+
+    fn advance_creeper_fuse(
+        &mut self,
+        mob_id: EntityId,
+        dim_id: &str,
+        mob_pos: Vec3,
+        can_swell: bool,
+        metadata_broadcasts: &mut Vec<MetadataBroadcast>,
+        explosions: &mut Vec<(String, EntityId, Vec3, f32)>,
+    ) -> bool {
+        if can_swell
+            && self
+                .entities
+                .get_comp::<CreeperState>(mob_id)
+                .is_some_and(|c| c.fuse == 0)
+        {
+            self.creeper_sound(dim_id, mob_pos, "minecraft:entity.creeper.primed", 0.5);
+        }
         let direction = if can_swell { 1 } else { -1 };
         if let Some(creeper) = self.entities.query_one_mut::<&mut CreeperState>(mob_id) {
             if creeper.swell_dir != direction {
@@ -4282,12 +4371,12 @@ impl ServerLevel {
             }
             if can_swell {
                 creeper.fuse = creeper.fuse.saturating_add(1);
-                if creeper.fuse >= 30 {
+                if creeper.fuse >= creeper.max_fuse {
                     explosions.push((
                         dim_id.to_owned(),
                         mob_id,
                         mob_pos,
-                        if creeper.powered { 6.0 } else { 3.0 },
+                        f32::from(creeper.explosion_radius) * if creeper.powered { 2. } else { 1. },
                     ));
                     return true;
                 }
@@ -4295,7 +4384,7 @@ impl ServerLevel {
                 creeper.fuse = creeper.fuse.saturating_sub(1);
             }
         }
-        can_swell
+        false
     }
 
     /// Evaluates Guardian laser beam charge via native [`GuardianState`] and [`MobCombatTarget`].

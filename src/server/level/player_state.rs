@@ -1470,6 +1470,58 @@ impl ServerLevel {
             return;
         };
 
+        if mob_kind == MobKind::Creeper
+            && crate::core::TagRegistry::global()
+                .has_item_tag("minecraft:creeper_igniters", item_name)
+        {
+            if !matches!(hand, 0 | 1)
+                || !self.can_act(entity_id)
+                || !self.in_interaction_range(entity_id, target_id)
+                || self.with_player(entity_id, |p| {
+                    super::systems::cooldown::is_item_on_cooldown(p, p.inventory.get(held_slot))
+                }) != Some(false)
+            {
+                return;
+            }
+            if let Some(c) = self
+                .entities
+                .query_one_mut::<&mut crate::entity::CreeperState>(target_id)
+            {
+                c.ignited = true;
+                if let Ok(body) = encode_set_entity_data(
+                    target_id,
+                    &[(
+                        crate::protocol::entity_data::DATA_CREEPER_IS_IGNITED,
+                        EntityDataValue::Boolean(true),
+                    )],
+                ) {
+                    self.broadcast_to_observers(
+                        &target_dim,
+                        target_id,
+                        false,
+                        OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
+                    );
+                }
+                let charge = item_name == "minecraft:fire_charge";
+                self.creeper_sound(
+                    &target_dim,
+                    target_pos,
+                    if charge {
+                        "minecraft:item.firecharge.use"
+                    } else {
+                        "minecraft:item.flintandsteel.use"
+                    },
+                    1.,
+                );
+                if charge {
+                    self.consume_held_item(entity_id, held_slot);
+                } else if self.with_player(entity_id, |p| p.game_mode) != Some(GameMode::Creative) {
+                    self.damage_inventory_slot(entity_id, Some(held_slot), 1);
+                }
+            }
+            return;
+        }
+
         if mob_kind.entity_type_name() == "minecraft:tadpole"
             && crate::core::TagRegistry::global().has_item_tag("minecraft:frog_food", item_name)
         {

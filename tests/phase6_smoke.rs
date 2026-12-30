@@ -5966,3 +5966,135 @@ async fn zombie_visits_occupied_village_home_at_night() {
     }
     assert!(!level.mob_is_goal_running(zombie, MobGoal::MoveThroughVillage));
 }
+
+#[tokio::test]
+async fn creeper_igniters_persist_and_griefing_only_controls_blocks() {
+    use zcraft::nbt::NbtTag;
+    for (item, griefing) in [
+        ("minecraft:flint_and_steel", false),
+        ("minecraft:fire_charge", true),
+    ] {
+        let (mut level, h) = make_level();
+        let _rx = join(&mut level, &h, 1, "Igniter").await;
+        level
+            .chunks
+            .encode_chunk_cached(ChunkPos::ZERO)
+            .await
+            .unwrap();
+        level.level_data.mob_griefing = griefing;
+        level
+            .with_player_mut(1, |p| {
+                p.game_mode = GameMode::Survival;
+                p.inventory.set(36, ItemStack::from_name(item, 1).unwrap());
+            })
+            .unwrap();
+        let pos = Vec3::new(8.5, -48., 8.5);
+        let id = level.spawn_mob(MobKind::Creeper, pos).unwrap();
+        level.set_mob_no_ai(id, true);
+        level.set_entity_transform(1, Vec3::new(2.5, -48., 1.5), None, None, true);
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: id,
+            hand: 0,
+        });
+        level.tick().await;
+        assert_eq!(
+            level.entity_to_nbt(id).unwrap().get_byte("ignited"),
+            Some(0)
+        );
+        level.set_entity_transform(1, Vec3::new(6.5, -48., 8.5), None, None, true);
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: id,
+            hand: 0,
+        });
+        level.tick().await;
+        let mut saved = level.entity_to_nbt(id).unwrap();
+        assert_eq!(saved.get_byte("ignited"), Some(1));
+        let stack = level
+            .with_player(1, |p| p.inventory.get(36).clone())
+            .unwrap();
+        if griefing {
+            assert!(stack.is_empty());
+        } else {
+            assert_eq!(stack.components().damage, Some(1));
+        }
+        saved.insert("Fuse", NbtTag::Short(3));
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &saved));
+        let floor = BlockPos::new(8, -49, 8);
+        for expected in 1..=2 {
+            level.tick().await;
+            assert_eq!(level.mob_creeper_state(id).unwrap().0, expected);
+        }
+        level.tick().await;
+        assert!(!level.has_entity(id));
+        assert_eq!(level.get_world_block(floor).await == 0, griefing);
+        assert!(level.entity_health(1).unwrap_or(0.) < 20.);
+    }
+}
+
+#[tokio::test]
+async fn zombie_conversion_counts_eye_submersion_and_resumes_after_reload() {
+    use zcraft::nbt::NbtTag;
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    let pos = Vec3::new(8.5, -48., 8.5);
+    let id = level
+        .spawn_baby_mob(zcraft::world::DIM_OVERWORLD, MobKind::Zombie, pos)
+        .unwrap();
+    level.set_mob_main_hand(id, ItemStack::from_name("minecraft:iron_sword", 1).unwrap());
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    for y in -48..=-46 {
+        level.set_world_block(BlockPos::new(8, y, 8), water).await;
+    }
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    tag.insert("InWaterTime", NbtTag::Int(599));
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    level.tick().await;
+    assert_eq!(
+        level
+            .entity_to_nbt(id)
+            .unwrap()
+            .get_int("DrownedConversionTime"),
+        Some(300)
+    );
+    level.set_mob_no_ai(id, true);
+    level.tick().await;
+    assert_eq!(
+        level
+            .entity_to_nbt(id)
+            .unwrap()
+            .get_int("DrownedConversionTime"),
+        Some(300)
+    );
+    level.set_mob_no_ai(id, false);
+    level.set_entity_transform(id, Vec3::new(3.5, -48., 3.5), None, None, true);
+    level.tick().await;
+    let dry = level.entity_to_nbt(id).unwrap();
+    assert_eq!(dry.get_int("InWaterTime"), Some(-1));
+    assert_eq!(dry.get_int("DrownedConversionTime"), Some(-1));
+    level.remove_entity(id);
+    tag.insert("DrownedConversionTime", NbtTag::Int(1));
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    level.tick().await;
+    assert_eq!(
+        level
+            .entity_to_nbt(id)
+            .unwrap()
+            .get_int("DrownedConversionTime"),
+        Some(0)
+    );
+    level.tick().await;
+    assert!(!level.has_entity(id));
+    let drowned = level.find_mobs_by_kind(MobKind::Drowned);
+    assert_eq!(drowned.len(), 1);
+    let out = level.entity_to_nbt(drowned[0]).unwrap();
+    assert_eq!(out.get_byte("IsBaby"), Some(1));
+    assert_eq!(out.get("HandItems"), tag.get("HandItems"));
+}

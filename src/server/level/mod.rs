@@ -2069,7 +2069,23 @@ impl ServerLevel {
                 crate::protocol::entity_data::EntityDataValue::Boolean(true),
             ));
         }
+        if self
+            .entities
+            .get_comp::<crate::entity::components::ZombieGoals>(target_id)
+            .is_some_and(|z| z.conversion.is_some())
+        {
+            mob_metadata.push((
+                crate::protocol::entity_data::DATA_ZOMBIE_DROWNED_CONVERSION,
+                crate::protocol::entity_data::EntityDataValue::Boolean(true),
+            ));
+        }
         if let Some(creeper) = creeper_opt {
+            if creeper.ignited {
+                mob_metadata.push((
+                    crate::protocol::entity_data::DATA_CREEPER_IS_IGNITED,
+                    crate::protocol::entity_data::EntityDataValue::Boolean(true),
+                ));
+            }
             if creeper.powered {
                 mob_metadata.push((
                     crate::protocol::entity_data::DATA_CREEPER_IS_POWERED,
