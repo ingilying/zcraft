@@ -110,7 +110,7 @@ jobs:
           export ZCRAFT_PAPER_SERVER_JAR="$jar"
           export ZCRAFT_REQUIRE_PAPER=1
           export ZCRAFT_REQUIRE_PAPER_SERVER=1
-          cargo test --locked --test phase6_smoke a4_lifecycle_matches_dedicated_paper
+          cargo test --locked --test phase6_smoke dedicated_paper
           cargo test --locked --test paper_server_behavior
           cargo test --locked --test vanilla_headless_client dedicated_paper_end_portal_survival_comparison
           cargo test --locked --test vanilla_headless_client movement_parity

@@ -6186,15 +6186,15 @@ async fn zombie_conversion_counts_eye_submersion_and_resumes_after_reload() {
     assert_eq!(out.get("equipment"), tag.get("equipment"));
 }
 
-#[tokio::test]
-async fn a4_lifecycle_matches_dedicated_paper() {
-    use zcraft::nbt::NbtTag;
-    let frames: Vec<serde_json::Value> =
-        serde_json::from_str(include_str!("fixtures/ai/a4_server.json")).unwrap();
+fn a4_frames(snapshot: &str, args: &[&str]) -> Vec<serde_json::Value> {
+    let frames: Vec<serde_json::Value> = serde_json::from_str(snapshot).unwrap();
     if let Some(jar) = std::env::var_os("ZCRAFT_PAPER_SERVER_JAR") {
+        static SERVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = SERVER.lock().unwrap_or_else(|e| e.into_inner());
         let probe = std::process::Command::new("python3")
             .arg("tools/paper_a4.py")
             .arg(jar)
+            .args(args)
             .output()
             .unwrap();
         assert!(
@@ -6212,7 +6212,11 @@ async fn a4_lifecycle_matches_dedicated_paper() {
             "Missing ZCRAFT_PAPER_SERVER_JAR"
         );
     }
-    let (mut level, _rx) = zombie_scene("Observer").await;
+    frames
+}
+
+async fn a4_scene() -> (ServerLevel, OutboundReceiver) {
+    let (mut level, rx) = zombie_scene("Observer").await;
     level.level_data.mob_griefing = false;
     level
         .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
@@ -6220,7 +6224,6 @@ async fn a4_lifecycle_matches_dedicated_paper() {
     level.set_entity_transform(1, Vec3::new(14., 80., 10.), None, None, true);
     let regs = GameRegistries::global();
     let dirt = regs.block_state_id("minecraft:dirt").unwrap();
-    let water = regs.block_state_id("minecraft:water").unwrap();
     // Leave a full 16-block search radius around the skeleton on both servers.
     // Build the static floor before spawning mobs, without 2304 lighting updates.
     for cx in 0..=2 {
@@ -6238,6 +6241,20 @@ async fn a4_lifecycle_matches_dedicated_paper() {
             }
         }
     }
+    (level, rx)
+}
+
+#[tokio::test]
+async fn a4_lifecycle_matches_dedicated_paper() {
+    let dirt = GameRegistries::global()
+        .block_state_id("minecraft:dirt")
+        .unwrap();
+    use zcraft::nbt::NbtTag;
+    let frames = a4_frames(include_str!("fixtures/ai/a4_server.json"), &[]);
+    let (mut level, _rx) = a4_scene().await;
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
     for x in 12..=14 {
         for y in 80..=83 {
             for z in 5..=7 {
@@ -6630,4 +6647,62 @@ async fn zombie_spear_repositions_when_too_close_and_yields_on_swap() {
         }
     }
     panic!("spear user never planned a retreat from inside its minimum range");
+}
+
+#[tokio::test]
+async fn a4_families_match_dedicated_paper() {
+    use zcraft::nbt::NbtTag;
+    let frames = a4_frames(
+        include_str!("fixtures/ai/a4_families.json"),
+        &["--families"],
+    );
+    let (mut level, _rx) = a4_scene().await;
+    let mut families = Vec::new();
+    for (i, name) in ["cow", "mooshroom", "sheep", "pig", "chicken"]
+        .into_iter()
+        .enumerate()
+    {
+        let kind = MobKind::by_name(name).unwrap();
+        let z = i as f64 * 8. - 7.5;
+        let parent_pos = Vec3::new(10.5, 80., z);
+        let parent = level.spawn_mob(kind, parent_pos).unwrap();
+        level.set_mob_no_ai(parent, true);
+        for (x, key, value) in [
+            (4.5, "Age", -24000),
+            (25.5, "InLove", 600),
+            (27.5, "InLove", 600),
+        ] {
+            let id = level.spawn_mob(kind, Vec3::new(x, 80., z)).unwrap();
+            let mut tag = level.entity_to_nbt(id).unwrap();
+            tag.insert(key, NbtTag::Int(value));
+            level.remove_entity(id);
+            assert!(level.spawn_entity_from_nbt(id, &tag));
+            if key == "Age" {
+                families.push((kind, id, parent_pos));
+            }
+        }
+    }
+    let mut previous = 0;
+    for frame in frames {
+        let tick = frame["tick"].as_u64().unwrap();
+        for _ in previous..tick {
+            level.tick().await;
+        }
+        previous = tick;
+        for (i, &(kind, child, parent)) in families.iter().enumerate() {
+            assert_eq!(
+                level.find_mobs_by_kind(kind).len(),
+                frame["counts"][i].as_u64().unwrap() as usize,
+                "{kind:?} tick {tick}"
+            );
+            if let Some(near) = frame["near"][i].as_bool() {
+                let pos = level.entity_position(child).unwrap();
+                assert_eq!(
+                    (pos.x - parent.x).powi(2) + (pos.z - parent.z).powi(2) <= 16.,
+                    near,
+                    "{kind:?} tick {tick} {pos:?}"
+                );
+            }
+        }
+    }
 }

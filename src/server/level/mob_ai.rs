@@ -210,6 +210,15 @@ fn turn_duration(rng: &mut LegacyRandomSource) -> (f64, i8) {
     )
 }
 
+fn available_mate(alive: bool, in_love: bool, panicking: bool) -> bool {
+    alive && in_love && !panicking
+}
+
+fn breeding_tick(checks: &mut u8, distance_squared: f64) -> bool {
+    *checks = checks.saturating_add(1);
+    u32::from(*checks) >= reduced_tick_delay(60) && distance_squared < 9.
+}
+
 fn watch_continues(remaining: i8, alive: bool, distance_squared: f64, range: f64) -> bool {
     remaining > 0 && alive && distance_squared <= range * range
 }
@@ -899,11 +908,9 @@ impl ServerLevel {
         let valid = |ident: &EntityIdentity, other: &Ageable, living: &LivingStats| {
             ident.id != id
                 && ident.dimension == dim
-                && !living.dead
                 && !other.is_baby
                 && other.age_ticks == 0
-                && other.love_ticks > 0
-                && other.panic_ticks == 0
+                && available_mate(!living.dead, other.love_ticks > 0, other.panic_ticks > 0)
         };
         // A running BreedGoal keeps its original mate even if another gets closer.
         if let Some(partner) = age.breed_partner {
@@ -3191,9 +3198,7 @@ impl ServerLevel {
                                 if let [Some(age), Some(mate)] =
                                     parents.get_disjoint_mut([mob_handle, other])
                                 {
-                                    age.breed_checks = age.breed_checks.saturating_add(1);
-                                    if u32::from(age.breed_checks) >= reduced_tick_delay(60)
-                                        && dist < 9.0
+                                    if breeding_tick(&mut age.breed_checks, dist)
                                         && mate.love_ticks > 0
                                     {
                                         for parent in [age, mate] {
@@ -3216,7 +3221,7 @@ impl ServerLevel {
                                     LookControl::DEFAULT_MAX_HEAD_X_ROT,
                                 )
                             };
-                            let approach = dist >= if breeding { 1. } else { 6.25 };
+                            let approach = breeding || dist >= 6.25;
                             if approach {
                                 self.tick_block_path(
                                     mob_handle,
@@ -3225,7 +3230,7 @@ impl ServerLevel {
                                     dim_cache.for_dim(&dim_id),
                                     nav_eval,
                                     true,
-                                    if breeding { 0 } else { 1 },
+                                    1,
                                 );
                             }
                             if let Some((nav, controls)) =
@@ -5889,6 +5894,28 @@ mod navigation_tests {
                 _ => PathBlock::Ordinary,
             };
             assert_eq!(path_block(state), expected, "state {state}");
+        }
+    }
+
+    #[test]
+    fn breeding_replays_patched_paper() {
+        for row in include_str!("../../../tests/fixtures/ai/breeding.txt").lines() {
+            let v: Vec<_> = row.split_whitespace().collect();
+            let dist = v[0].parse::<f64>().unwrap().powi(2);
+            for flags in 0..8 {
+                assert_eq!(
+                    available_mate(flags & 1 != 0, flags & 2 != 0, flags & 4 != 0),
+                    v[1 + flags] == "true",
+                    "{row}"
+                );
+            }
+            let mut checks = 0;
+            let mut born = false;
+            while checks < 60 && !born {
+                born = breeding_tick(&mut checks, dist);
+            }
+            assert_eq!(checks, v[9].parse::<u8>().unwrap(), "{row}");
+            assert_eq!(born, v[10] == "true", "{row}");
         }
     }
 

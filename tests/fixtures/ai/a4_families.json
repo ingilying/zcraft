@@ -1,0 +1,80 @@
+[
+  {
+    "tick": 0,
+    "near": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ],
+    "counts": [
+      4,
+      4,
+      4,
+      4,
+      4
+    ]
+  },
+  {
+    "tick": 20,
+    "near": [],
+    "counts": [
+      4,
+      4,
+      4,
+      4,
+      4
+    ]
+  },
+  {
+    "tick": 40,
+    "near": [
+      true,
+      true,
+      true,
+      true,
+      true
+    ],
+    "counts": [
+      4,
+      4,
+      4,
+      4,
+      4
+    ]
+  },
+  {
+    "tick": 57,
+    "near": [],
+    "counts": [
+      4,
+      4,
+      4,
+      4,
+      4
+    ]
+  },
+  {
+    "tick": 60,
+    "near": [],
+    "counts": [
+      5,
+      5,
+      5,
+      5,
+      5
+    ]
+  },
+  {
+    "tick": 80,
+    "near": [],
+    "counts": [
+      5,
+      5,
+      5,
+      5,
+      5
+    ]
+  }
+]

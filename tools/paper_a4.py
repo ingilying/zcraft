@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console):
+def scene(console, families=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -21,8 +21,11 @@ def scene(console):
         else:
             raise RuntimeError("Unloaded A4 probe chunk")
     animals = ["cow", "mooshroom", "sheep", "pig", "chicken"]
+    console.command("fill 0 79 -16 47 79 31 dirt")
+    if families:
+        return family_scene(console, animals)
     console.command(
-        "fill 0 79 -16 47 79 31 dirt", "fill 12 80 5 14 83 7 water",
+        "fill 12 80 5 14 83 7 water",
         'summon creeper 3.5 80 4.5 {NoAI:1b,ignited:1b,Fuse:3s,PersistenceRequired:1b}',
         'summon zombie 13.5 80 6.5 {DrownedConversionTime:1,PersistenceRequired:1b}',
         'summon skeleton 22.5 80 6.5 {PersistenceRequired:1b,Tags:["skeleton_probe"]}',
@@ -67,10 +70,41 @@ def scene(console):
     return frames
 
 
+def family_scene(console, animals):
+    # Separate lanes keep all breeding pairs outside the parent search box.
+    for i, kind in enumerate(animals):
+        z = i * 8 - 8
+        console.command(
+            f'summon {kind} 10.5 80 {z + 0.5} {{NoAI:1b}}',
+            f'summon {kind} 4.5 80 {z + 0.5} {{Age:-24000,Tags:["young_{kind}"]}}',
+            *(f'summon {kind} {x}.5 80 {z + 0.5} {{InLove:600}}' for x in (25, 27)))
+    frames = []
+    previous = 0
+    for tick in [0, 20, 40, 57, 60, 80]:
+        if tick:
+            console.step(tick - previous)
+        previous = tick
+        out = console.command(
+            "data modify storage zcraft:a4 family set value {}",
+            *(f"execute store result storage zcraft:a4 family.{kind} int 1 if entity @e[type={kind}]"
+              for kind in animals),
+            "data get storage zcraft:a4 family")
+        counts = {kind: int(value) for kind, value in re.findall(r"\b(\w+): (\d+)(?=[,}])", out)}
+        if counts.keys() != set(animals):
+            raise RuntimeError(out)
+        near = []
+        if tick in (0, 40):
+            for i, kind in enumerate(animals):
+                x, _, z = probe_position(console, f"young_{kind}")
+                near.append((x - 10.5)**2 + (z - (i * 8 - 7.5))**2 <= 16)
+        frames.append({"tick": tick, "near": near, "counts": [counts[k] for k in animals]})
+    return frames
+
+
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="zcraft-a4-") as temp:
         work = Path(temp)
         (work / "spigot.yml").write_text(
             "world-settings:\n  default:\n    entity-activation-range:\n      animals: 0\n      monsters: 0\n")
         with paper_server(Path(sys.argv[1]), work, "server-port=0\n") as server:
-            print(json.dumps(scene(server), indent=2))
+            print(json.dumps(scene(server, "--families" in sys.argv[2:]), indent=2))
