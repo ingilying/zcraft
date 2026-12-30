@@ -352,6 +352,8 @@ async fn aquatic_mobs_and_players_are_not_pushed_by_server_currents() {
     let pig = level
         .spawn_mob(MobKind::Pig, Vec3::new(11.5, 81.2, 3.5))
         .unwrap();
+    // RandomStroll actively swims against the flow when the pig is in water.
+    assert!(level.remove_mob_goal(pig, zcraft::entity::ai::MobGoal::RandomStroll));
     level.set_entity_velocity(pig, Vec3::ZERO);
     level.tick().await;
     assert!(level.entity_velocity(pig).unwrap().x > 0.0);
@@ -375,6 +377,8 @@ async fn current_driven_mob_pushes_player_without_integrating_player_position() 
     level.set_entity_transform(1, start, None, None, false);
     level.set_entity_velocity(1, Vec3::ZERO);
     let pig = level.spawn_mob(MobKind::Pig, start).unwrap();
+    // RandomStroll actively swims against the flow when the pig is in water.
+    assert!(level.remove_mob_goal(pig, zcraft::entity::ai::MobGoal::RandomStroll));
     level.set_entity_velocity(pig, Vec3::ZERO);
     level.tick().await;
     // Initially coincident centers. Only the pig's post-travel push contributes.
