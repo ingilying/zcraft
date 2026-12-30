@@ -264,6 +264,12 @@
 - 接入 Paper 配置分支 `wither_skeleton_immune_to_wither_effect`（默认 `true`，与 Paper `entities.mob-effects.immune-to-wither-effect.wither-skeleton` 一致）与亡灵 `minecraft:ignores_poison_and_regen` 免疫，覆盖默认与关闭开关的[回归测试](../tests/phase6_smoke.rs#L9020)。
 - [专服快照](../tests/fixtures/ai/a5_skeletons.json)核验四种变体的箭矢效果与火焰、石剑凋零、虚弱/凋零免疫以及正午日晒 `Fire` 标志（[专服回归](../tests/phase6_smoke.rs#L9287)）。运行 `cargo test --locked --test phase6_smoke a5_skeleton_variants` 与 `python3 tools/check_ai_parity.py --source-only`。
 
+### A5 第四批　蠹虫
+
+- [蠹虫](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Silverfish.java)的 7 条目标与索敌注册全部升级为 `pass`，对齐浮水、`ClimbOnTopOfPowderSnowGoal`、`SilverfishWakeUpFriendsGoal`（优先级 3、无标记）、`MeleeAttackGoal`（优先级 4）、`SilverfishMergeWithStoneGoal`（优先级 5、`MOVE` 标记）以及同族群体反击与玩家索敌。
+- 对齐方块交互细节：无目标且寻路完成时按 `mob_griefing` 与 `reducedTickDelay(10)` 钻入 7 种可虫蚀宿主方块并保留 `deepslate` 的 `axis` 属性、广播 `EntityEvent(60)` 并移除自身，否则执行 `RandomStroll`；受实体或 `#minecraft:always_triggers_silverfish`（如 `minecraft:magic`）伤害触发 `adjustedTickDelay(20) = 10` 倒计时，按 `y ∈ [-5..5]`、`x,z ∈ [-10..10]` 螺旋扫描唤醒周围虫蚀方块（`mob_griefing = true` 破坏并生成新蠹虫，`false` 还原宿主方块与 `axis` 且不生成新蠹虫）；补全玩家非精准采集挖毁虫蚀方块生成蠹虫、蠹虫宿主方块寻路偏好值 `10.0` 与 `#minecraft:immune_to_infested` 免疫。
+- [专服快照](../tests/fixtures/ai/a5_silverfish.json)分别在 `mob_griefing = true/false` 下核验钻入石头、唤醒虫蚀石头与 `infested_deepslate[axis=x]` 及生成数量（[专服回归](../tests/phase6_smoke.rs#L9731)）。运行 `cargo test --locked --test phase6_smoke a5_silverfish` 与 `python3 tools/check_ai_parity.py --source-only`。
+
 ### A4–A10　逐族接入
 
 | 批次 | 数量 | 该批必须交付的共用机制与联动 |
