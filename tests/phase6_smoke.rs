@@ -856,7 +856,8 @@ async fn skeleton_targets_golem_and_uses_hard_difficulty_bow_interval() {
         .spawn_mob(MobKind::Skeleton, Vec3::new(12.5, -48.0, 8.5))
         .unwrap();
     tick_until_target(&mut level, skeleton, golem).await;
-    for _ in 0..19 {
+    // Tick 0 starts drawing; tick 20 completes pullTime == 20 and fires with Hard interval 20.
+    for _ in 0..20 {
         level.tick().await;
     }
     assert_eq!(level.mob_ranged_cooldown(skeleton), Some(20));
@@ -903,7 +904,8 @@ async fn skeleton_switches_between_melee_and_bow_when_equipped() {
     }
     assert!(level.mob_is_goal_running(skeleton, MobGoal::RangedBow));
     assert!(!level.mob_is_goal_running(skeleton, MobGoal::MeleeChase));
-    for _ in 0..19 {
+    // Tick 0 begins drawing; tick 20 completes pullTime == 20 and fires.
+    for _ in 0..20 {
         level.tick().await;
     }
     assert!(level.mob_ranged_cooldown(skeleton).unwrap() > 0);
@@ -7151,4 +7153,38 @@ async fn a4_melee_attack_enforces_aabb_reach_cooldown_and_zombie_arm_raising() {
     assert_eq!(level.mob_is_aggressive(creeper), Some(true));
     assert_eq!(level.entity_health(1).unwrap(), hp_before);
     let _ = rx.try_recv();
+}
+
+#[tokio::test]
+async fn a4_skeleton_bow_cadence_los_and_normal_vs_hard_intervals() {
+    for (difficulty, expected_cooldown) in [(2_u8, 40_u16), (3_u8, 20_u16)] {
+        let (mut level, _rx) = zombie_scene("ArcherTarget").await;
+        level.level_data.difficulty = difficulty;
+        let golem = level
+            .spawn_mob(MobKind::IronGolem, Vec3::new(2.5, -48.0, 8.5))
+            .unwrap();
+        level.set_entity_active(golem, false);
+        let skeleton = level
+            .spawn_mob(MobKind::Skeleton, Vec3::new(12.5, -48.0, 8.5))
+            .unwrap();
+        tick_until_target(&mut level, skeleton, golem).await;
+        // Tick 0 begins drawing; tick 19 has not fired yet; tick 20 fires.
+        for _ in 0..19 {
+            level.tick().await;
+        }
+        assert!(
+            !level.has_entity_of_kind(EntityKind::Projectile),
+            "difficulty {difficulty}: bow must not fire before pullTime reaches 20"
+        );
+        level.tick().await;
+        assert!(
+            level.has_entity_of_kind(EntityKind::Projectile),
+            "difficulty {difficulty}: bow must fire at pullTime == 20"
+        );
+        assert_eq!(
+            level.mob_ranged_cooldown(skeleton),
+            Some(expected_cooldown),
+            "difficulty {difficulty}: post-shot attackTime must match Paper"
+        );
+    }
 }

@@ -1,0 +1,21 @@
+cadence 20 0 true 0 0 -2 1 -1 0.0 0.0
+cadence 20 19 true 19 0 -2 20 0 0.5 -0.5
+cadence 20 20 false 0 1 20 21 1 0.5 -0.5
+cadence 20 39 false 0 1 1 40 0 -0.5 -0.5
+cadence 20 40 true 0 1 0 41 1 -0.5 -0.5
+cadence 20 59 true 19 1 0 60 0 0.5 -0.5
+cadence 20 60 false 0 2 20 61 1 0.5 -0.5
+cadence 40 0 true 0 0 -2 1 -1 0.0 0.0
+cadence 40 19 true 19 0 -2 20 0 0.5 -0.5
+cadence 40 20 false 0 1 40 21 1 0.5 -0.5
+cadence 40 39 false 0 1 21 40 0 -0.5 -0.5
+cadence 40 40 false 0 1 20 41 1 -0.5 -0.5
+cadence 40 59 false 0 1 1 60 0 0.5 -0.5
+cadence 40 60 true 0 1 0 61 1 0.5 -0.5
+los 1 -1 true 0
+los 60 -60 true 0
+los 61 -61 false 0
+regain 1 true
+band 5.0 1 -0.5 -0.5
+band 14.0 1 0.5 -0.5
+band 16.0 -1 0.0 0.0

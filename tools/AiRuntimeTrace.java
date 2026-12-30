@@ -17,8 +17,10 @@ import net.minecraft.world.entity.ai.goal.AvoidEntityGoal;
 import net.minecraft.world.entity.ai.goal.FleeSunGoal;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
 import net.minecraft.world.entity.ai.goal.MeleeAttackGoal;
+import net.minecraft.world.entity.ai.goal.RangedBowAttackGoal;
 import net.minecraft.world.entity.ai.goal.RestrictSunGoal;
 import net.minecraft.world.entity.ai.goal.ZombieAttackGoal;
+import net.minecraft.world.entity.monster.skeleton.AbstractSkeleton;
 import net.minecraft.world.entity.ai.goal.BreedGoal;
 import net.minecraft.world.entity.ai.goal.TemptGoal;
 import net.minecraft.world.entity.ai.goal.SpearUseGoal;
@@ -764,6 +766,121 @@ public class AiRuntimeTrace {
         return lines.toString();
     }
 
+    static class BowMoveControl extends net.minecraft.world.entity.ai.control.MoveControl {
+        BowMoveControl() { super(null); }
+        float fwd, side;
+        public void strafe(float forward, float strafe) { this.fwd = forward; this.side = strafe; }
+    }
+
+    static class BowSkeleton extends AbstractSkeleton {
+        BowSkeleton() { super(null, null); }
+        MeleeNavigation nav;
+        LookControl looks;
+        BowMoveControl moves;
+        Sensing sight;
+        RandomSource rng;
+        LivingEntity foe;
+        boolean hasBow;
+        boolean aggro;
+        boolean using;
+        int pullTicks;
+        int shots;
+        float lastPower;
+        public GroundPathNavigation getNavigation() { return nav; }
+        public LookControl getLookControl() { return looks; }
+        public net.minecraft.world.entity.ai.control.MoveControl getMoveControl() { return moves; }
+        public Sensing getSensing() { return sight; }
+        public RandomSource getRandom() { return rng; }
+        public LivingEntity getTarget() { return foe; }
+        public void setAggressive(boolean value) { aggro = value; }
+        public boolean isHolding(net.minecraft.world.item.Item item) { return hasBow && item == net.minecraft.world.item.Items.BOW; }
+        public net.minecraft.world.item.ItemStack getMainHandItem() { return net.minecraft.world.item.ItemStack.EMPTY; }
+        public net.minecraft.world.item.ItemStack getOffhandItem() { return net.minecraft.world.item.ItemStack.EMPTY; }
+        public boolean isUsingItem() { return using; }
+        public int getTicksUsingItem() { return pullTicks; }
+        public void startUsingItem(net.minecraft.world.InteractionHand hand) { using = true; pullTicks = 0; }
+        public void stopUsingItem() { using = false; pullTicks = 0; }
+        public void performRangedAttack(LivingEntity target, float power) { shots++; lastPower = power; }
+        public void lookAt(Entity entity, float maxY, float maxX) {}
+        protected net.minecraft.sounds.SoundEvent getStepSound() { return null; }
+    }
+
+    static String bow() throws Exception {
+        var skel = fixture(BowSkeleton.class);
+        var target = fixture(Threat.class);
+        var nav = fixture(MeleeNavigation.class);
+        var moves = fixture(BowMoveControl.class);
+        boolean[] los = {true};
+        skel.nav = nav;
+        skel.looks = new LookControl(skel);
+        skel.moves = moves;
+        skel.sight = new Sensing(skel) {
+            public boolean hasLineOfSight(Entity e) { return los[0]; }
+        };
+        skel.hasBow = true;
+        skel.foe = target;
+        target.alive = true;
+        set(Entity.class, skel, "position", new Vec3(0.5, 0, 0.5));
+        var lines = new StringBuilder();
+        var seeField = RangedBowAttackGoal.class.getDeclaredField("seeTime");
+        var strafeField = RangedBowAttackGoal.class.getDeclaredField("strafingTime");
+        var attackField = RangedBowAttackGoal.class.getDeclaredField("attackTime");
+        for (var f : List.of(seeField, strafeField, attackField)) f.setAccessible(true);
+        // 1. Hard (20) vs Normal (40) fire cadence + strafe distance bands + LOS reset.
+        for (int interval : new int[]{20, 40}) {
+            var goal = new RangedBowAttackGoal<>(skel, 1.0, interval, 15.0f);
+            skel.rng = RandomSource.create(42);
+            skel.shots = 0;
+            skel.using = false;
+            skel.pullTicks = 0;
+            los[0] = true;
+            set(Entity.class, target, "position", new Vec3(10.5, 0, 0.5));
+            goal.start();
+            for (int t = 0; t < 65; t++) {
+                if (skel.using) skel.pullTicks++;
+                moves.fwd = 0; moves.side = 0;
+                goal.tick();
+                if (t == 0 || t == 19 || t == 20 || t == 39 || t == 40 || t == 59 || t == 60) {
+                    lines.append("cadence " + interval + " " + t + " " + skel.using + " " + skel.pullTicks
+                        + " " + skel.shots + " " + attackField.getInt(goal)
+                        + " " + seeField.getInt(goal) + " " + strafeField.getInt(goal)
+                        + " " + moves.fwd + " " + moves.side + "\n");
+                }
+            }
+            goal.stop();
+        }
+        // 2. LOS loss while drawing: kept at seeTime==-60, dropped at seeTime==-61, immediate reset on regain.
+        var goal = new RangedBowAttackGoal<>(skel, 1.0, 20, 15.0f);
+        skel.rng = RandomSource.create(73);
+        skel.shots = 0; skel.using = false; skel.pullTicks = 0;
+        set(Entity.class, target, "position", new Vec3(10.5, 0, 0.5));
+        goal.start();
+        los[0] = true;
+        for (int t = 0; t < 10; t++) { if (skel.using) skel.pullTicks++; goal.tick(); }
+        los[0] = false;
+        for (int t = 1; t <= 62; t++) {
+            if (skel.using) skel.pullTicks++;
+            goal.tick();
+            if (t == 1 || t == 60 || t == 61) {
+                lines.append("los " + t + " " + seeField.getInt(goal) + " " + skel.using + " " + skel.shots + "\n");
+            }
+        }
+        los[0] = true;
+        if (skel.using) skel.pullTicks++;
+        goal.tick();
+        lines.append("regain " + seeField.getInt(goal) + " " + skel.using + "\n");
+        // 3. Strafe distance bands (> 75% => forward 0.5, < 25% => backward -0.5).
+        for (double dist : new double[]{5.0, 14.0, 16.0}) {
+            set(Entity.class, target, "position", new Vec3(0.5 + dist, 0, 0.5));
+            seeField.setInt(goal, 25);
+            strafeField.setInt(goal, 0);
+            moves.fwd = 0; moves.side = 0;
+            goal.tick();
+            lines.append("band " + dist + " " + strafeField.getInt(goal) + " " + moves.fwd + " " + moves.side + "\n");
+        }
+        return lines.toString();
+    }
+
     static String grazing() throws Exception {
         var pasture = fixture(Pasture.class);
         var mob = fixture(Grazer.class);
@@ -1032,6 +1149,7 @@ public class AiRuntimeTrace {
         Files.writeString(dir.resolve("avoidance.txt"), avoidance());
         Files.writeString(dir.resolve("sunlight.txt"), sunlight());
         Files.writeString(dir.resolve("melee.txt"), melee());
+        Files.writeString(dir.resolve("bow.txt"), bow());
         Files.writeString(dir.resolve("terrain.txt"), lines);
     }
 }

@@ -866,19 +866,13 @@ impl ServerLevel {
                     }
                     hand.main_hand = stack.clone();
                     if let Some(r) = ranged {
-                        r.bow_draw_ticks = 0;
-                        r.bow_see_ticks = 0;
-                        r.bow_strafe_ticks = 0;
-                        r.ranged_cooldown = 0;
+                        r.reset_bow();
                     }
                     nav.repath_cooldown = 0;
                     (ident.dimension.clone(), false, false)
                 } else {
                     if let Some(r) = ranged {
-                        r.bow_draw_ticks = 0;
-                        r.bow_see_ticks = 0;
-                        r.bow_strafe_ticks = 0;
-                        r.ranged_cooldown = 0;
+                        r.reset_bow();
                     }
                     nav.repath_cooldown = 0;
                     (ident.dimension.clone(), true, false)
@@ -925,9 +919,7 @@ impl ServerLevel {
                 core.aggressive = false;
                 core.attack_goal_ticks = 0;
                 if let Some(r) = ranged {
-                    r.bow_draw_ticks = 0;
-                    r.bow_see_ticks = 0;
-                    r.bow_strafe_ticks = 0;
+                    r.reset_bow();
                 }
             }
         }
@@ -1144,9 +1136,7 @@ impl ServerLevel {
                     }
                 }
                 if stopped_ranged && let Some(r) = ranged {
-                    r.bow_draw_ticks = 0;
-                    r.bow_see_ticks = 0;
-                    r.bow_strafe_ticks = 0;
+                    r.reset_bow();
                 }
                 if stopped_swell && let Some(c) = creeper {
                     c.swell_target = None;
@@ -1675,10 +1665,19 @@ impl ServerLevel {
                     }
                     MobGoal::MeleeChase => inputs.has_target && !inputs.is_sitting,
                     MobGoal::RangedBow => {
-                        inputs.has_target
-                            && !inputs.is_sitting
-                            && (!matches!(kind, MobKind::Skeleton | MobKind::Illusioner)
-                                || inputs.holds_bow)
+                        let holds = !matches!(kind, MobKind::Skeleton | MobKind::Illusioner)
+                            || inputs.holds_bow;
+                        if running {
+                            holds
+                                && !inputs.is_sitting
+                                && (inputs.has_target
+                                    || self
+                                        .entities
+                                        .get_comp::<MobNavigation>(id)
+                                        .is_some_and(|nav| !nav.is_done()))
+                        } else {
+                            inputs.has_target && !inputs.is_sitting && holds
+                        }
                     }
                     MobGoal::Panic => {
                         if running {
@@ -1921,9 +1920,7 @@ impl ServerLevel {
             if stopped_ranged
                 && let Some(mut ranged) = self.entities.get_comp_mut::<SkeletonRangedState>(id)
             {
-                ranged.bow_draw_ticks = 0;
-                ranged.bow_see_ticks = 0;
-                ranged.bow_strafe_ticks = 0;
+                ranged.reset_bow();
             }
             if let Some(age) = age.as_mut() {
                 if previous_parent != parent {
@@ -2250,7 +2247,9 @@ impl ServerLevel {
                 {
                     core.attack_cooldown = core.attack_cooldown.saturating_sub(1);
                 }
-                if let Some(ranged) = ranged {
+                if let Some(ranged) = ranged
+                    && !matches!(core.mob_kind, MobKind::Skeleton | MobKind::Illusioner)
+                {
                     ranged.ranged_cooldown = ranged.ranged_cooldown.saturating_sub(1);
                 }
                 combat.age_attacker_memory();
@@ -3062,6 +3061,7 @@ impl ServerLevel {
                             Some((target_id, target_pos)),
                             dim_cache.for_dim(&dim_id),
                             sensing,
+                            &mut target_random,
                             &mut ranged_shots,
                         );
                     let using_spear = combat_goal == Some(MobGoal::SpearUse);
@@ -3467,6 +3467,7 @@ impl ServerLevel {
                             None,
                             dim_cache.for_dim(&dim_id),
                             sensing,
+                            &mut target_random,
                             &mut ranged_shots,
                         );
                     }
@@ -5261,6 +5262,7 @@ impl ServerLevel {
         target: Option<(EntityId, Vec3)>,
         cache: &mut OwnedChunkReadCache,
         sensing: &mut MobSensing,
+        rng: &mut LegacyRandomSource,
         ranged_shots: &mut Vec<(String, EntityId, Vec3, Vec3, ProjectileKind)>,
     ) -> bool {
         let mob_kind = body_spec.kind;
@@ -5270,47 +5272,75 @@ impl ServerLevel {
                     .entities
                     .query_one_mut::<&mut SkeletonRangedState>(mob_id)
             {
-                ranged.bow_see_ticks = 0;
-                ranged.bow_draw_ticks = 0;
-                ranged.bow_strafe_ticks = 0;
+                ranged.reset_bow();
             }
             return false;
         };
 
         let dist_sq = mob_pos.distance_squared(target_pos);
         let target_eye = self.target_eye(target_id, target_pos);
-        let visible = dist_sq <= 225.0
-            && sensing.has_line_of_sight(target_id, || {
-                mob_has_line_of_sight_cached(cache, eye, target_eye)
-            });
-        let hard_difficulty = self.level_data.difficulty == 3;
+        let has_los = sensing.has_line_of_sight(target_id, || {
+            mob_has_line_of_sight_cached(cache, eye, target_eye)
+        });
+        if matches!(mob_kind, MobKind::Skeleton | MobKind::Illusioner) {
+            let interval = if self.level_data.difficulty == 3 {
+                20
+            } else {
+                40
+            };
+            let (strafe, fired) = self
+                .entities
+                .query_one_mut::<&mut SkeletonRangedState>(mob_id)
+                .map(|r| step_bow_goal(r, dist_sq, has_los, interval, rng))
+                .unwrap_or((None, false));
+            if fired {
+                let target_height = self
+                    .entities
+                    .get_comp::<Collider>(target_id)
+                    .map(|c| c.height)
+                    .unwrap_or(1.8);
+                let origin = Vec3::new(mob_pos.x, eye.y - 0.1, mob_pos.z);
+                let vel = skeleton_arrow_velocity(
+                    origin,
+                    target_pos,
+                    target_height,
+                    self.level_data.difficulty,
+                    rng,
+                );
+                ranged_shots.push((
+                    dim_id.to_owned(),
+                    mob_id,
+                    origin,
+                    vel,
+                    ProjectileKind::Arrow,
+                ));
+            }
+            if let Some((forward, side)) = strafe {
+                let dx = target_pos.x - mob_pos.x;
+                let dz = target_pos.z - mob_pos.z;
+                let y_rot_d = dz.atan2(dx).to_degrees() as f32 - 90.0;
+                if let Some((nav, tf, controls)) =
+                    self.entities
+                        .query_one_mut::<(&mut MobNavigation, &mut Transform, &mut MobControls)>(
+                            mob_id,
+                        )
+                {
+                    nav.stop();
+                    tf.yaw = rotate_towards(tf.yaw, y_rot_d, 30.0);
+                    tf.dirty = true;
+                    controls.move_control.strafe(forward, side);
+                    controls.look_control.set_look_at(target_eye, 30.0, 30.0);
+                }
+                return true;
+            }
+            return false;
+        }
+        let visible = dist_sq <= 225.0 && has_los;
         let ready = self
             .entities
             .query_one_mut::<&mut SkeletonRangedState>(mob_id)
             .is_some_and(|r| {
-                if matches!(mob_kind, MobKind::Skeleton | MobKind::Illusioner) {
-                    r.bow_see_ticks = if visible {
-                        r.bow_see_ticks.saturating_add(1).min(20)
-                    } else {
-                        r.bow_see_ticks.saturating_sub(1).max(-61)
-                    };
-                    if r.bow_see_ticks <= -60 {
-                        r.bow_draw_ticks = 0;
-                    }
-                    if !visible {
-                        r.bow_strafe_ticks = 0;
-                    }
-                    if !visible || r.ranged_cooldown != 0 {
-                        return false;
-                    }
-                    r.bow_draw_ticks = r.bow_draw_ticks.saturating_add(1);
-                    if r.bow_draw_ticks < 20 {
-                        return false;
-                    }
-                    r.bow_draw_ticks = 0;
-                    r.ranged_cooldown = if hard_difficulty { 20 } else { 40 };
-                    true
-                } else if visible && dist_sq >= 25.0 && r.ranged_cooldown == 0 {
+                if visible && dist_sq >= 25.0 && r.ranged_cooldown == 0 {
                     r.ranged_cooldown = 40;
                     true
                 } else {
@@ -5339,60 +5369,7 @@ impl ServerLevel {
             };
             ranged_shots.push((dim_id.to_owned(), mob_id, origin, vel, proj_kind));
         }
-        if visible && matches!(mob_kind, MobKind::Skeleton | MobKind::Illusioner) {
-            let see_ticks = self
-                .entities
-                .get_comp::<SkeletonRangedState>(mob_id)
-                .map(|r| r.bow_see_ticks)
-                .unwrap_or(0);
-            if see_ticks >= 20 {
-                let strafe_roll =
-                    crate::world::noise::coord_hash(self.current_tick as i64, mob_id, 0, 0);
-                let back_roll =
-                    crate::world::noise::coord_hash(self.current_tick as i64, mob_id, 1, 0);
-                let (clockwise, backwards) = self
-                    .entities
-                    .query_one_mut::<&mut SkeletonRangedState>(mob_id)
-                    .map(|r| {
-                        r.bow_strafe_ticks = r.bow_strafe_ticks.saturating_add(1);
-                        if r.bow_strafe_ticks >= 20 {
-                            r.bow_strafe_ticks = 0;
-                            if strafe_roll % 10 < 3 {
-                                r.bow_strafe_clockwise = !r.bow_strafe_clockwise;
-                            }
-                            if back_roll % 10 < 3 {
-                                r.bow_strafe_backwards = !r.bow_strafe_backwards;
-                            }
-                        }
-                        if dist_sq > 225.0 * 0.75 {
-                            r.bow_strafe_backwards = false;
-                        }
-                        if dist_sq < 225.0 * 0.25 {
-                            r.bow_strafe_backwards = true;
-                        }
-                        (r.bow_strafe_clockwise, r.bow_strafe_backwards)
-                    })
-                    .unwrap_or((false, false));
-                let dx = target_pos.x - mob_pos.x;
-                let dz = target_pos.z - mob_pos.z;
-                let y_rot_d = dz.atan2(dx).to_degrees() as f32 - 90.0;
-                let forward = if backwards { -0.5 } else { 0.5 };
-                let side = if clockwise { 0.5 } else { -0.5 };
-                if let Some((nav, tf, controls)) =
-                    self.entities
-                        .query_one_mut::<(&mut MobNavigation, &mut Transform, &mut MobControls)>(
-                            mob_id,
-                        )
-                {
-                    nav.stop();
-                    tf.yaw = rotate_towards(tf.yaw, y_rot_d, 30.0);
-                    tf.dirty = true;
-                    controls.move_control.strafe(forward, side);
-                    controls.look_control.set_look_at(target_eye, 30.0, 30.0);
-                }
-                return true;
-            }
-        } else if visible && dist_sq >= 64.0 {
+        if visible && dist_sq >= 64.0 {
             if let Some((nav, controls)) = self
                 .entities
                 .query_one_mut::<(&mut MobNavigation, &mut MobControls)>(mob_id)
@@ -6458,6 +6435,108 @@ mod navigation_tests {
     }
 
     #[test]
+    fn bow_goal_replays_patched_paper() {
+        let mut state = SkeletonRangedState::default();
+        let mut rng = LegacyRandomSource::new(42);
+        let mut shots = 0_u32;
+        let mut cur_interval = 0_i16;
+        let mut cur_tick = 0_usize;
+        let mut los_state = SkeletonRangedState::default();
+        let mut los_rng = LegacyRandomSource::new(73);
+        let mut los_init = false;
+        let mut los_tick = 0_usize;
+        for row in include_str!("../../../tests/fixtures/ai/bow.txt").lines() {
+            let v: Vec<_> = row.split_whitespace().collect();
+            match v[0] {
+                "cadence" => {
+                    let interval: i16 = v[1].parse().unwrap();
+                    let target_t: usize = v[2].parse().unwrap();
+                    if interval != cur_interval {
+                        cur_interval = interval;
+                        cur_tick = 0;
+                        shots = 0;
+                        state = SkeletonRangedState::default();
+                        rng = LegacyRandomSource::new(42);
+                    }
+                    let mut strafe = None;
+                    while cur_tick <= target_t {
+                        let (s, fired) = step_bow_goal(&mut state, 100.0, true, interval, &mut rng);
+                        strafe = s;
+                        if fired {
+                            shots += 1;
+                        }
+                        cur_tick += 1;
+                    }
+                    assert_eq!(state.bow_using, v[3].parse::<bool>().unwrap(), "{row}");
+                    assert_eq!(state.bow_draw_ticks, v[4].parse::<u8>().unwrap(), "{row}");
+                    assert_eq!(shots, v[5].parse::<u32>().unwrap(), "{row}");
+                    assert_eq!(state.bow_attack_time, v[6].parse::<i16>().unwrap(), "{row}");
+                    assert_eq!(state.bow_see_ticks, v[7].parse::<i16>().unwrap(), "{row}");
+                    assert_eq!(
+                        state.bow_strafe_ticks,
+                        v[8].parse::<i16>().unwrap(),
+                        "{row}"
+                    );
+                    let (fwd, side) = strafe.unwrap_or((0.0, 0.0));
+                    assert_eq!(fwd, v[9].parse::<f32>().unwrap(), "{row}");
+                    assert_eq!(side, v[10].parse::<f32>().unwrap(), "{row}");
+                }
+                "los" => {
+                    if !los_init {
+                        los_init = true;
+                        for _ in 0..10 {
+                            step_bow_goal(&mut los_state, 100.0, true, 20, &mut los_rng);
+                        }
+                    }
+                    let target_t: usize = v[1].parse().unwrap();
+                    let mut fired_any = 0_u32;
+                    while los_tick < target_t {
+                        let (_, fired) =
+                            step_bow_goal(&mut los_state, 100.0, false, 20, &mut los_rng);
+                        if fired {
+                            fired_any += 1;
+                        }
+                        los_tick += 1;
+                    }
+                    assert_eq!(
+                        los_state.bow_see_ticks,
+                        v[2].parse::<i16>().unwrap(),
+                        "{row}"
+                    );
+                    assert_eq!(los_state.bow_using, v[3].parse::<bool>().unwrap(), "{row}");
+                    assert_eq!(fired_any, v[4].parse::<u32>().unwrap(), "{row}");
+                }
+                "regain" => {
+                    // Advance tick 62 (seeTime = -62) before regaining LOS on next tick.
+                    step_bow_goal(&mut los_state, 100.0, false, 20, &mut los_rng);
+                    step_bow_goal(&mut los_state, 100.0, true, 20, &mut los_rng);
+                    assert_eq!(
+                        los_state.bow_see_ticks,
+                        v[1].parse::<i16>().unwrap(),
+                        "{row}"
+                    );
+                    assert_eq!(los_state.bow_using, v[2].parse::<bool>().unwrap(), "{row}");
+                }
+                "band" => {
+                    let dist: f64 = v[1].parse().unwrap();
+                    los_state.bow_see_ticks = 25;
+                    los_state.bow_strafe_ticks = 0;
+                    let (s, _) = step_bow_goal(&mut los_state, dist * dist, true, 20, &mut los_rng);
+                    assert_eq!(
+                        los_state.bow_strafe_ticks,
+                        v[2].parse::<i16>().unwrap(),
+                        "{row}"
+                    );
+                    let (fwd, side) = s.unwrap_or((0.0, 0.0));
+                    assert_eq!(fwd, v[3].parse::<f32>().unwrap(), "{row}");
+                    assert_eq!(side, v[4].parse::<f32>().unwrap(), "{row}");
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
     fn melee_replays_patched_paper() {
         let zombie_box = Collider::new(0.3, 1.95).bounding_box(Vec3::new(0.5, 0.0, 0.5));
         let mut ticks_until_attack = 0_u16;
@@ -7233,6 +7312,107 @@ impl ServerLevel {
             }
         }
     }
+}
+
+/// Paper `RangedBowAttackGoal.tick` + `LivingEntity.updatingUsingItem` step.
+fn step_bow_goal(
+    r: &mut SkeletonRangedState,
+    dist_sq: f64,
+    has_los: bool,
+    attack_interval: i16,
+    rng: &mut LegacyRandomSource,
+) -> (Option<(f32, f32)>, bool) {
+    // LivingEntity.updatingUsingItem runs before serverAiStep each tick.
+    if r.bow_using {
+        r.bow_draw_ticks = r.bow_draw_ticks.saturating_add(1);
+    }
+    let had_los = r.bow_see_ticks > 0;
+    if has_los != had_los {
+        r.bow_see_ticks = 0;
+    }
+    if has_los {
+        r.bow_see_ticks = r.bow_see_ticks.saturating_add(1);
+    } else {
+        r.bow_see_ticks = r.bow_see_ticks.saturating_sub(1);
+    }
+    let radius_sq = 225.0_f64;
+    if dist_sq <= radius_sq && r.bow_see_ticks >= 20 {
+        r.bow_strafe_ticks = r.bow_strafe_ticks.saturating_add(1);
+    } else {
+        r.bow_strafe_ticks = -1;
+    }
+    if r.bow_strafe_ticks >= 20 {
+        if f64::from(rng.next_f32()) < 0.3 {
+            r.bow_strafe_clockwise = !r.bow_strafe_clockwise;
+        }
+        if f64::from(rng.next_f32()) < 0.3 {
+            r.bow_strafe_backwards = !r.bow_strafe_backwards;
+        }
+        r.bow_strafe_ticks = 0;
+    }
+    let strafe = if r.bow_strafe_ticks > -1 {
+        if dist_sq > radius_sq * 0.75 {
+            r.bow_strafe_backwards = false;
+        } else if dist_sq < radius_sq * 0.25 {
+            r.bow_strafe_backwards = true;
+        }
+        Some((
+            if r.bow_strafe_backwards { -0.5 } else { 0.5 },
+            if r.bow_strafe_clockwise { 0.5 } else { -0.5 },
+        ))
+    } else {
+        None
+    };
+    let mut fired = false;
+    if r.bow_using {
+        if !has_los && r.bow_see_ticks < -60 {
+            r.bow_using = false;
+            r.bow_draw_ticks = 0;
+        } else if has_los && r.bow_draw_ticks >= 20 {
+            r.bow_using = false;
+            r.bow_draw_ticks = 0;
+            r.bow_attack_time = attack_interval;
+            fired = true;
+        }
+    } else {
+        r.bow_attack_time = r.bow_attack_time.saturating_sub(1);
+        if r.bow_attack_time <= 0 && r.bow_see_ticks >= -60 {
+            r.bow_using = true;
+            r.bow_draw_ticks = 0;
+        }
+    }
+    r.ranged_cooldown = r.bow_attack_time.max(0) as u16;
+    (strafe, fired)
+}
+
+/// Paper `AbstractSkeleton.performRangedAttack` + `Projectile.getMovementToShoot`.
+fn skeleton_arrow_velocity(
+    origin: Vec3,
+    target_pos: Vec3,
+    target_height: f64,
+    difficulty: u8,
+    rng: &mut LegacyRandomSource,
+) -> Vec3 {
+    let xd = target_pos.x - origin.x;
+    let yd = (target_pos.y + target_height / 3.0) - origin.y;
+    let zd = target_pos.z - origin.z;
+    let dist = (xd * xd + zd * zd).sqrt();
+    let aim = Vec3::new(xd, yd + dist * f64::from(0.2_f32), zd);
+    let len = (aim.x * aim.x + aim.y * aim.y + aim.z * aim.z).sqrt();
+    let dir = if len > 1.0e-7 {
+        Vec3::new(aim.x / len, aim.y / len, aim.z / len)
+    } else {
+        Vec3::ZERO
+    };
+    let uncertainty = f64::from(14_i32 - i32::from(difficulty) * 4);
+    let spread = 0.0172275 * uncertainty;
+    let mut tri = || (rng.next_f64() - rng.next_f64()) * spread;
+    let speed = f64::from(1.6_f32);
+    Vec3::new(
+        (dir.x + tri()) * speed,
+        (dir.y + tri()) * speed,
+        (dir.z + tri()) * speed,
+    )
 }
 
 fn is_a4_melee(kind: MobKind) -> bool {

@@ -648,8 +648,11 @@ pub struct HandEquipment {
 
 impl HandEquipment {
     pub fn holds_bow(&self) -> bool {
-        !self.main_hand.is_empty()
-            && GameRegistries::global().item_id("minecraft:bow") == Some(self.main_hand.item_id)
+        let Some(bow_id) = GameRegistries::global().item_id("minecraft:bow") else {
+            return false;
+        };
+        (!self.main_hand.is_empty() && self.main_hand.item_id == bow_id)
+            || (!self.off_hand.is_empty() && self.off_hand.item_id == bow_id)
     }
 }
 
@@ -729,14 +732,42 @@ pub struct SheepState {
 }
 
 /// Layer 4 ranged attack state mounted on ranged mobs (`Skeleton`, `Blaze`, `Ghast`, `Witch`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SkeletonRangedState {
     pub ranged_cooldown: u16,
+    pub bow_attack_time: i16,
     pub bow_see_ticks: i16,
     pub bow_draw_ticks: u8,
-    pub bow_strafe_ticks: u8,
+    pub bow_using: bool,
+    pub bow_strafe_ticks: i16,
     pub bow_strafe_clockwise: bool,
     pub bow_strafe_backwards: bool,
+}
+
+impl Default for SkeletonRangedState {
+    fn default() -> Self {
+        Self {
+            ranged_cooldown: 0,
+            bow_attack_time: -1,
+            bow_see_ticks: 0,
+            bow_draw_ticks: 0,
+            bow_using: false,
+            bow_strafe_ticks: -1,
+            bow_strafe_clockwise: false,
+            bow_strafe_backwards: false,
+        }
+    }
+}
+
+impl SkeletonRangedState {
+    pub fn reset_bow(&mut self) {
+        self.ranged_cooldown = 0;
+        self.bow_attack_time = -1;
+        self.bow_see_ticks = 0;
+        self.bow_draw_ticks = 0;
+        self.bow_using = false;
+        self.bow_strafe_ticks = -1;
+    }
 }
 
 /// Layer 4 laser beam charge state mounted only on `Guardian`.
