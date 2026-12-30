@@ -118,7 +118,7 @@ creeper	goal	1	FloatGoal	Creeper.registerGoals:66	JUMP	-	-	pass:Float	test:a4_fl
 creeper	goal	2	SwellGoal	Creeper.registerGoals:67	MOVE	-	-	pass:CreeperSwell	test:creeper_swell_locks_move_before_sight_and_advances_the_previous_direction
 creeper	goal	3	AvoidEntityGoal	Creeper.registerGoals:68	MOVE	-	-	pass:AvoidOcelot	test:creeper_avoids_ocelot_and_cat_with_equal_priority_and_sight_gate
 creeper	goal	3	AvoidEntityGoal#2	Creeper.registerGoals:69	MOVE	-	-	pass:AvoidCat	test:creeper_avoids_ocelot_and_cat_with_equal_priority_and_sight_gate
-creeper	goal	4	MeleeAttackGoal	Creeper.registerGoals:70	MOVE|LOOK	-	-	approx:MeleeChase	test:a4_hostiles_acquire_players_and_retaliate
+creeper	goal	4	MeleeAttackGoal	Creeper.registerGoals:70	MOVE|LOOK	-	-	pass:MeleeChase	test:a4_melee_attack_enforces_aabb_reach_cooldown_and_zombie_arm_raising
 creeper	goal	5	WaterAvoidingRandomStrollGoal	Creeper.registerGoals:71	MOVE	-	-	pass:RandomStroll	test:a4_strolls_request_and_release_ground_paths
 creeper	goal	6	LookAtPlayerGoal	Creeper.registerGoals:72	LOOK	-	-	pass:LookAtPlayer	test:a4_look_goals_track_and_release_players
 creeper	goal	6	RandomLookAroundGoal	Creeper.registerGoals:73	MOVE|LOOK	-	-	pass:RandomLookAround	test:a4_look_goals_track_and_release_players
@@ -538,7 +538,7 @@ skeleton	target	2	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:85	
 skeleton	target	3	NearestAttackableTargetGoal	AbstractSkeleton.registerGoals:86	TARGET	10	60	approx:NearestIronGolem	test:skeleton_targets_golem_and_uses_hard_difficulty_bow_interval
 skeleton	target	3	NearestAttackableTargetGoal#2	AbstractSkeleton.registerGoals:87	TARGET	10	60	approx:NearestBabyTurtle	test:undead_target_only_land_baby_turtles
 skeleton	goal	4	bowGoal	AbstractSkeleton.reassessWeaponGoal:160	MOVE|LOOK	-	-	approx:RangedBow	test:skeleton_switches_between_melee_and_bow_when_equipped
-skeleton	goal	4	meleeGoal	AbstractSkeleton.reassessWeaponGoal:162	MOVE|LOOK	-	-	approx:MeleeChase	test:skeleton_switches_between_melee_and_bow_when_equipped
+skeleton	goal	4	meleeGoal	AbstractSkeleton.reassessWeaponGoal:162	MOVE|LOOK	-	-	pass:MeleeChase	test:skeleton_switches_between_melee_and_bow_when_equipped
 skeleton_horse	goal	1	skeletonTrapGoal	SkeletonHorse.setTrap:161	-	-	-	pending	-
 skeleton_horse	goal	1	RunAroundLikeCrazyGoal	AbstractHorse.registerGoals:136	MOVE	-	-	pending	-
 skeleton_horse	goal	2	BreedGoal	AbstractHorse.registerGoals:137	MOVE|LOOK	-	-	pending	-
@@ -753,7 +753,7 @@ zombie	goal	4	ZombieAttackTurtleEggGoal	Zombie.registerGoals:129	MOVE|JUMP	-	-	a
 zombie	goal	8	LookAtPlayerGoal	Zombie.registerGoals:130	LOOK	-	-	pass:LookAtPlayer	test:a4_look_goals_track_and_release_players
 zombie	goal	8	RandomLookAroundGoal	Zombie.registerGoals:131	MOVE|LOOK	-	-	pass:RandomLookAround	test:a4_look_goals_track_and_release_players
 zombie	goal	2	SpearUseGoal	Zombie.addBehaviourGoals:136	MOVE|LOOK	-	-	approx:SpearUse	test:zombie_switches_spear_and_melee
-zombie	goal	3	ZombieAttackGoal	Zombie.addBehaviourGoals:137	MOVE|LOOK	-	-	approx:MeleeChase	test:zombie_chases_player_beyond_eight_blocks
+zombie	goal	3	ZombieAttackGoal	Zombie.addBehaviourGoals:137	MOVE|LOOK	-	-	pass:MeleeChase	test:a4_melee_attack_enforces_aabb_reach_cooldown_and_zombie_arm_raising
 zombie	goal	6	MoveThroughVillageGoal	Zombie.addBehaviourGoals:138	MOVE	-	-	approx:MoveThroughVillage	test:zombie_visits_occupied_village_home_at_night
 zombie	goal	7	WaterAvoidingRandomStrollGoal	Zombie.addBehaviourGoals:139	MOVE	-	-	pass:RandomStroll	test:a4_strolls_request_and_release_ground_paths
 zombie	target	1	HurtByTargetGoal	Zombie.addBehaviourGoals:140	TARGET	-	300	approx:HurtBy	test:a4_hostiles_acquire_players_and_retaliate
