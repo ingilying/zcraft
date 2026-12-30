@@ -752,7 +752,7 @@ zoglin	custom	-	NearestPlayer	zcraft	TARGET	-	-	approx:NearestPlayer	-
 zombie	goal	4	ZombieAttackTurtleEggGoal	Zombie.registerGoals:129	MOVE|JUMP	-	-	approx:AttackTurtleEgg	test:zombie_egg_search_respects_world_rules
 zombie	goal	8	LookAtPlayerGoal	Zombie.registerGoals:130	LOOK	-	-	pass:LookAtPlayer	test:a4_look_goals_track_and_release_players
 zombie	goal	8	RandomLookAroundGoal	Zombie.registerGoals:131	MOVE|LOOK	-	-	pass:RandomLookAround	test:a4_look_goals_track_and_release_players
-zombie	goal	2	SpearUseGoal	Zombie.addBehaviourGoals:136	MOVE|LOOK	-	-	approx:SpearUse	test:zombie_switches_spear_and_melee
+zombie	goal	2	SpearUseGoal	Zombie.addBehaviourGoals:136	MOVE|LOOK	-	-	pass:SpearUse	test:a4_zombie_spear_pierces_targets_with_mob_reach_and_contact_cooldown
 zombie	goal	3	ZombieAttackGoal	Zombie.addBehaviourGoals:137	MOVE|LOOK	-	-	pass:MeleeChase	test:a4_melee_attack_enforces_aabb_reach_cooldown_and_zombie_arm_raising
 zombie	goal	6	MoveThroughVillageGoal	Zombie.addBehaviourGoals:138	MOVE	-	-	approx:MoveThroughVillage	test:zombie_visits_occupied_village_home_at_night
 zombie	goal	7	WaterAvoidingRandomStrollGoal	Zombie.addBehaviourGoals:139	MOVE	-	-	pass:RandomStroll	test:a4_strolls_request_and_release_ground_paths
