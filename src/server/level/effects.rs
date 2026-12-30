@@ -48,6 +48,28 @@ impl ServerLevel {
                     return;
                 }
             }
+            if kind == crate::entity::ai::PARCHED && effect_name == "minecraft:weakness" {
+                return;
+            }
+            if kind == crate::entity::MobKind::WitherSkeleton && effect_name == "minecraft:wither" {
+                let dim = self.entity_dimension(entity_id);
+                let immune = self
+                    .dimensions
+                    .get(&dim)
+                    .and_then(|d| d.runtime.wither_skeleton_immune_to_wither_effect)
+                    .unwrap_or(true);
+                if immune {
+                    return;
+                }
+            }
+            if matches!(effect_name, "minecraft:poison" | "minecraft:regeneration")
+                && crate::core::TagRegistry::global().has_entity_tag(
+                    "minecraft:ignores_poison_and_regen",
+                    kind.entity_type_name(),
+                )
+            {
+                return;
+            }
             if !matches!(
                 effect_name,
                 "minecraft:levitation"
@@ -55,6 +77,9 @@ impl ServerLevel {
                     | "minecraft:dolphins_grace"
                     | "minecraft:poison"
                     | "minecraft:regeneration"
+                    | "minecraft:slowness"
+                    | "minecraft:weakness"
+                    | "minecraft:wither"
             ) {
                 return;
             }

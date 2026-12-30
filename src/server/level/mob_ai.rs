@@ -1040,10 +1040,8 @@ impl ServerLevel {
             Option<&mut MobControls>,
             Option<&mut SkeletonRangedState>,
         )>(id)
-            && matches!(
-                core.mob_kind,
-                MobKind::Skeleton | MobKind::Illusioner | MobKind::Zombie
-            )
+            && (core.mob_kind.is_abstract_skeleton()
+                || matches!(core.mob_kind, MobKind::Illusioner | MobKind::Zombie))
         {
             // reassessWeaponGoal removes the old registration immediately, stopping it once
             // and clearing residual navigation/controller/ranged input.
@@ -1937,7 +1935,7 @@ impl ServerLevel {
                     }
                     MobGoal::MeleeChase => inputs.has_target && !inputs.is_sitting,
                     MobGoal::RangedBow => {
-                        let holds = !matches!(kind, MobKind::Skeleton | MobKind::Illusioner)
+                        let holds = !(kind.is_abstract_skeleton() || kind == MobKind::Illusioner)
                             || inputs.holds_bow;
                         if running {
                             holds
@@ -2618,7 +2616,8 @@ impl ServerLevel {
                     core.attack_cooldown = core.attack_cooldown.saturating_sub(1);
                 }
                 if let Some(ranged) = ranged
-                    && !matches!(core.mob_kind, MobKind::Skeleton | MobKind::Illusioner)
+                    && !(core.mob_kind.is_abstract_skeleton()
+                        || core.mob_kind == MobKind::Illusioner)
                 {
                     ranged.ranged_cooldown = ranged.ranged_cooldown.saturating_sub(1);
                 }
@@ -3300,7 +3299,7 @@ impl ServerLevel {
                 } else {
                     None
                 };
-                let (avoid_wolf, on_fire, can_see_sky) = if mob_kind == MobKind::Skeleton {
+                let (avoid_wolf, on_fire, can_see_sky) = if mob_kind.is_abstract_skeleton() {
                     let cache = dim_cache.for_dim(&dim_id);
                     let mob_box = body_spec.collider.bounding_box(mob_pos);
                     let wolf = perception.nearest_threat(
@@ -3318,10 +3317,11 @@ impl ServerLevel {
                                 })
                         },
                     );
-                    let on_fire = self
-                        .entities
-                        .get_comp::<LivingStats>(mob_id)
-                        .is_some_and(|c| c.fire_ticks > 0);
+                    let on_fire = !mob_kind.is_fire_immune()
+                        && self
+                            .entities
+                            .get_comp::<LivingStats>(mob_id)
+                            .is_some_and(|c| c.fire_ticks > 0);
                     let can_see_sky = cache.get_sky_light(mob_pos.block_pos()) >= 15;
                     (wolf, on_fire, can_see_sky)
                 } else {
@@ -3388,10 +3388,9 @@ impl ServerLevel {
                     tick_float(controls, &mut target_random);
                 }
 
-                let skeleton_uses_bow = matches!(
-                    mob_kind,
-                    crate::entity::MobKind::Skeleton | crate::entity::MobKind::Illusioner
-                ) && holds_bow;
+                let skeleton_uses_bow = (mob_kind.is_abstract_skeleton()
+                    || mob_kind == crate::entity::MobKind::Illusioner)
+                    && holds_bow;
                 combat_goal = action_state.combat_goal;
 
                 if mob_kind == MobKind::Zombie
@@ -3625,7 +3624,7 @@ impl ServerLevel {
                                     .unwrap_or(3);
                                 let sea_level =
                                     self.dimensions.get(&dim_id).map_or(63, |d| d.sea_level);
-                                let avoid_sun = if mob_kind == MobKind::Skeleton {
+                                let avoid_sun = if mob_kind.is_abstract_skeleton() {
                                     action_state.restrict_sun
                                 } else {
                                     mob_avoids_sun(mob_kind) && bright
@@ -3750,7 +3749,7 @@ impl ServerLevel {
                     } else if !using_spear
                         && mob_pos.distance_squared(target_pos) <= 2.25
                         && mob_kind.attack_damage() > 0.0
-                        && (mob_kind != MobKind::Skeleton || !skeleton_uses_bow)
+                        && (!mob_kind.is_abstract_skeleton() || !skeleton_uses_bow)
                         && sensing.has_line_of_sight(target_id, || {
                             mob_has_line_of_sight_cached(
                                 dim_cache.for_dim(&dim_id),
@@ -3811,7 +3810,7 @@ impl ServerLevel {
                                 .unwrap_or(3);
                             let sea_level =
                                 self.dimensions.get(&dim_id).map_or(63, |d| d.sea_level);
-                            let avoid_sun = if mob_kind == MobKind::Skeleton {
+                            let avoid_sun = if mob_kind.is_abstract_skeleton() {
                                 action_state.restrict_sun
                             } else {
                                 mob_avoids_sun(mob_kind) && bright
@@ -4493,15 +4492,15 @@ impl ServerLevel {
                     }
                 }
             }
-            if matches!(
-                mob_kind,
-                crate::entity::MobKind::Zombie
-                    | crate::entity::MobKind::ZombieVillager
-                    | crate::entity::MobKind::Drowned
-                    | crate::entity::MobKind::Skeleton
-                    | crate::entity::MobKind::WitherSkeleton
-                    | crate::entity::MobKind::Creeper
-            ) && let Some(core) = self.entities.query_handle_mut::<&mut MobCore>(mob_handle)
+            if (mob_kind.is_abstract_skeleton()
+                || matches!(
+                    mob_kind,
+                    crate::entity::MobKind::Zombie
+                        | crate::entity::MobKind::ZombieVillager
+                        | crate::entity::MobKind::Drowned
+                        | crate::entity::MobKind::Creeper
+                ))
+                && let Some(core) = self.entities.query_handle_mut::<&mut MobCore>(mob_handle)
             {
                 core.attack_goal_ticks = if combat_goal.is_some() {
                     core.attack_goal_ticks.saturating_add(1)
@@ -5007,15 +5006,33 @@ impl ServerLevel {
             self.hurt(eid, None, DamageKind::Fall, damage);
         }
         for (dim, shooter_id, origin, vel, kind) in ranged_shots {
+            let shooter_kind = self.mob_kind(shooter_id);
             if self
                 .mob_target(shooter_id)
                 .flatten()
                 .is_some_and(|target| self.valid_mob_attack(shooter_id, target))
                 && let Some(id) = self.spawn_projectile_in(&dim, shooter_id, kind, origin, vel)
-                && kind == ProjectileKind::SplashPotion
                 && let Some(projectile) = self.entities.query_one_mut::<&mut ProjectileData>(id)
             {
-                projectile.potion_name = Some("minecraft:poison".to_owned());
+                if kind == ProjectileKind::SplashPotion {
+                    projectile.potion_name = Some("minecraft:poison".to_owned());
+                } else if kind == ProjectileKind::Arrow {
+                    match shooter_kind {
+                        Some(crate::entity::ai::BOGGED) => {
+                            projectile.arrow.effect = Some(("minecraft:poison", 100, 0));
+                        }
+                        Some(crate::entity::ai::STRAY) => {
+                            projectile.arrow.effect = Some(("minecraft:slowness", 600, 0));
+                        }
+                        Some(crate::entity::ai::PARCHED) => {
+                            projectile.arrow.effect = Some(("minecraft:weakness", 600, 0));
+                        }
+                        Some(MobKind::WitherSkeleton) => {
+                            projectile.arrow.burning = true;
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
         for (id, dim) in expired_mites {
@@ -5791,7 +5808,7 @@ impl ServerLevel {
     ) -> bool {
         let mob_kind = body_spec.kind;
         let Some((target_id, target_pos)) = target else {
-            if matches!(mob_kind, MobKind::Skeleton | MobKind::Illusioner)
+            if (mob_kind.is_abstract_skeleton() || mob_kind == MobKind::Illusioner)
                 && let Some(ranged) = self
                     .entities
                     .query_one_mut::<&mut SkeletonRangedState>(mob_id)
@@ -5806,12 +5823,8 @@ impl ServerLevel {
         let has_los = sensing.has_line_of_sight(target_id, || {
             mob_has_line_of_sight_cached(cache, eye, target_eye)
         });
-        if matches!(mob_kind, MobKind::Skeleton | MobKind::Illusioner) {
-            let interval = if self.level_data.difficulty == 3 {
-                20
-            } else {
-                40
-            };
+        if mob_kind.is_abstract_skeleton() || mob_kind == MobKind::Illusioner {
+            let interval = skeleton_bow_interval(mob_kind, self.level_data.difficulty);
             let (strafe, fired) = self
                 .entities
                 .query_one_mut::<&mut SkeletonRangedState>(mob_id)
@@ -6610,7 +6623,7 @@ impl ServerLevel {
                         )
                     });
             let can_see_sky = goal_due
-                && mob_kind == MobKind::Skeleton
+                && mob_kind.is_abstract_skeleton()
                 && dim_cache.get_sky_light_if_dim(&dim_id, mob_pos.block_pos()) >= 15;
             let spider_in_light = mob_kind.is_spider()
                 && self.spider_in_light(&dim_id, eye, dim_cache.for_dim(&dim_id));
@@ -6664,10 +6677,11 @@ impl ServerLevel {
                         avoid_armadillo: None,
                         avoid_wolf: None,
                         bright: self.is_bright_outside(&dim_id) && !self.has_sun_protection(mob_id),
-                        on_fire: self
-                            .entities
-                            .get_comp::<LivingStats>(mob_id)
-                            .is_some_and(|c| c.fire_ticks > 0),
+                        on_fire: !mob_kind.is_fire_immune()
+                            && self
+                                .entities
+                                .get_comp::<LivingStats>(mob_id)
+                                .is_some_and(|c| c.fire_ticks > 0),
                         can_see_sky,
                     },
                     true,
@@ -8352,11 +8366,32 @@ fn skeleton_arrow_velocity(
     )
 }
 
+fn skeleton_bow_interval(kind: MobKind, difficulty: u8) -> i16 {
+    let hard = difficulty == 3;
+    match kind {
+        crate::entity::ai::BOGGED | crate::entity::ai::PARCHED => {
+            if hard {
+                50
+            } else {
+                70
+            }
+        }
+        _ => {
+            if hard {
+                20
+            } else {
+                40
+            }
+        }
+    }
+}
+
 fn uses_melee_attack_goal(kind: MobKind) -> bool {
     kind.is_spider()
+        || kind.is_abstract_skeleton()
         || matches!(
             kind,
-            MobKind::Creeper | MobKind::Skeleton | MobKind::Zombie | MobKind::Endermite
+            MobKind::Creeper | MobKind::Zombie | MobKind::Endermite
         )
 }
 
@@ -8404,9 +8439,10 @@ fn melee_can_use_cooldown_ready(current_tick: u64, last_check: Option<u64>) -> b
 }
 
 fn melee_speed(kind: MobKind) -> f64 {
-    match kind {
-        MobKind::Skeleton | MobKind::WitherSkeleton => 1.2,
-        _ => 1.0,
+    if kind.is_abstract_skeleton() {
+        1.2
+    } else {
+        1.0
     }
 }
 

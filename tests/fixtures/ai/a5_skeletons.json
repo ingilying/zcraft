@@ -1,0 +1,17 @@
+[
+  {
+    "parched_weakness_immune": true,
+    "wither_skeleton_wither_immune": true,
+    "bogged_arrow_poison": true,
+    "stray_arrow_slowness": true,
+    "parched_arrow_weakness": true,
+    "wither_melee_wither": true,
+    "wither_bow_ignites": true,
+    "sunburn": {
+      "bogged": true,
+      "stray": true,
+      "parched": false,
+      "wither": true
+    }
+  }
+]

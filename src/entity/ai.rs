@@ -412,7 +412,40 @@ impl MobKind {
     pub fn burns_in_daylight(self) -> bool {
         matches!(
             self,
-            Self::Zombie | Self::ZombieVillager | Self::Skeleton | Self::Drowned | Self::Phantom
+            Self::Zombie
+                | Self::ZombieVillager
+                | Self::Skeleton
+                | Self::WitherSkeleton
+                | Self::Drowned
+                | Self::Phantom
+                | BOGGED
+                | STRAY
+        )
+    }
+
+    /// Matches Paper 26.3 `EntityType.fireImmune()` (`mob_registry.txt` column 9).
+    pub fn is_fire_immune(self) -> bool {
+        matches!(
+            self.entity_type_name(),
+            "minecraft:blaze"
+                | "minecraft:ender_dragon"
+                | "minecraft:ghast"
+                | "minecraft:magma_cube"
+                | "minecraft:shulker"
+                | "minecraft:strider"
+                | "minecraft:vex"
+                | "minecraft:warden"
+                | "minecraft:wither"
+                | "minecraft:wither_skeleton"
+                | "minecraft:zoglin"
+                | "minecraft:zombified_piglin"
+        )
+    }
+
+    pub(crate) const fn is_abstract_skeleton(self) -> bool {
+        matches!(
+            self,
+            Self::Skeleton | Self::WitherSkeleton | BOGGED | STRAY | PARCHED
         )
     }
 
@@ -423,6 +456,7 @@ impl MobKind {
     pub fn move_speed(self) -> f64 {
         match self {
             CAVE_SPIDER => 0.16,
+            BOGGED | STRAY | PARCHED => 0.14,
             Self::Generic(_) => 0.10,
             Self::Enderman | Self::Spider | Self::Piglin | Self::Wolf | Self::Cat => 0.16,
             Self::Zombie
@@ -924,6 +958,10 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
         (
             "minecraft:creeper"
             | "minecraft:skeleton"
+            | "minecraft:bogged"
+            | "minecraft:stray"
+            | "minecraft:parched"
+            | "minecraft:wither_skeleton"
             | "minecraft:spider"
             | "minecraft:cave_spider",
             MobGoal::RandomLookAround,
@@ -1041,7 +1079,14 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
         // Vindicator.registerGoals:68 / Wolf.registerGoals:135 at 5.
         ("minecraft:vindicator" | "minecraft:wolf", MobGoal::MeleeChase) => 5,
         // AbstractSkeleton.reassessWeaponGoal:160 at 4.
-        ("minecraft:skeleton", MobGoal::RangedBow) => 4,
+        (
+            "minecraft:skeleton"
+            | "minecraft:bogged"
+            | "minecraft:stray"
+            | "minecraft:parched"
+            | "minecraft:wither_skeleton",
+            MobGoal::RangedBow,
+        ) => 4,
         // Illusioner.registerGoals:70 at 6.
         ("minecraft:illusioner", MobGoal::RangedBow) => 6,
         // Ghast.registerGoals:60 at 7.
@@ -1069,6 +1114,9 @@ pub(crate) const fn default_target_goal_priority(goal: TargetGoal) -> u8 {
 pub(crate) const MOOSHROOM: MobKind = generic_kind("minecraft:mooshroom");
 pub(crate) const ARMADILLO: MobKind = generic_kind("minecraft:armadillo");
 pub(crate) const CAVE_SPIDER: MobKind = generic_kind("minecraft:cave_spider");
+pub(crate) const BOGGED: MobKind = generic_kind("minecraft:bogged");
+pub(crate) const STRAY: MobKind = generic_kind("minecraft:stray");
+pub(crate) const PARCHED: MobKind = generic_kind("minecraft:parched");
 const SLIME: MobKind = generic_kind("minecraft:slime");
 const VEX: MobKind = generic_kind("minecraft:vex");
 const RAVAGER: MobKind = generic_kind("minecraft:ravager");
@@ -1275,8 +1323,13 @@ impl TargetGoal {
             TargetGoal::with_slots([HURT, PLAYER, VILLAGER, GOLEM]);
         const SKELETON_TABLE: [GoalDefinition<TargetGoal>; 3] =
             TargetGoal::with_slots([HURT, PLAYER, GOLEM]);
-        const WITHER_SKELETON_TABLE: [GoalDefinition<TargetGoal>; 4] =
-            TargetGoal::with_slots([PIGLIN, HURT, PLAYER, GOLEM]);
+        const WITHER_SKELETON_TABLE: [GoalDefinition<TargetGoal>; 5] = TargetGoal::with_slots([
+            PIGLIN,
+            HURT,
+            PLAYER,
+            GOLEM,
+            Nearest(BabyTurtle).register(MobKind::WitherSkeleton),
+        ]);
         const GOLEM_TABLE: [GoalDefinition<TargetGoal>; 4] =
             TargetGoal::with_slots([CREEPER_HURT, GOLEM_PLAYER, HOSTILE, GOLEM_RESET_ANGER]);
         const PIGLIN_ZOMBIE_TABLE: [GoalDefinition<TargetGoal>; 3] =
@@ -1313,7 +1366,7 @@ impl TargetGoal {
             MobKind::Endermite => &ENDERMITE_TABLE,
             MobKind::Zombie => &ZOMBIE_TURTLE,
             MobKind::ZombieVillager | MobKind::Drowned | MobKind::Illusioner => &ZOMBIE_TABLE,
-            MobKind::Skeleton => &SKELETON_TURTLE,
+            MobKind::Skeleton | BOGGED | STRAY | PARCHED => &SKELETON_TURTLE,
             MobKind::Spider | CAVE_SPIDER => &SKELETON_TABLE,
             // WitherSkeleton.registerGoals adds piglins before calling super.
             MobKind::WitherSkeleton => &WITHER_SKELETON_TABLE,
@@ -1595,6 +1648,16 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::LookAtPlayer,
             MobGoal::RandomLookAround,
         ],
+        MobKind::Skeleton | MobKind::WitherSkeleton | BOGGED | STRAY | PARCHED => &[
+            MobGoal::RangedBow,
+            MobGoal::MeleeChase,
+            MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+            MobGoal::RestrictSun,
+            MobGoal::FleeSun,
+            MobGoal::AvoidEntity(AvoidSpecies::Wolf),
+        ],
         MobKind::Generic(_) if kind.is_hostile() && kind.attack_damage() > 0.0 => {
             &[MobGoal::MeleeChase, MobGoal::RandomStroll]
         }
@@ -1658,21 +1721,10 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::RandomLookAround,
         ],
         MobKind::ZombieVillager
-        | MobKind::WitherSkeleton
         | MobKind::MagmaCube
         | MobKind::Drowned
         | MobKind::Guardian
         | MobKind::Phantom => &[MobGoal::MeleeChase, MobGoal::RandomStroll],
-        MobKind::Skeleton => &[
-            MobGoal::RangedBow,
-            MobGoal::MeleeChase,
-            MobGoal::RandomStroll,
-            MobGoal::LookAtPlayer,
-            MobGoal::RandomLookAround,
-            MobGoal::RestrictSun,
-            MobGoal::FleeSun,
-            MobGoal::AvoidEntity(AvoidSpecies::Wolf),
-        ],
         MobKind::Ghast | MobKind::Witch | MobKind::Illusioner => {
             &[MobGoal::RangedBow, MobGoal::RandomStroll]
         }
@@ -1808,7 +1860,7 @@ pub fn active_mob_goal_definitions(
     kind: MobKind,
     holds_bow: bool,
 ) -> &'static [GoalDefinition<MobGoal>] {
-    if kind == MobKind::Skeleton {
+    if kind.is_abstract_skeleton() {
         // Paper `AbstractSkeleton`: `registerGoals` adds stroll first, then
         // `reassessWeaponGoal` appends either `bowGoal` or `meleeGoal`.
         static WEAPONS: std::sync::LazyLock<[Vec<GoalDefinition>; 2]> =

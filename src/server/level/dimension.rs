@@ -102,6 +102,8 @@ pub struct DimensionRuntime {
     pub zombie_door_breaking_difficulties: Option<Vec<u8>>,
     /// Paper `entities.mob-effects.spiders-immune-to-poison-effect` (default `true`).
     pub spiders_immune_to_poison_effect: Option<bool>,
+    /// Paper `entities.mob-effects.immune-to-wither-effect.wither-skeleton` (default `true`).
+    pub wither_skeleton_immune_to_wither_effect: Option<bool>,
     /// Paper `entities.behavior.inactive-mob-goal-selector-throttle-rate` (default `None`).
     pub inactive_mob_goal_selector_throttle_rate: Option<u32>,
     /// Scheduled redstone and block ticks for this dimension (vanilla `blockTicks`, cap 65536/tick).

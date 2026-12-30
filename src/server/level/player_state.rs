@@ -1709,6 +1709,58 @@ impl ServerLevel {
             return;
         }
 
+        // 2c. Shearing a bogged sets sheared metadata and drops two mushrooms.
+        if mob_kind == crate::entity::ai::BOGGED
+            && item_name == "minecraft:shears"
+            && self.can_act(entity_id)
+            && self.in_interaction_range(entity_id, target_id)
+        {
+            let already_sheared = self
+                .entities
+                .get_comp::<crate::entity::components::BoggedState>(target_id)
+                .is_none_or(|b| b.sheared);
+            if !already_sheared {
+                if let Some(mut bogged) = self
+                    .entities
+                    .get_comp_mut::<crate::entity::components::BoggedState>(target_id)
+                {
+                    bogged.sheared = true;
+                }
+                if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
+                    target_id,
+                    &[(
+                        crate::protocol::entity_data::DATA_BOGGED_SHEARED,
+                        crate::protocol::entity_data::EntityDataValue::Boolean(true),
+                    )],
+                ) {
+                    self.broadcast_to_observers(
+                        &target_dim,
+                        target_id,
+                        false,
+                        OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
+                    );
+                }
+                // Paper `shearing/bogged`: 2 rolls choosing equally between brown & red mushroom.
+                for i in 0..2_u64 {
+                    let pick = ((self.current_tick ^ (target_id as u64) ^ i) & 1) == 0;
+                    let drop_name = if pick {
+                        "minecraft:brown_mushroom"
+                    } else {
+                        "minecraft:red_mushroom"
+                    };
+                    if let Some(mushroom) = regs.item_id(drop_name) {
+                        self.spawn_item_entity_in(
+                            &target_dim,
+                            ItemStack::new(mushroom, 1),
+                            crate::core::Vec3::new(target_pos.x, target_pos.y + 1.99, target_pos.z),
+                            10,
+                        );
+                    }
+                }
+                return;
+            }
+        }
+
         // 3. Feeding / breeding passive animals (marks persistent + spawns baby if partner in love)
         let axolotl_food = mob_kind.entity_type_name() == "minecraft:axolotl"
             && item_name == "minecraft:tropical_fish_bucket";

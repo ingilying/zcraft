@@ -8910,3 +8910,517 @@ async fn a5_spiders_match_dedicated_paper() {
     );
     assert_eq!(expected["climbed_wall"], max_y > 81.0);
 }
+
+fn a5_skeleton_variants() -> [MobKind; 4] {
+    [
+        MobKind::by_name("minecraft:bogged").unwrap(),
+        MobKind::by_name("minecraft:stray").unwrap(),
+        MobKind::by_name("minecraft:parched").unwrap(),
+        MobKind::WitherSkeleton,
+    ]
+}
+
+#[tokio::test]
+async fn a5_skeleton_variants_bow_intervals_arrows_and_melee_swap() {
+    let [bogged, stray, parched, wither] = a5_skeleton_variants();
+    // 1. Bow cadence (Normal vs Hard) and arrow effects for all 4 variants.
+    for (kind, normal_iv, hard_iv, effect, burns) in [
+        (
+            bogged,
+            70_u16,
+            50_u16,
+            Some(("minecraft:poison", 100)),
+            false,
+        ),
+        (stray, 40, 20, Some(("minecraft:slowness", 600)), false),
+        (parched, 70, 50, Some(("minecraft:weakness", 600)), false),
+        (wither, 40, 20, None, true),
+    ] {
+        for (diff, expected_iv) in [(2_u8, normal_iv), (3, hard_iv)] {
+            let (mut level, _rx) = zombie_scene("Victim").await;
+            level.level_data.difficulty = diff;
+            level
+                .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+                .unwrap();
+            level.set_entity_transform(1, Vec3::new(6.5, -48., 8.5), None, None, true);
+            let skel = level.spawn_mob(kind, Vec3::new(10.5, -48., 8.5)).unwrap();
+            if kind == wither {
+                level.set_mob_main_hand(skel, ItemStack::from_name("minecraft:bow", 1).unwrap());
+            }
+            level.remove_mob_goal(skel, MobGoal::RandomStroll);
+            tick_until_target(&mut level, skel, 1).await;
+            for _ in 0..19 {
+                level.tick().await;
+            }
+            assert!(
+                !level.has_entity_of_kind(EntityKind::Projectile)
+                    && level.entity_health(1).unwrap() == 20.0,
+                "{kind:?} diff={diff}: must not shoot before 20 draw ticks"
+            );
+            level.tick().await;
+            assert!(
+                level.has_entity_of_kind(EntityKind::Projectile)
+                    || level.entity_health(1).unwrap() < 20.0,
+                "{kind:?} diff={diff}: must shoot on draw tick 20"
+            );
+            assert_eq!(
+                level.mob_ranged_cooldown(skel),
+                Some(expected_iv),
+                "{kind:?} diff={diff}: post-shot attackTime mismatch"
+            );
+            // Let the arrow hit player 1 and verify effect / fire.
+            for _ in 0..30 {
+                level.tick().await;
+                if level.entity_health(1).unwrap() < 20.0 {
+                    break;
+                }
+            }
+            assert!(
+                level.entity_health(1).unwrap() < 20.0,
+                "{kind:?} diff={diff}"
+            );
+            if let Some((name, dur)) = effect {
+                let eff_id = zcraft::core::GameplayTables::global()
+                    .mob_effect_id(name)
+                    .unwrap();
+                level
+                    .with_player(1, |p| {
+                        let found = p.effects.iter().find(|e| e.effect_id == eff_id);
+                        assert!(
+                            found.is_some_and(|e| e.amplifier == 0
+                                && e.duration <= dur
+                                && e.duration >= dur - 40),
+                            "{kind:?} expected {name}({dur}), got {:?}",
+                            p.effects
+                        );
+                    })
+                    .unwrap();
+            }
+            if burns {
+                let fire = level.with_living_mut(1, |s| s.fire_ticks).unwrap_or(0);
+                assert!(fire > 0, "wither skeleton bow arrow must ignite target");
+            }
+        }
+        // 2. Swapping bow <-> melee dynamically reassesses weapon goal.
+        let (mut level, _rx) = zombie_scene("Victim").await;
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        level.set_entity_transform(1, Vec3::new(6.5, -48., 8.5), None, None, true);
+        let skel = level.spawn_mob(kind, Vec3::new(10.5, -48., 8.5)).unwrap();
+        level.remove_mob_goal(skel, MobGoal::RandomStroll);
+        if kind == wither {
+            tick_until_goal(&mut level, skel, MobGoal::MeleeChase).await;
+            level.set_mob_main_hand(skel, ItemStack::from_name("minecraft:bow", 1).unwrap());
+            tick_until_goal(&mut level, skel, MobGoal::RangedBow).await;
+            level.set_mob_main_hand(
+                skel,
+                ItemStack::from_name("minecraft:stone_sword", 1).unwrap(),
+            );
+            tick_until_goal(&mut level, skel, MobGoal::MeleeChase).await;
+        } else {
+            tick_until_goal(&mut level, skel, MobGoal::RangedBow).await;
+            level.set_mob_main_hand(skel, ItemStack::empty());
+            tick_until_goal(&mut level, skel, MobGoal::MeleeChase).await;
+            level.set_mob_main_hand(skel, ItemStack::from_name("minecraft:bow", 1).unwrap());
+            tick_until_goal(&mut level, skel, MobGoal::RangedBow).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a5_skeleton_variants_sunlight_wolves_idle_and_effects() {
+    let [bogged, stray, parched, wither] = a5_skeleton_variants();
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+
+    for kind in a5_skeleton_variants() {
+        // RestrictSun & FleeSun in daylight (with roof shelter nearby).
+        let (mut level, _rx) = zombie_scene("Observer").await;
+        level.day_time = 6000;
+        for x in 2..=6 {
+            for z in 6..=10 {
+                level.set_world_block(BlockPos::new(x, -44, z), stone).await;
+            }
+        }
+        let skel = level.spawn_mob(kind, Vec3::new(10.5, -48., 8.5)).unwrap();
+        level.remove_mob_goal(skel, MobGoal::RandomStroll);
+        tick_until_goal(&mut level, skel, MobGoal::RestrictSun).await;
+        // Ignite Parched manually (it does not burn from sunlight); WitherSkeleton is
+        // fire-immune so Entity.isOnFire() stays false and FleeSunGoal never starts.
+        if kind == parched || kind == wither {
+            level.with_living_mut(skel, |s| s.fire_ticks = 120).unwrap();
+        }
+        let mut fled = false;
+        for _ in 0..120 {
+            level.tick().await;
+            if level.mob_is_goal_running(skel, MobGoal::FleeSun) {
+                fled = true;
+                break;
+            }
+        }
+        assert_eq!(fled, kind != wither, "{kind:?} FleeSun mismatch");
+
+        // AvoidEntity(Wolf).
+        let (mut level, _rx) = zombie_scene("Observer").await;
+        let skel = level.spawn_mob(kind, Vec3::new(8.5, -48., 8.5)).unwrap();
+        level.remove_mob_goal(skel, MobGoal::RandomStroll);
+        let wolf = level
+            .spawn_mob(MobKind::Wolf, Vec3::new(5.5, -48., 8.5))
+            .unwrap();
+        level.set_mob_no_ai(wolf, true);
+        tick_until_goal(
+            &mut level,
+            skel,
+            MobGoal::AvoidEntity(zcraft::entity::ai::AvoidSpecies::Wolf),
+        )
+        .await;
+
+        // Idle goals: RandomStroll, LookAtPlayer, RandomLookAround.
+        for goal in [
+            MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+        ] {
+            let (mut level, _rx) = zombie_scene("Observer").await;
+            level.set_entity_transform(1, Vec3::new(10.5, -48., 8.5), None, None, true);
+            let id = level.spawn_mob(kind, Vec3::new(8.5, -48., 8.5)).unwrap();
+            for other in [
+                MobGoal::RandomStroll,
+                MobGoal::LookAtPlayer,
+                MobGoal::RandomLookAround,
+            ] {
+                if other != goal {
+                    level.remove_mob_goal(id, other);
+                }
+            }
+            for _ in 0..400 {
+                level.tick().await;
+                if level.mob_is_goal_running(id, goal) {
+                    break;
+                }
+            }
+            assert!(level.mob_is_goal_running(id, goal), "{kind:?} {goal:?}");
+        }
+    }
+
+    // Sunburn parity: bogged, stray, and wither_skeleton all gain Fire ticks in noon
+    // sunlight (BURN_IN_DAYLIGHT), while parched does not; fire-immune wither_skeleton takes
+    // zero fire damage.
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    level.day_time = 6000;
+    let sun_mobs = [
+        (bogged, true, 4.5),
+        (stray, true, 7.5),
+        (parched, false, 10.5),
+        (wither, true, 13.5),
+    ];
+    let spawned: Vec<_> = sun_mobs
+        .iter()
+        .map(|&(k, expect, x)| {
+            let id = level.spawn_mob(k, Vec3::new(x, -48., 8.5)).unwrap();
+            level.set_mob_no_ai(id, true);
+            (k, expect, id)
+        })
+        .collect();
+    let mut burned = [false; 4];
+    for _ in 0..160 {
+        level.tick().await;
+        for (i, &(_, _, id)) in spawned.iter().enumerate() {
+            if level.with_living_mut(id, |s| s.fire_ticks).unwrap_or(0) > 0 {
+                burned[i] = true;
+            }
+        }
+    }
+    for (i, &(k, expect, id)) in spawned.iter().enumerate() {
+        assert_eq!(burned[i], expect, "{k:?} daylight sunburn mismatch");
+        if k == wither {
+            assert_eq!(
+                level.entity_health(id),
+                Some(20.0),
+                "fire-immune WitherSkeleton must take zero fire damage"
+            );
+        }
+    }
+
+    // Effect immunities: Parched (weakness), WitherSkeleton (wither config toggle), undead (poison).
+    let (mut level, mut rx) = zombie_scene("Observer").await;
+    let p_id = level.spawn_mob(parched, Vec3::new(4.5, -48., 8.5)).unwrap();
+    let w_id = level.spawn_mob(wither, Vec3::new(8.5, -48., 8.5)).unwrap();
+    let b_id = level.spawn_mob(bogged, Vec3::new(12.5, -48., 8.5)).unwrap();
+    drain(&mut rx);
+    level.apply_effect(p_id, "minecraft:weakness", 100, 0);
+    level.apply_effect(w_id, "minecraft:wither", 100, 0);
+    level.apply_effect(b_id, "minecraft:poison", 100, 0);
+    assert!(
+        !drain(&mut rx)
+            .iter()
+            .any(|p| p.id == ids::PLAY_CB_UPDATE_MOB_EFFECT),
+        "Parched weakness, WitherSkeleton wither, and undead poison must be blocked by default"
+    );
+    level
+        .dimensions
+        .get_mut(zcraft::world::DIM_OVERWORLD)
+        .unwrap()
+        .runtime
+        .wither_skeleton_immune_to_wither_effect = Some(false);
+    level.apply_effect(w_id, "minecraft:wither", 100, 0);
+    assert!(
+        drain(&mut rx)
+            .iter()
+            .any(|p| p.id == ids::PLAY_CB_UPDATE_MOB_EFFECT),
+        "WitherSkeleton must accept wither when immunity config is disabled"
+    );
+}
+
+#[tokio::test]
+async fn a5_skeleton_variants_targeting_and_bogged_shearing() {
+    let [bogged, _stray, _parched, wither] = a5_skeleton_variants();
+    let turtle_kind = MobKind::by_name("minecraft:turtle").unwrap();
+    let brute_kind = MobKind::by_name("minecraft:piglin_brute").unwrap();
+
+    // 1. All 4 variants target HurtBy, Player, IronGolem, and land BabyTurtle.
+    for kind in a5_skeleton_variants() {
+        let (mut level, _rx) = zombie_scene("Target").await;
+        level.ai_budget.max_path_searches = 0;
+        let skel = level.spawn_mob(kind, Vec3::new(8.5, -48., 8.5)).unwrap();
+        level.remove_mob_goal(skel, MobGoal::RandomStroll);
+        // Land baby turtle (priority 3).
+        let baby = level
+            .spawn_mob(turtle_kind, Vec3::new(4.5, -48., 8.5))
+            .unwrap();
+        level.set_mob_baby(baby, true);
+        level.set_mob_no_ai(baby, true);
+        tick_until_target(&mut level, skel, baby).await;
+        level.remove_entity(baby);
+        tick_until_no_target(&mut level, skel).await;
+        // Iron golem (priority 3).
+        let golem = level
+            .spawn_mob(MobKind::IronGolem, Vec3::new(4.5, -48., 8.5))
+            .unwrap();
+        level.set_mob_no_ai(golem, true);
+        tick_until_target(&mut level, skel, golem).await;
+        // Survival player preempts priority 3 golem (priority 2).
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        level.set_entity_transform(1, Vec3::new(12.5, -48., 8.5), None, None, true);
+        tick_until_target(&mut level, skel, 1).await;
+        // HurtByTargetGoal (priority 1) preempts player.
+        let cow = level
+            .spawn_mob(MobKind::Cow, Vec3::new(8.5, -48., 4.5))
+            .unwrap();
+        level.set_mob_no_ai(cow, true);
+        assert!(level.hurt(skel, Some(cow), zcraft::api::DamageKind::Generic, 1.0));
+        tick_until_target(&mut level, skel, cow).await;
+    }
+
+    // 2. WitherSkeleton targets AbstractPiglin (both Piglin and PiglinBrute) ahead of equal-priority IronGolem.
+    for piglin_kind in [MobKind::Piglin, brute_kind] {
+        let (mut level, _rx) = zombie_scene("Observer").await;
+        level.ai_budget.max_path_searches = 0;
+        let ws = level.spawn_mob(wither, Vec3::new(8.5, -48., 8.5)).unwrap();
+        level.remove_mob_goal(ws, MobGoal::RandomStroll);
+        let piglin = level
+            .spawn_mob(piglin_kind, Vec3::new(4.5, -48., 8.5))
+            .unwrap();
+        level.set_mob_no_ai(piglin, true);
+        tick_until_target(&mut level, ws, piglin).await;
+    }
+
+    // 3. Bogged shearing: drops 2 mushrooms, broadcasts DATA_BOGGED_SHEARED, persists NBT, syncs late joiners.
+    let (mut level, handle) = make_level();
+    let mut rx = join(&mut level, &handle, 1, "Shearer").await;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(7.0, -48., 8.5), None, None, true);
+    let shears = ItemStack::from_name("minecraft:shears", 1).unwrap();
+    level
+        .with_player_mut(1, |p| {
+            p.game_mode = GameMode::Survival;
+            p.inventory.set(36, shears);
+        })
+        .unwrap();
+    let b = level.spawn_mob(bogged, Vec3::new(8.5, -48., 8.5)).unwrap();
+    level.set_mob_no_ai(b, true);
+    assert_eq!(level.entity_to_nbt(b).unwrap().get_byte("sheared"), Some(0));
+    drain(&mut rx);
+    handle.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: b,
+        hand: 0,
+    });
+    level.tick().await;
+    assert_eq!(level.entity_to_nbt(b).unwrap().get_byte("sheared"), Some(1));
+    assert!(drain(&mut rx).iter().any(|pkt| {
+        use zcraft::protocol::entity_data::{
+            DATA_BOGGED_SHEARED, EntityDataValue, decode_set_entity_data,
+        };
+        pkt.id == ids::PLAY_CB_SET_ENTITY_DATA
+            && decode_set_entity_data(&pkt.body).is_ok_and(|(id, entries)| {
+                id == b && entries.contains(&(DATA_BOGGED_SHEARED, EntityDataValue::Boolean(true)))
+            })
+    }));
+    let regs = GameRegistries::global();
+    let brown = regs.item_id("minecraft:brown_mushroom").unwrap();
+    let red = regs.item_id("minecraft:red_mushroom").unwrap();
+    let mushroom_count = |l: &ServerLevel| {
+        l.count_item_entities(|item| item.stack.item_id == brown || item.stack.item_id == red)
+    };
+    assert_eq!(
+        mushroom_count(&level),
+        2,
+        "shearing bogged must drop 2 mushrooms"
+    );
+    // Second shear is a no-op.
+    handle.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: b,
+        hand: 0,
+    });
+    level.tick().await;
+    assert_eq!(mushroom_count(&level), 2);
+    // NBT roundtrip + late observer metadata sync.
+    let saved = level.entity_to_nbt(b).unwrap();
+    level.remove_entity(b);
+    assert!(level.spawn_entity_from_nbt(b, &saved));
+    assert_eq!(level.entity_to_nbt(b).unwrap().get_byte("sheared"), Some(1));
+    let mut late = join(&mut level, &handle, 2, "Late").await;
+    assert!(drain(&mut late).iter().any(|pkt| {
+        use zcraft::protocol::entity_data::{
+            DATA_BOGGED_SHEARED, EntityDataValue, decode_set_entity_data,
+        };
+        pkt.id == ids::PLAY_CB_SET_ENTITY_DATA
+            && decode_set_entity_data(&pkt.body).is_ok_and(|(id, entries)| {
+                id == b && entries.contains(&(DATA_BOGGED_SHEARED, EntityDataValue::Boolean(true)))
+            })
+    }));
+}
+
+#[tokio::test]
+async fn a5_skeleton_variants_match_dedicated_paper() {
+    let frames = paper_ai_frames(
+        include_str!("fixtures/ai/a5_skeletons.json"),
+        &["--skeletons"],
+    );
+    let expected = &frames[0];
+    let [bogged, stray, parched, wither] = a5_skeleton_variants();
+    let tables = zcraft::core::GameplayTables::global();
+
+    // 1. Arrow effects & immunities + wither skeleton melee wither & bow fire.
+    let (mut level, mut rx) = a4_scene().await;
+    let sk_b = level.spawn_mob(bogged, Vec3::new(4.5, 80., 4.5)).unwrap();
+    let g_b = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(10.5, 80., 4.5))
+        .unwrap();
+    let sk_s = level.spawn_mob(stray, Vec3::new(4.5, 80., 12.5)).unwrap();
+    let g_s = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(10.5, 80., 12.5))
+        .unwrap();
+    let sk_p = level.spawn_mob(parched, Vec3::new(4.5, 80., 20.5)).unwrap();
+    let g_p = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(10.5, 80., 20.5))
+        .unwrap();
+    let sk_wb = level.spawn_mob(wither, Vec3::new(22.5, 80., 4.5)).unwrap();
+    level.set_mob_main_hand(sk_wb, ItemStack::from_name("minecraft:bow", 1).unwrap());
+    let g_wb = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(28.5, 80., 4.5))
+        .unwrap();
+    let sk_ws = level.spawn_mob(wither, Vec3::new(22.5, 80., 12.5)).unwrap();
+    let g_ws = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(24.0, 80., 12.5))
+        .unwrap();
+    for g in [g_b, g_s, g_p, g_wb, g_ws] {
+        level.set_mob_no_ai(g, true);
+    }
+    let _ = (sk_b, sk_s);
+    drain(&mut rx);
+    level.apply_effect(sk_p, "minecraft:weakness", 200, 0);
+    let parched_imm = !drain(&mut rx)
+        .iter()
+        .any(|p| p.id == ids::PLAY_CB_UPDATE_MOB_EFFECT);
+    level.apply_effect(sk_ws, "minecraft:wither", 200, 0);
+    let wither_imm = !drain(&mut rx)
+        .iter()
+        .any(|p| p.id == ids::PLAY_CB_UPDATE_MOB_EFFECT);
+    assert_eq!(expected["parched_weakness_immune"], parched_imm);
+    assert_eq!(expected["wither_skeleton_wither_immune"], wither_imm);
+
+    let poison_id = tables.mob_effect_id("minecraft:poison").unwrap() as i32;
+    let slow_id = tables.mob_effect_id("minecraft:slowness").unwrap() as i32;
+    let weak_id = tables.mob_effect_id("minecraft:weakness").unwrap() as i32;
+    let wither_id = tables.mob_effect_id("minecraft:wither").unwrap() as i32;
+    let mut got = [0_i32; 4];
+    let mut wbow_burned = false;
+    for _ in 0..100 {
+        level.tick().await;
+        if level.with_living_mut(g_wb, |s| s.fire_ticks).unwrap_or(0) > 0 {
+            wbow_burned = true;
+        }
+        for pkt in drain(&mut rx) {
+            if pkt.id == ids::PLAY_CB_UPDATE_MOB_EFFECT {
+                let mut r = zcraft::protocol::codec::PacketReader::new(&pkt.body);
+                let eid = r.read_varint().unwrap();
+                let eff = r.read_varint().unwrap();
+                let _amp = r.read_varint().unwrap();
+                let dur = r.read_varint().unwrap();
+                if eid == g_b && eff == poison_id {
+                    got[0] = dur;
+                } else if eid == g_s && eff == slow_id {
+                    got[1] = dur;
+                } else if eid == g_p && eff == weak_id {
+                    got[2] = dur;
+                } else if eid == g_ws && eff == wither_id {
+                    got[3] = dur;
+                }
+            }
+        }
+    }
+    assert_eq!(expected["bogged_arrow_poison"], got[0] > 0 && got[0] <= 100);
+    assert_eq!(
+        expected["stray_arrow_slowness"],
+        got[1] > 450 && got[1] <= 600
+    );
+    assert_eq!(
+        expected["parched_arrow_weakness"],
+        got[2] > 450 && got[2] <= 600
+    );
+    assert_eq!(expected["wither_melee_wither"], got[3] > 0 && got[3] <= 200);
+    assert_eq!(expected["wither_bow_ignites"], wbow_burned);
+
+    // 2. Daylight sunburn parity.
+    let (mut level, _rx) = a4_scene().await;
+    level.day_time = 6000;
+    let sun_ids: Vec<_> = [
+        ("bogged", bogged, -8.5),
+        ("stray", stray, -4.5),
+        ("parched", parched, -0.5),
+        ("wither", wither, 3.5),
+    ]
+    .into_iter()
+    .map(|(name, k, z)| {
+        let id = level.spawn_mob(k, Vec3::new(36.5, 80., z)).unwrap();
+        level.set_mob_no_ai(id, true);
+        (name, id)
+    })
+    .collect();
+    let mut burned = std::collections::HashMap::new();
+    for &(name, _) in &sun_ids {
+        burned.insert(name, false);
+    }
+    for _ in 0..160 {
+        level.tick().await;
+        for &(name, id) in &sun_ids {
+            if level.with_living_mut(id, |s| s.fire_ticks).unwrap_or(0) > 0 {
+                burned.insert(name, true);
+            }
+        }
+    }
+    for &(name, _) in &sun_ids {
+        assert_eq!(expected["sunburn"][name], burned[name], "{name}");
+    }
+}

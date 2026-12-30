@@ -518,9 +518,9 @@ impl ServerLevel {
                             | DamageKind::InFire
                             | DamageKind::OnFire
                             | DamageKind::HotFloor
-                    ) && player.is_some_and(|p| {
+                    ) && (player.is_some_and(|p| {
                         crate::entity::has_effect(&p.effects, "minecraft:fire_resistance")
-                    });
+                    }) || mob.is_some_and(|m| m.mob_kind.is_fire_immune()));
                     let fall_immune = kind == DamageKind::Fall
                         && mob.is_some_and(|m| m.mob_kind.is_fall_damage_immune());
                     let living_ok = !living.dead && living.invulnerable_ticks == 0;

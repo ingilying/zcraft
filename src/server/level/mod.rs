@@ -2090,6 +2090,17 @@ impl ServerLevel {
                 crate::protocol::entity_data::EntityDataValue::Boolean(true),
             ));
         }
+        if mob_opt.is_some_and(|m| m.mob_kind == crate::entity::ai::BOGGED)
+            && self
+                .entities
+                .get_comp::<crate::entity::components::BoggedState>(target_id)
+                .is_some_and(|b| b.sheared)
+        {
+            mob_metadata.push((
+                crate::protocol::entity_data::DATA_BOGGED_SHEARED,
+                crate::protocol::entity_data::EntityDataValue::Boolean(true),
+            ));
+        }
         if mob_opt.is_some_and(|m| m.mob_kind.is_spider())
             && self
                 .entities

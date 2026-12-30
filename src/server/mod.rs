@@ -455,6 +455,9 @@ impl ZCraftServer {
                 spiders_immune_to_poison_effect: Some(
                     overworld_config.spiders_immune_to_poison_effect,
                 ),
+                wither_skeleton_immune_to_wither_effect: Some(
+                    overworld_config.wither_skeleton_immune_to_wither_effect,
+                ),
                 inactive_mob_goal_selector_throttle_rate: overworld_config
                     .inactive_mob_goal_selector_throttle_rate,
                 ..Default::default()
@@ -484,6 +487,9 @@ impl ZCraftServer {
                 spiders_immune_to_poison_effect: Some(
                     nether_config.spiders_immune_to_poison_effect,
                 ),
+                wither_skeleton_immune_to_wither_effect: Some(
+                    nether_config.wither_skeleton_immune_to_wither_effect,
+                ),
                 inactive_mob_goal_selector_throttle_rate: nether_config
                     .inactive_mob_goal_selector_throttle_rate,
                 ..Default::default()
@@ -510,6 +516,9 @@ impl ZCraftServer {
                     end_config.zombie_door_breaking_difficulties.clone(),
                 ),
                 spiders_immune_to_poison_effect: Some(end_config.spiders_immune_to_poison_effect),
+                wither_skeleton_immune_to_wither_effect: Some(
+                    end_config.wither_skeleton_immune_to_wither_effect,
+                ),
                 inactive_mob_goal_selector_throttle_rate: end_config
                     .inactive_mob_goal_selector_throttle_rate,
                 ..Default::default()

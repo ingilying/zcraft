@@ -231,7 +231,12 @@ pub(super) fn mob_path_malus(kind: MobKind, nav: NavigationKind, path_type: u8) 
             pt::FIRE | pt::FIRE_IN_NEIGHBOR => return 0.0,
             _ => {}
         },
-        MobKind::WitherSkeleton | MobKind::ZombifiedPiglin | MobKind::MagmaCube
+        MobKind::WitherSkeleton => match path_type {
+            pt::LAVA => return 8.0,
+            pt::FIRE | pt::FIRE_IN_NEIGHBOR => return 0.0,
+            _ => {}
+        },
+        MobKind::ZombifiedPiglin | MobKind::MagmaCube
             if matches!(path_type, pt::FIRE | pt::FIRE_IN_NEIGHBOR) =>
         {
             return 0.0;

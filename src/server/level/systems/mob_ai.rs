@@ -304,7 +304,10 @@ impl Perception {
                             .or_default()
                             .push((seq, handle));
                     }
-                    MobKind::Piglin => {
+                    // AbstractPiglin includes piglin brutes (WitherSkeleton.registerGoals:39).
+                    kind if kind == MobKind::Piglin
+                        || kind.entity_type_name() == "minecraft:piglin_brute" =>
+                    {
                         piglins_grid
                             .entry(spatial_cell(tf.position))
                             .or_default()

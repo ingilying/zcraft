@@ -561,6 +561,9 @@ impl ServerLevel {
         {
             living.fire_ticks = living.fire_ticks.max(100);
         }
+        if let Some((effect_name, duration, amplifier)) = data.arrow.effect {
+            self.apply_effect(target, effect_name, duration, amplifier);
+        }
         let length = direction.x.hypot(direction.z);
         if data.arrow.punch > 0 && length > 1e-9 {
             let resistance = self

@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -22,6 +22,8 @@ def scene(console, families=False, endermites=False, spiders=False):
             raise RuntimeError("Unloaded A4 probe chunk")
     animals = ["cow", "mooshroom", "sheep", "pig", "chicken"]
     console.command("fill 0 79 -16 47 79 31 dirt")
+    if skeletons:
+        return skeleton_scene(console)
     if spiders:
         return spider_scene(console)
     if endermites:
@@ -72,6 +74,84 @@ def scene(console, families=False, endermites=False, spiders=False):
             "escaped": escaped if tick == 60 else None,
         })
     return frames
+
+
+def skeleton_scene(console):
+    # Midnight arrow effects (bogged=poison 100t, stray=slowness 600t, parched=weakness 600t,
+    # wither_skeleton w/ bow=flame arrow; default wither_skeleton w/ sword=wither 200t).
+    console.command(
+        "fill 0 79 -16 47 79 31 stone",
+        "difficulty normal",
+        'summon bogged 4.5 80 4.5 {PersistenceRequired:1b,equipment:{mainhand:{id:"minecraft:bow",count:1}},Tags:["sk_bogged"]}',
+        'summon iron_golem 10.5 80 4.5 {NoAI:1b,PersistenceRequired:1b,Tags:["g_bogged"]}',
+        'summon stray 4.5 80 12.5 {PersistenceRequired:1b,equipment:{mainhand:{id:"minecraft:bow",count:1}},Tags:["sk_stray"]}',
+        'summon iron_golem 10.5 80 12.5 {NoAI:1b,PersistenceRequired:1b,Tags:["g_stray"]}',
+        'summon parched 4.5 80 20.5 {PersistenceRequired:1b,equipment:{mainhand:{id:"minecraft:bow",count:1}},Tags:["sk_parched"]}',
+        'summon iron_golem 10.5 80 20.5 {NoAI:1b,PersistenceRequired:1b,Tags:["g_parched"]}',
+        'summon wither_skeleton 22.5 80 4.5 {PersistenceRequired:1b,equipment:{mainhand:{id:"minecraft:bow",count:1}},Tags:["sk_wbow"]}',
+        'summon iron_golem 28.5 80 4.5 {NoAI:1b,PersistenceRequired:1b,Tags:["g_wbow"]}',
+        'summon wither_skeleton 22.5 80 12.5 {PersistenceRequired:1b,equipment:{mainhand:{id:"minecraft:stone_sword",count:1}},Tags:["sk_wsword"]}',
+        'summon iron_golem 24.0 80 12.5 {NoAI:1b,PersistenceRequired:1b,Tags:["g_wsword"]}',
+        "effect give @e[tag=sk_parched] minecraft:weakness 10 0",
+        "effect give @e[tag=sk_wsword] minecraft:wither 10 0",
+    )
+    out = console.command(
+        "data modify storage zcraft:a5 sk set value {parched_weak:0,wither_wither:0}",
+        "execute if data entity @e[tag=sk_parched,limit=1] active_effects[0] run data modify storage zcraft:a5 sk.parched_weak set value 1",
+        "execute if data entity @e[tag=sk_wsword,limit=1] active_effects[0] run data modify storage zcraft:a5 sk.wither_wither set value 1",
+        "data get storage zcraft:a5 sk",
+    )
+    imm = {k: int(v) == 0 for k, v in re.findall(r"\b(parched_weak|wither_wither): (\d+)", out)}
+    if len(imm) != 2:
+        raise RuntimeError(out)
+    console.step(60)
+    out = console.command(
+        "data modify storage zcraft:a5 eff set value {bogged:-1,stray:-1,parched:-1,wsword:-1,wbow_fire:0}",
+        'execute if data entity @e[tag=g_bogged,limit=1] active_effects[{id:"minecraft:poison"}] '
+        'store result storage zcraft:a5 eff.bogged int 1 run data get entity @e[tag=g_bogged,limit=1] active_effects[{id:"minecraft:poison"}].duration',
+        'execute if data entity @e[tag=g_stray,limit=1] active_effects[{id:"minecraft:slowness"}] '
+        'store result storage zcraft:a5 eff.stray int 1 run data get entity @e[tag=g_stray,limit=1] active_effects[{id:"minecraft:slowness"}].duration',
+        'execute if data entity @e[tag=g_parched,limit=1] active_effects[{id:"minecraft:weakness"}] '
+        'store result storage zcraft:a5 eff.parched int 1 run data get entity @e[tag=g_parched,limit=1] active_effects[{id:"minecraft:weakness"}].duration',
+        'execute if data entity @e[tag=g_wsword,limit=1] active_effects[{id:"minecraft:wither"}] '
+        'store result storage zcraft:a5 eff.wsword int 1 run data get entity @e[tag=g_wsword,limit=1] active_effects[{id:"minecraft:wither"}].duration',
+        "execute store result storage zcraft:a5 eff.wbow_fire int 1 run data get entity @e[tag=g_wbow,limit=1] Fire",
+        "data get storage zcraft:a5 eff",
+    )
+    eff = {k: int(v) for k, v in re.findall(r"\b(bogged|stray|parched|wsword|wbow_fire): (-?\d+)", out)}
+    if len(eff) != 5:
+        raise RuntimeError(out)
+
+    # Daylight sunburn: bogged & stray burn; parched & wither_skeleton do not.
+    console.command(
+        "time set noon",
+        'summon bogged 36.5 80 -8.5 {NoAI:1b,PersistenceRequired:1b,Tags:["sun_bogged"]}',
+        'summon stray 36.5 80 -4.5 {NoAI:1b,PersistenceRequired:1b,Tags:["sun_stray"]}',
+        'summon parched 36.5 80 -0.5 {NoAI:1b,PersistenceRequired:1b,Tags:["sun_parched"]}',
+        'summon wither_skeleton 36.5 80 3.5 {NoAI:1b,PersistenceRequired:1b,Tags:["sun_wither"]}',
+    )
+    burned = {name: False for name in ("bogged", "stray", "parched", "wither")}
+    for _ in range(10):
+        console.step(10)
+        res = console.command(
+            "data modify storage zcraft:a5 sun set value {bogged:0,stray:0,parched:0,wither:0}",
+            *(f"execute store result storage zcraft:a5 sun.{n} int 1 run data get entity @e[tag=sun_{n},limit=1] Fire"
+              for n in burned),
+            "data get storage zcraft:a5 sun",
+        )
+        for k, v in re.findall(r"\b(bogged|stray|parched|wither): (-?\d+)", res):
+            burned[k] |= int(v) > 0
+
+    return [{
+        "parched_weakness_immune": imm["parched_weak"],
+        "wither_skeleton_wither_immune": imm["wither_wither"],
+        "bogged_arrow_poison": 0 < eff["bogged"] <= 100,
+        "stray_arrow_slowness": 450 < eff["stray"] <= 600,
+        "parched_arrow_weakness": 450 < eff["parched"] <= 600,
+        "wither_melee_wither": 0 < eff["wsword"] <= 200,
+        "wither_bow_ignites": eff["wbow_fire"] > 0,
+        "sunburn": burned,
+    }]
 
 
 def spider_scene(console):
@@ -236,4 +316,5 @@ if __name__ == "__main__":
                 "--families" in sys.argv[2:],
                 "--endermites" in sys.argv[2:],
                 "--spiders" in sys.argv[2:],
+                "--skeletons" in sys.argv[2:],
             ), indent=2))

@@ -106,6 +106,8 @@ pub struct ArrowEffects {
     pub punch: u8,
     pub piercing: u8,
     pub pierced: Vec<i32>,
+    /// Optional tipped-arrow / mob-variant status effect `(effect_name, duration_ticks, amplifier)`.
+    pub effect: Option<(&'static str, i32, i32)>,
 }
 impl ArrowEffects {
     pub fn from_weapon(stack: &super::ItemStack, critical: bool) -> Self {
@@ -116,6 +118,7 @@ impl ArrowEffects {
             punch: level("minecraft:punch"),
             piercing: level("minecraft:piercing"),
             pierced: Vec::new(),
+            effect: None,
         }
     }
 

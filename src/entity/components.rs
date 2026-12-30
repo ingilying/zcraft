@@ -354,6 +354,12 @@ pub(crate) struct EndermiteState {
     pub in_powder_snow: bool,
 }
 
+/// Bogged sheared state (`sheared` NBT byte and `DATA_BOGGED_SHEARED` metadata).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BoggedState {
+    pub sheared: bool,
+}
+
 /// Armadillo.state from Paper NBT. Only idle armadillos repel spiders.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ArmadilloState {
@@ -866,19 +872,17 @@ pub const fn mob_has_leashable(kind: MobKind) -> bool {
 /// Whether `kind` mounts [`HandEquipment`] by default.
 #[inline]
 pub const fn mob_has_default_hand_equipment(kind: MobKind) -> bool {
-    matches!(
-        kind,
-        MobKind::Skeleton | MobKind::WitherSkeleton | MobKind::Illusioner
-    )
+    kind.is_abstract_skeleton() || matches!(kind, MobKind::Illusioner)
 }
 
 /// Whether `kind` mounts [`SkeletonRangedState`].
 #[inline]
 pub const fn mob_has_ranged(kind: MobKind) -> bool {
-    matches!(
-        kind,
-        MobKind::Skeleton | MobKind::Blaze | MobKind::Ghast | MobKind::Witch | MobKind::Illusioner
-    )
+    kind.is_abstract_skeleton()
+        || matches!(
+            kind,
+            MobKind::Blaze | MobKind::Ghast | MobKind::Witch | MobKind::Illusioner
+        )
 }
 
 /// Whether `kind` mounts [`VillagerState`].
@@ -949,8 +953,12 @@ pub fn build_mob_entity(
     }
     if mob_has_default_hand_equipment(mob_kind) {
         let main_hand = match mob_kind {
-            MobKind::Skeleton | MobKind::Illusioner => ItemStack::from_name("minecraft:bow", 1),
             MobKind::WitherSkeleton => ItemStack::from_name("minecraft:stone_sword", 1),
+            MobKind::Skeleton
+            | super::ai::BOGGED
+            | super::ai::STRAY
+            | super::ai::PARCHED
+            | MobKind::Illusioner => ItemStack::from_name("minecraft:bow", 1),
             _ => None,
         }
         .unwrap_or_default();
@@ -976,6 +984,9 @@ pub fn build_mob_entity(
     match mob_kind {
         MobKind::Creeper => {
             builder.add(CreeperState::default());
+        }
+        super::ai::BOGGED => {
+            builder.add(BoggedState::default());
         }
         super::ai::ARMADILLO => {
             builder.add(ArmadilloState::Idle);
