@@ -257,6 +257,13 @@
 - [十四条 JAR 记录](../tests/fixtures/ai/spider.txt)核对 `LeapAtTargetGoal` 边界、随机节奏与起跳速度、`SpiderAttackGoal` 骑乘与 `0.49/0.50` 亮度阈值及 `HurtByTargetGoal` 日间恢复（[单测回放](../src/server/level/mob_ai.rs#L7005)）。[专服快照](../tests/fixtures/ai/a5_spiders.json)验证中毒免疫、蛛网下落、三档难度中毒时长、带乘客与无乘客攻击及爬墙（[专服回归](../tests/phase6_smoke.rs#L8762)）。
 - 运行 `cargo test --lib spider_goals_replay_patched_paper`、`cargo test --locked --test phase6_smoke a5_spider` 与 `PATH=/Library/Java/JavaVirtualMachines/microsoft-25.jdk/Contents/Home/bin:$PATH python3 tools/check_ai_parity.py`。指定 `ZCRAFT_PAPER_SERVER_JAR` 时会先用临时专服核验快照。
 
+### A5 第三批　骷髅变体（沼骸、流浪者、焦骨骷髅、凋灵骷髅）
+
+- [沼骸](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Bogged.java)、[流浪者](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Stray.java)、[焦骨骷髅](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/Parched.java)与[凋灵骷髅](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/skeleton/WitherSkeleton.java)共 49 条注册接入固定场景并全部升级为 `pass`。共享 `AbstractSkeleton` 的避日、寻阴、避狼、漫步、注视、环顾、弓/近战动态换装（近战移速 `1.2`）以及受击、玩家、铁傀儡、陆地幼海龟索敌。
+- 对齐各变体专用行为：沼骸与焦骨骷髅使用普通 `70` / 困难 `50` 刻射击间隔，沼骸射中毒箭（`100` 刻）、流浪者射缓慢箭（`600` 刻）、焦骨骷髅射虚弱箭（`600` 刻）且免疫虚弱不畏日晒，凋灵骷髅持弓射火焰箭、默认石剑施加 `200` 刻凋零、优先按注册顺序索敌 `AbstractPiglin`（含猪灵蛮兵）、设置 `PathType.LAVA = 8.0` 并按 `Entity.isOnFire()` 防火免疫不触发 `FleeSunGoal` 且免火焰伤害。沼骸接入剪刀剪切状态（`sheared` NBT、`DATA_BOGGED_SHEARED` 同步与迟加入、掉落两朵蘑菇且禁止重复剪切）。
+- 接入 Paper 配置分支 `wither_skeleton_immune_to_wither_effect`（默认 `true`，与 Paper `entities.mob-effects.immune-to-wither-effect.wither-skeleton` 一致）与亡灵 `minecraft:ignores_poison_and_regen` 免疫，覆盖默认与关闭开关的[回归测试](../tests/phase6_smoke.rs#L9020)。
+- [专服快照](../tests/fixtures/ai/a5_skeletons.json)核验四种变体的箭矢效果与火焰、石剑凋零、虚弱/凋零免疫以及正午日晒 `Fire` 标志（[专服回归](../tests/phase6_smoke.rs#L9287)）。运行 `cargo test --locked --test phase6_smoke a5_skeleton_variants` 与 `python3 tools/check_ai_parity.py --source-only`。
+
 ### A4–A10　逐族接入
 
 | 批次 | 数量 | 该批必须交付的共用机制与联动 |
