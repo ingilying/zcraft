@@ -310,6 +310,14 @@
 - 接入 Paper 配置分支 `phantoms_only_attack_insomniacs`（默认 `true`）、`player_insomnia_start_ticks`（默认 `72000`）与 `phantoms_do_not_spawn_on_creative_players`（默认 `true`），以玩家 `time_since_rest` 统计（存活非睡眠逐刻递增、入睡/死亡清零）判定失眠；`TargetingConditions` 排除创造/旁观/和平并检查视线。
 - [专服快照](../tests/fixtures/ai/a5_phantom.json)核验 `size`/`anchor_pos`/`Paper.ShouldBurnInDay` NBT、`size=2` 攻击伤害 8.0、盘旋水平移动与留空、`ShouldBurnInDay=false` 不燃烧及默认白昼燃烧（[专服回归](../tests/phase6_smoke.rs#L8561)）。Rust 场景另覆盖 20/30 刻扫描节奏、失眠与配置开关、俯冲伤害、猫打断、锚点重置、NBT 重载与日照规则。运行 `cargo test --locked --test phase6_smoke a5_phantom`（含 `a5_phantom_target_scan_insomnia_and_config`、`a5_phantom_circle_swoop_bite_cat_and_relocation`、`a5_phantom_matches_dedicated_paper`）、`cargo test --locked --test phase6_smoke phantom_scans` 与 `python3 tools/check_ai_parity.py --source-only`。
 
+### A5 第十一批　女巫
+
+- [女巫](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Witch.java)的 8 条专属目标与索敌注册升级为 `pass`，对齐 `FloatGoal`（优先级 1，`JUMP`）、`RangedAttackGoal`（优先级 2，`MOVE|LOOK`，`1.0, 60, 10.0F`，逐刻计时与 60 刻间隔）、`WaterAvoidingRandomStrollGoal`（优先级 2，`MOVE`）、`LookAtPlayerGoal`/`RandomLookAroundGoal`（优先级 3）、`HurtByTargetGoal`（优先级 1，忽略 `Raider` 类）、`healRaidersGoal`（优先级 2，`interval 500`、`unseen 60`，`reducedTickDelay(200)=100` 刻冷却期间禁用 `attackPlayersGoal`）与 `attackPlayersGoal`（优先级 3，`interval 10`）。继承自 `Raider`/`PatrollingMonster` 的 5 条袭击/巡逻注册保持 `pending`，由 A9 批次接入袭击波次与 POI 后回测。
+- 对齐喝药与投掷互斥：每刻 `Witch.aiStep` 递减治疗冷却并维护 `DATA_USING_ITEM` 等价状态；按序判定水下 `15%` 水肺、着火/火焰伤害 `15%` 抗火、低血量 `5%` 治疗、目标距离 `>121` 且无速度 `50%` 迅捷；饮用 `32` 刻后施加对应效果并清空手持药水；饮用中 `performRangedAttack` 直接返回且攻击计时仍按 `RangedAttackGoal` 重置。
+- 对齐投掷药水选择与效果：默认 `harming`；目标为 `Raider` 时按生命 `<=4` 选 `healing` 否则 `regeneration` 并在投掷后清除目标；玩家目标按距离/效果依次选 `slowness`（`>=8` 且无缓慢）、`poison`（生命 `>=8` 且无中毒）、`weakness`（`<=3` 且 `25%` 随机）、否则 `harming`；投掷速度 `0.75`（`<=2` 格 `0.45`）、不确定度语义与 `eyeY - 1.1` 瞄准；溅射药水补齐 `slowness`/`weakness`/`water_breathing`/`fire_resistance`/`healing`/`harming` 映射及 `#minecraft:inverted_healing_and_harm` 瞬时治疗/伤害反转与 4/6 点数值。
+- 对齐女巫减伤：`getDamageAfterMagicAbsorb` 对 `#minecraft:witch_resistant_to`（`magic` 等）减伤至 `15%`，且自身来源伤害归零；`WitchState` 记录最近火焰伤害来源供抗火判定，并暴露 `raid_active`/治疗冷却 A9 接入钩子。
+- [专服快照](../tests/fixtures/ai/a5_witch.json)核验水池饮用获得 `water_breathing`、魔法伤害 10 点仅掉 1.5 点生命及 0.25 移动速度（[专服回归](../tests/phase6_smoke.rs#L8637)）。Rust 场景另覆盖空闲目标、喝药完成施加效果、投掷互斥与近距离毒药选择、袭击状态治疗受伤灾厄村民、治疗冷却禁用玩家索敌、`HurtBy` 忽略灾厄村民、魔抗与自伤免疫。运行 `cargo test --locked --test phase6_smoke a5_witch`（含 `a5_witch_goals_potions_drinking_and_raider_heal`、`a5_witch_heal_raider_cooldown_and_magic_resistance`、`a5_witch_matches_dedicated_paper`）、`cargo test --locked --test phase6_smoke witch_throws_potion_instead_of_arrow` 与 `python3 tools/check_ai_parity.py --source-only`。
+
 ### A4–A10　逐族接入
 
 | 批次 | 数量 | 该批必须交付的共用机制与联动 |

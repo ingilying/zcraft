@@ -40,7 +40,7 @@
 | `magma_cube` | [MagmaCube](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/cubemob/MagmaCube.java) | 枚举 | 熔岩浮动、跳跃间隔、分裂 | [目标与尺寸](../tests/phase6_smoke.rs#L11507)、[分裂/NBT/岩浆规则](../tests/phase6_smoke.rs#L11512)、[专服对照](../tests/phase6_smoke.rs#L11662) |
 | `sulfur_cube` | [SulfurCube](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/cubemob/SulfurCube.java) | 通用 | 搜索物品、吞食、引信状态与交互中断、浮力与分裂 | [目标与专属机制](../tests/phase6_smoke.rs#L11829) |
 | `phantom` | [Phantom](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Phantom.java) | 枚举 | 盘旋俯冲、怕猫、重新定位、失眠索敌与日照 | [失眠索敌与配置](../tests/phase6_smoke.rs#L8420)、[盘旋俯冲与怕猫](../tests/phase6_smoke.rs#L8465)、[专服对照](../tests/phase6_smoke.rs#L8561) |
-| `witch` | [Witch](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Witch.java) | 枚举 | 喝药与投掷互斥、袭击中治疗队友 | 待核 |
+| `witch` | [Witch](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Witch.java) | 枚举 | 喝药与投掷互斥、袭击中治疗队友 | [目标/喝药/投掷/治疗](../tests/phase6_smoke.rs#L8436)、[冷却与魔抗](../tests/phase6_smoke.rs#L8577)、[专服对照](../tests/phase6_smoke.rs#L8637)；继承 Raider/Patrolling 5 项待 A9 |
 
 ## A6
 
