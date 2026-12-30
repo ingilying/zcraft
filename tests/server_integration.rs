@@ -1542,6 +1542,11 @@ async fn server_level_zombie_ai_chases_and_attacks_and_op_permissions_enforce() 
         .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
         .unwrap();
 
+    // Keep the guest as the only attackable player and exclude daylight fire.
+    level
+        .with_player_mut(2, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.day_time = 18_000;
     let zombie_start = Vec3::new(SPAWN_POS.x + 3.0, SPAWN_POS.y, SPAWN_POS.z);
     let zombie_id = level.spawn_mob(MobKind::Zombie, zombie_start).unwrap();
     assert_eq!(
@@ -1549,6 +1554,14 @@ async fn server_level_zombie_ai_chases_and_attacks_and_op_permissions_enforce() 
         Some(154) // exact MC 26.3 minecraft:zombie ID
     );
 
+    // Acquisition is randomized. Measure the chase from the first successful scan.
+    for _ in 0..300 {
+        if level.mob_target(zombie_id) == Some(Some(1)) {
+            break;
+        }
+        level.tick().await;
+    }
+    assert_eq!(level.mob_target(zombie_id), Some(Some(1)));
     for _ in 0..30 {
         level.tick().await;
     }
