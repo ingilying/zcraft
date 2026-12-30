@@ -1,0 +1,16 @@
+[
+  {
+    "size_health": true,
+    "nbt_sizes": true,
+    "slime_hits_golem": true,
+    "tiny_slime_spares_golem": true,
+    "magma_hits_golem": true,
+    "split_ok": true,
+    "magma_fall_immune": true,
+    "slime_fall_hurt": true,
+    "magma_lava_immune": true,
+    "slime_lava_hurt": true,
+    "magma_lava_buoyant": true,
+    "magma_lava_buoyant_hp": true
+  }
+]

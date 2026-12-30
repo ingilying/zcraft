@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::core::{BlockPos, Vec3};
 use crate::entity::ai::MobGoal;
+use crate::entity::components::CubeSize;
 use crate::entity::{
     ActivationState, Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind,
     GuardianState, ItemEntityData, LivingStats, MobCombatTarget, MobCore, MobKind, MobNavigation,
@@ -834,6 +835,68 @@ impl ServerLevel {
         };
         core.no_ai = no_ai;
         true
+    }
+
+    /// Current actual cube size (Paper `AbstractCubeMob.getSize`).
+    pub fn mob_cube_size(&self, id: EntityId) -> Option<u8> {
+        self.entities
+            .get_comp::<crate::entity::components::CubeSize>(id)
+            .map(|s| s.0)
+    }
+
+    /// Paper `AbstractCubeMob.setSize(size, updateHealth)` for an already spawned entity.
+    pub fn set_mob_cube_size(&mut self, id: EntityId, size: u8, update_health: bool) -> bool {
+        let actual = size.clamp(1, 127);
+        let Some((kind, _)) = self
+            .entities
+            .query_one::<(&MobCore, &CubeSize)>(id)
+            .get()
+            .ok()
+            .map(|(c, s)| (c.mob_kind, s.0))
+        else {
+            return false;
+        };
+        let base = Collider::for_mob(kind, false);
+        let scale = f64::from(actual);
+        if let Some(mut cube) = self
+            .entities
+            .get_comp_mut::<crate::entity::components::CubeSize>(id)
+        {
+            cube.0 = actual;
+        }
+        if let Some(mut col) = self.entities.get_comp_mut::<Collider>(id) {
+            col.half_width = base.half_width * scale;
+            col.height = base.height * scale;
+        }
+        if let Some(mut living) = self.entities.get_comp_mut::<LivingStats>(id) {
+            living.max_health = MobKind::cube_max_health(actual);
+            if update_health {
+                living.health = living.max_health;
+            } else {
+                living.health = living.health.min(living.max_health);
+            }
+        }
+        true
+    }
+
+    /// Current Paper squash animation fields `(oSquish, squish, targetSquish)`.
+    pub fn mob_cube_squish(&self, id: EntityId) -> Option<(f32, f32, f32)> {
+        self.entities
+            .get_comp::<crate::entity::components::CubeMobState>(id)
+            .map(|s| (s.o_squish, s.squish, s.target_squish))
+    }
+
+    /// Updates Paper `Paper.canWander` runtime gate for cube mobs.
+    pub fn set_mob_cube_wander(&mut self, id: EntityId, can_wander: bool) -> bool {
+        if let Some(mut state) = self
+            .entities
+            .get_comp_mut::<crate::entity::components::CubeMobState>(id)
+        {
+            state.can_wander = can_wander;
+            true
+        } else {
+            false
+        }
     }
 
     /// Sets whether an ageable mob is a baby, keeping its collider and synced entity

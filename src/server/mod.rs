@@ -71,6 +71,16 @@ pub struct ZCraftServer {
     internal_shutdown_rx: watch::Receiver<bool>,
 }
 
+fn slime_spawn_config(c: &WorldDefaultsConfig) -> crate::server::level::SlimeSpawnConfig {
+    crate::server::level::SlimeSpawnConfig {
+        all_chunks_are_slime_chunks: c.slime_all_chunks_are_slime_chunks,
+        seed: c.slime_seed,
+        surface_min_y: c.slime_surface_spawn_min_y,
+        surface_max_y: c.slime_surface_spawn_max_y,
+        chunk_max_y: c.slime_chunk_spawn_max_y,
+    }
+}
+
 impl ZCraftServer {
     pub async fn bind(config: ServerConfig) -> io::Result<Self> {
         let metrics = Arc::new(TickMetrics::default());
@@ -448,6 +458,7 @@ impl ZCraftServer {
                 prevent_moving_into_unloaded_chunks: overworld_config
                     .prevent_moving_into_unloaded_chunks,
                 spawner_nerfed_mobs_should_jump: overworld_config.spawner_nerfed_mobs_should_jump,
+                slime_spawn: slime_spawn_config(&overworld_config),
                 zombies_target_turtle_eggs: Some(overworld_config.zombies_target_turtle_eggs),
                 zombie_door_breaking_difficulties: Some(
                     overworld_config.zombie_door_breaking_difficulties.clone(),
@@ -480,6 +491,7 @@ impl ZCraftServer {
                 prevent_moving_into_unloaded_chunks: nether_config
                     .prevent_moving_into_unloaded_chunks,
                 spawner_nerfed_mobs_should_jump: nether_config.spawner_nerfed_mobs_should_jump,
+                slime_spawn: slime_spawn_config(&nether_config),
                 zombies_target_turtle_eggs: Some(nether_config.zombies_target_turtle_eggs),
                 zombie_door_breaking_difficulties: Some(
                     nether_config.zombie_door_breaking_difficulties.clone(),
@@ -511,6 +523,7 @@ impl ZCraftServer {
                 disable_elytra_movement_check: !end_config.elytra_movement_check,
                 prevent_moving_into_unloaded_chunks: end_config.prevent_moving_into_unloaded_chunks,
                 spawner_nerfed_mobs_should_jump: end_config.spawner_nerfed_mobs_should_jump,
+                slime_spawn: slime_spawn_config(&end_config),
                 zombies_target_turtle_eggs: Some(end_config.zombies_target_turtle_eggs),
                 zombie_door_breaking_difficulties: Some(
                     end_config.zombie_door_breaking_difficulties.clone(),

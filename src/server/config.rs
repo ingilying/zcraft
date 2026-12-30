@@ -169,6 +169,16 @@ pub struct WorldDefaultsConfig {
     pub entity_activation_range: EntityActivationConfig,
     /// Paper `entities.behavior.spawner-nerfed-mobs-should-jump` (default `false`).
     pub spawner_nerfed_mobs_should_jump: bool,
+    /// Paper `entities.spawning.all-chunks-are-slime-chunks` (default `false`).
+    pub slime_all_chunks_are_slime_chunks: bool,
+    /// Spigot `world-settings.seed-slime` (default `987234911`).
+    pub slime_seed: i64,
+    /// Paper `entities.spawning.slime-spawn-height.surface-biome.minimum`.
+    pub slime_surface_spawn_min_y: i32,
+    /// Paper `entities.spawning.slime-spawn-height.surface-biome.maximum`.
+    pub slime_surface_spawn_max_y: i32,
+    /// Paper `entities.spawning.slime-spawn-height.slime-chunk.maximum`.
+    pub slime_chunk_spawn_max_y: i32,
     pub zombies_target_turtle_eggs: bool,
     pub zombie_door_breaking_difficulties: Vec<u8>,
     /// Paper `entities.mob-effects.spiders-immune-to-poison-effect` (default `true`).
@@ -199,6 +209,11 @@ impl Default for WorldDefaultsConfig {
             anti_xray: AntiXrayConfig::default(),
             entity_activation_range: EntityActivationConfig::default(),
             spawner_nerfed_mobs_should_jump: false,
+            slime_all_chunks_are_slime_chunks: false,
+            slime_seed: 987_234_911,
+            slime_surface_spawn_min_y: 50,
+            slime_surface_spawn_max_y: 70,
+            slime_chunk_spawn_max_y: 40,
             zombies_target_turtle_eggs: true,
             zombie_door_breaking_difficulties: vec![3],
             spiders_immune_to_poison_effect: true,
@@ -225,6 +240,11 @@ pub struct WorldOverrideConfig {
     pub anti_xray: Option<AntiXrayConfig>,
     pub entity_activation_range: Option<EntityActivationConfig>,
     pub spawner_nerfed_mobs_should_jump: Option<bool>,
+    pub slime_all_chunks_are_slime_chunks: Option<bool>,
+    pub slime_seed: Option<i64>,
+    pub slime_surface_spawn_min_y: Option<i32>,
+    pub slime_surface_spawn_max_y: Option<i32>,
+    pub slime_chunk_spawn_max_y: Option<i32>,
     pub zombies_target_turtle_eggs: Option<bool>,
     pub zombie_door_breaking_difficulties: Option<Vec<u8>>,
     pub spiders_immune_to_poison_effect: Option<bool>,
@@ -281,6 +301,19 @@ impl WorldDefaultsConfig {
             spawner_nerfed_mobs_should_jump: ov
                 .spawner_nerfed_mobs_should_jump
                 .unwrap_or(self.spawner_nerfed_mobs_should_jump),
+            slime_all_chunks_are_slime_chunks: ov
+                .slime_all_chunks_are_slime_chunks
+                .unwrap_or(self.slime_all_chunks_are_slime_chunks),
+            slime_seed: ov.slime_seed.unwrap_or(self.slime_seed),
+            slime_surface_spawn_min_y: ov
+                .slime_surface_spawn_min_y
+                .unwrap_or(self.slime_surface_spawn_min_y),
+            slime_surface_spawn_max_y: ov
+                .slime_surface_spawn_max_y
+                .unwrap_or(self.slime_surface_spawn_max_y),
+            slime_chunk_spawn_max_y: ov
+                .slime_chunk_spawn_max_y
+                .unwrap_or(self.slime_chunk_spawn_max_y),
             inactive_mob_goal_selector_throttle_rate: ov
                 .inactive_mob_goal_selector_throttle_rate
                 .or(self.inactive_mob_goal_selector_throttle_rate),

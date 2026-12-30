@@ -428,6 +428,45 @@ pub(crate) enum ArmadilloState {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CubeSize(pub u8);
 
+/// Runtime state mirrors Paper `AbstractCubeMob` controls and squash animation.
+#[derive(Debug, Clone, Copy)]
+pub struct CubeMobState {
+    pub was_on_ground: bool,
+    pub can_wander: bool,
+    pub squish: f32,
+    pub target_squish: f32,
+    pub o_squish: f32,
+    pub move_y_rot: f32,
+    pub move_aggressive: bool,
+    pub move_speed_modifier: f64,
+    /// `CubeMobMoveControl` pending `Operation.MOVE_TO`.
+    pub move_operation: bool,
+    pub jump_delay: i32,
+    pub grow_tired_timer: i32,
+    pub chosen_degrees: f32,
+    pub next_randomize_time: i32,
+}
+
+impl Default for CubeMobState {
+    fn default() -> Self {
+        Self {
+            was_on_ground: false,
+            can_wander: true,
+            squish: 0.0,
+            target_squish: 0.0,
+            o_squish: 0.0,
+            move_y_rot: 0.0,
+            move_aggressive: false,
+            move_speed_modifier: 1.0,
+            move_operation: false,
+            jump_delay: 0,
+            grow_tired_timer: 0,
+            chosen_degrees: 0.0,
+            next_randomize_time: 0,
+        }
+    }
+}
+
 /// Layer 2 core mob AI state present on every mob entity.
 #[derive(Debug, Clone)]
 pub struct MobCore {
@@ -514,6 +553,10 @@ pub struct MoveIntent {
     pub velocity: Vec3,
     /// Whether the AI requests a jump on this tick.
     pub jump: bool,
+    /// Overrides `LivingEntity.getJumpPower` for this jump (MagmaCube size boost).
+    pub jump_velocity: Option<f64>,
+    /// Direct lava `jumpInLiquid` vertical velocity (MagmaCube override).
+    pub lava_jump_velocity: Option<f64>,
 }
 
 /// Layer 2 pathfinding & stuck-detection state present on every mob entity.
@@ -1022,6 +1065,7 @@ pub fn build_mob_entity(
         "minecraft:slime" | "minecraft:magma_cube"
     ) {
         builder.add(CubeSize(1));
+        builder.add(CubeMobState::default());
     }
     builder.add(MobCore::new(mob_kind));
     if mob_kind.is_zombie_family() {

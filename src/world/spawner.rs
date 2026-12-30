@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::core::GameRegistries;
 pub use crate::core::MobCategory;
 
-use super::noise::Xoroshiro128PlusPlus;
+use super::noise::{LegacyRandomSource, Xoroshiro128PlusPlus};
 
 /// A single weighted mob spawn entry parsed from MC 26.3 biome/structure JSON.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +97,23 @@ pub fn can_monster_spawn(
 #[inline]
 pub fn can_creature_spawn(ground_block_name: &str, sky_light: u8) -> bool {
     ground_block_name == "minecraft:grass_block" && sky_light >= 9
+}
+
+/// Paper `WorldgenRandom.seedSlimeChunk(x, z, seed, salt)`.
+pub fn slime_chunk_seed(x: i32, z: i32, seed: i64, salt: i64) -> i64 {
+    let x = i64::from(x);
+    let z = i64::from(z);
+    let sum = seed
+        .wrapping_add(x.wrapping_mul(x).wrapping_mul(4_987_142))
+        .wrapping_add(x.wrapping_mul(5_947_611))
+        .wrapping_add(z.wrapping_mul(z).wrapping_mul(4_392_871))
+        .wrapping_add(z.wrapping_mul(389_711));
+    sum ^ salt
+}
+
+/// Paper `WorldgenRandom.seedSlimeChunk(...).nextInt(10) == 0` slime-chunk test.
+pub fn is_slime_chunk(x: i32, z: i32, seed: i64, salt: i64) -> bool {
+    LegacyRandomSource::new(slime_chunk_seed(x, z, seed, salt)).next_u32_bounded(10) == 0
 }
 
 /// Compiled biome & structure natural mob spawn tables loaded from MC 26.3 JSONs.

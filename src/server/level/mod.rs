@@ -50,7 +50,7 @@ pub use coordinator::{
 };
 pub use dimension::{
     BlockEvent, BlockEventQueue, DimensionRuntime, DimensionWorld, EMPTY_DIMENSION_PAUSE_TICKS,
-    END_SPAWN_POS, NETHER_SPAWN_POS, PORTAL_COOLDOWN_TICKS, PortalArrival,
+    END_SPAWN_POS, NETHER_SPAWN_POS, PORTAL_COOLDOWN_TICKS, PortalArrival, SlimeSpawnConfig,
 };
 pub use net::{
     DEFAULT_OUTBOUND_MAX_BYTES, DEFAULT_OUTBOUND_MAX_PACKETS, OutboundReceiver, OutboundSendError,

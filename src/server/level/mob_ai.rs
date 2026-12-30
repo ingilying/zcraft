@@ -16,7 +16,8 @@ use crate::entity::ai::{
     reduced_tick_delay, rotate_towards, target_goal_interval, target_goal_unseen_ticks,
 };
 use crate::entity::components::{
-    DrownedState, EndermanState, EndermiteState, Retaliation, SilverfishState,
+    CubeMobState, CubeSize, DrownedState, EndermanState, EndermiteState, Retaliation,
+    SilverfishState,
 };
 use crate::entity::physics::{Fluid, body_fluid};
 use crate::entity::{
@@ -342,6 +343,8 @@ struct ActionGoalInputs<'a> {
     pos: Vec3,
     perception: &'a Perception,
     has_target: bool,
+    in_liquid: bool,
+    on_ground: bool,
     holds_bow: bool,
     holds_trident: bool,
     in_water: bool,
@@ -637,6 +640,7 @@ fn waypoint_intent(
     let mut intent = MoveIntent {
         velocity: Vec3::ZERO,
         jump: ground && delta.y > 0.4,
+        ..MoveIntent::default()
     };
     if distance > 1e-7 && !(ground && water_landing && delta.y < 0.0) {
         let scale = speed / distance;
@@ -1010,7 +1014,8 @@ impl ServerLevel {
     }
 
     /// Spawns a mob with Paper `EntityType.spawn` / `Mob.finalizeSpawn` semantics,
-    /// adding its permanent `minecraft:random_spawn_bonus` follow-range modifier.
+    /// adding its permanent `minecraft:random_spawn_bonus` follow-range modifier and
+    /// rolling `AbstractCubeMob.setSpawnSize` for Slime/MagmaCube.
     pub fn spawn_mob_finalized_in(
         &mut self,
         dim_id: &str,
@@ -1018,6 +1023,14 @@ impl ServerLevel {
         position: Vec3,
     ) -> Option<EntityId> {
         let hard = self.level_data.difficulty == 3;
+        let effective_difficulty = self.effective_difficulty();
+        let special_multiplier = if effective_difficulty < 2.0 {
+            0.0
+        } else if effective_difficulty > 4.0 {
+            1.0
+        } else {
+            (effective_difficulty - 2.0) / 2.0
+        };
         self.spawn_mob_initialized(dim_id, mob_kind, position, |builder| {
             let uuid = builder.get::<&EntityIdentity>().map(|ident| ident.uuid);
             if let Some(uuid) = uuid
@@ -1026,6 +1039,30 @@ impl ServerLevel {
                 core.apply_random_spawn_bonus(uuid);
                 if let Some(z) = builder.get_mut::<&mut crate::entity::components::ZombieGoals>() {
                     z.can_break_doors = hard && uuid.as_u128().is_multiple_of(10);
+                }
+            }
+            if mob_kind.is_cube_mob() {
+                let seed = uuid.map_or(0, |u| u.as_u128() as i64)
+                    ^ position.x.to_bits() as i64
+                    ^ (position.z.to_bits() as i64).rotate_left(17);
+                let mut rng = LegacyRandomSource::new(seed);
+                let mut size_scale = rng.next_u32_bounded(3) as i32;
+                if size_scale < 2 && rng.next_f32() < 0.5 * special_multiplier {
+                    size_scale += 1;
+                }
+                let size = (1u8 << size_scale).min(127);
+                let scale = f64::from(size);
+                let base = Collider::for_mob(mob_kind, false);
+                if let Some(cube) = builder.get_mut::<&mut CubeSize>() {
+                    cube.0 = size;
+                }
+                if let Some(col) = builder.get_mut::<&mut Collider>() {
+                    col.half_width = base.half_width * scale;
+                    col.height = base.height * scale;
+                }
+                if let Some(living) = builder.get_mut::<&mut LivingStats>() {
+                    living.max_health = MobKind::cube_max_health(size);
+                    living.health = living.max_health;
                 }
             }
         })
@@ -1967,6 +2004,63 @@ impl ServerLevel {
                         leap_target.set(Some(target));
                         true
                     }
+                    MobGoal::CubeMobAttack => {
+                        let target_ok = self
+                            .entities
+                            .get_comp::<MobCombatTarget>(id)
+                            .and_then(|c| c.target_entity)
+                            .is_some_and(|tid| {
+                                self.entities
+                                    .get_comp::<LivingStats>(tid)
+                                    .is_some_and(|l| !l.dead)
+                                    && self.mob_can_attack(kind, tid)
+                            });
+                        let can_wander = self
+                            .entities
+                            .get_comp::<CubeMobState>(id)
+                            .is_none_or(|s| s.can_wander);
+                        if !target_ok || !can_wander {
+                            return false;
+                        }
+                        if running {
+                            self.entities
+                                .get_comp_mut::<CubeMobState>(id)
+                                .is_some_and(|mut s| {
+                                    s.grow_tired_timer -= 1;
+                                    s.grow_tired_timer > 0
+                                })
+                        } else {
+                            true
+                        }
+                    }
+                    MobGoal::CubeMobFloat => {
+                        self.entities
+                            .get_comp::<CubeMobState>(id)
+                            .is_none_or(|s| s.can_wander)
+                            && inputs.in_liquid
+                    }
+                    MobGoal::CubeMobRandomDirection => {
+                        let can_wander = self
+                            .entities
+                            .get_comp::<CubeMobState>(id)
+                            .is_none_or(|s| s.can_wander);
+                        let no_target = self
+                            .entities
+                            .get_comp::<MobCombatTarget>(id)
+                            .is_none_or(|c| c.target_entity.is_none());
+                        no_target && can_wander && (inputs.on_ground || inputs.in_liquid)
+                    }
+                    MobGoal::CubeMobKeepOnJumping => {
+                        let can_wander = self
+                            .entities
+                            .get_comp::<CubeMobState>(id)
+                            .is_none_or(|s| s.can_wander);
+                        let is_passenger = self
+                            .entities
+                            .get_comp::<MobMount>(id)
+                            .is_some_and(|m| m.vehicle_id.is_some());
+                        !is_passenger && can_wander
+                    }
                     MobGoal::Float => inputs.can_float,
                     MobGoal::ClimbPowderSnow => inputs.can_climb_snow,
                     MobGoal::SilverfishWakeUpFriends => self
@@ -2418,13 +2512,31 @@ impl ServerLevel {
             }) {
                 look.escape = None;
             }
-            let rng = rng.into_inner();
+            let mut rng_guard = rng.borrow_mut();
+            let rng = &mut **rng_guard;
             for d in definitions {
                 let started = changes.started.contains(&d.slot);
                 if !started && !changes.stopped.contains(&d.slot) {
                     continue;
                 }
                 match d.goal {
+                    MobGoal::CubeMobAttack => {
+                        if started {
+                            if let Some(mut cube) = self.entities.get_comp_mut::<CubeMobState>(id) {
+                                cube.grow_tired_timer = reduced_tick_delay(300) as i32;
+                            }
+                        } else if changes.stopped.contains(&d.slot) {
+                            if let Some(mut cube) = self.entities.get_comp_mut::<CubeMobState>(id) {
+                                cube.grow_tired_timer = 0;
+                            }
+                            if let Some(mut combat) =
+                                self.entities.get_comp_mut::<MobCombatTarget>(id)
+                            {
+                                combat.target_entity = None;
+                            }
+                            state.dropped_target = true;
+                        }
+                    }
                     MobGoal::LeapAtTarget if started => {
                         if let Some(target) = leap_target.get()
                             && let Some(mut velocity) = self.entities.get_comp_mut::<Velocity>(id)
@@ -2745,6 +2857,69 @@ impl ServerLevel {
                 MobGoal::EndermanTakeBlock if core.goal_selector.should_tick(def, full_ai) => {
                     state.enderman_take_block = true;
                 }
+                MobGoal::CubeMobAttack if core.goal_selector.should_tick(def, full_ai) => {
+                    let tid = self
+                        .entities
+                        .get_comp::<MobCombatTarget>(id)
+                        .and_then(|c| c.target_entity);
+                    if let Some(tid) = tid
+                        && let Some(tpos) = self.entities.position(tid)
+                    {
+                        let target_eye = self.target_eye(tid, tpos);
+                        let size = self.entities.get_comp::<CubeSize>(id).map_or(1, |s| s.0);
+                        let aggressive = !core.no_ai
+                            && (kind.entity_type_name() == "minecraft:magma_cube" || size > 1);
+                        if let Some(mut tf) = self.entities.get_comp_mut::<Transform>(id) {
+                            let xd = tpos.x - tf.position.x;
+                            let zd = tpos.z - tf.position.z;
+                            let yd = target_eye.y - eye.y;
+                            let sd = xd.hypot(zd);
+                            let y_rot_d = (zd.atan2(xd).to_degrees() as f32) - 90.0;
+                            let x_rot_d = -(yd.atan2(sd).to_degrees() as f32);
+                            let yaw = crate::entity::ai::rotate_towards(tf.yaw, y_rot_d, 10.0);
+                            let pitch = crate::entity::ai::rotate_towards(tf.pitch, x_rot_d, 10.0);
+                            if (yaw - tf.yaw).abs() > 0.001 || (pitch - tf.pitch).abs() > 0.001 {
+                                tf.dirty = true;
+                            }
+                            tf.yaw = yaw;
+                            tf.pitch = pitch;
+                            if let Some(mut cube) = self.entities.get_comp_mut::<CubeMobState>(id) {
+                                cube.move_y_rot = yaw;
+                                cube.move_aggressive = aggressive;
+                            }
+                        }
+                    }
+                }
+                MobGoal::CubeMobFloat if core.goal_selector.should_tick(def, full_ai) => {
+                    if rng.borrow_mut().next_f32() < 0.8
+                        && let Some(mut controls) = self.entities.get_comp_mut::<MobControls>(id)
+                    {
+                        controls.jump_control.jump();
+                    }
+                    if let Some(mut cube) = self.entities.get_comp_mut::<CubeMobState>(id) {
+                        cube.move_speed_modifier = 1.2;
+                        cube.move_operation = true;
+                    }
+                }
+                MobGoal::CubeMobRandomDirection if core.goal_selector.should_tick(def, full_ai) => {
+                    let mut r = rng.borrow_mut();
+                    if let Some(mut cube) = self.entities.get_comp_mut::<CubeMobState>(id) {
+                        cube.next_randomize_time -= 1;
+                        if cube.next_randomize_time <= 0 {
+                            cube.next_randomize_time =
+                                reduced_tick_delay(40 + r.next_u32_bounded(60)) as i32;
+                            cube.chosen_degrees = r.next_u32_bounded(360) as f32;
+                        }
+                        cube.move_y_rot = cube.chosen_degrees;
+                        cube.move_aggressive = false;
+                    }
+                }
+                MobGoal::CubeMobKeepOnJumping if core.goal_selector.should_tick(def, full_ai) => {
+                    if let Some(mut cube) = self.entities.get_comp_mut::<CubeMobState>(id) {
+                        cube.move_speed_modifier = 1.0;
+                        cube.move_operation = true;
+                    }
+                }
                 MobGoal::Float if core.goal_selector.should_tick(def, full_ai) => {
                     state.floating = true
                 }
@@ -2905,6 +3080,195 @@ impl ServerLevel {
         total_destroyed
     }
 
+    fn cube_attack_sound(&self, source_id: EntityId, target_id: EntityId) {
+        let Some(dim) = self
+            .entities
+            .get_comp::<EntityIdentity>(source_id)
+            .map(|i| i.dimension.clone())
+        else {
+            return;
+        };
+        let Some(pos) = self.entities.position(target_id) else {
+            return;
+        };
+        if let Some(sound) =
+            GameplayTables::global().sound_event_id("minecraft:entity.slime.attack")
+        {
+            let body = crate::protocol::packets::encode_sound(
+                sound,
+                0,
+                pos,
+                1.0,
+                1.0,
+                self.current_tick as i64,
+            );
+            self.broadcast_within_range_in_dimension(
+                &dim,
+                pos,
+                -1,
+                16.0 * 16.0,
+                OutboundPacket::new(ids::PLAY_CB_SOUND, body),
+            );
+        }
+    }
+
+    /// Paper `AbstractCubeMob.tick` squash/squish animation plus `playerTouch` / `push`
+    /// contact damage after this tick's physics movement.
+    fn tick_cube_post_physics(&mut self, attacks: &mut Vec<(EntityId, EntityId, f32)>) {
+        for (tf, core, state) in self
+            .entities
+            .query_mut::<(&Transform, &MobCore, &mut CubeMobState)>()
+        {
+            if !core.mob_kind.is_cube_mob() {
+                continue;
+            }
+            state.o_squish = state.squish;
+            state.squish += (state.target_squish - state.squish) * 0.5;
+            if tf.on_ground && !state.was_on_ground {
+                state.target_squish = -0.5;
+            } else if !tf.on_ground && state.was_on_ground {
+                state.target_squish = 1.0;
+            }
+            state.was_on_ground = tf.on_ground;
+            let decrease = if core.mob_kind.entity_type_name() == "minecraft:magma_cube" {
+                0.9
+            } else {
+                0.6
+            };
+            state.target_squish *= decrease;
+        }
+
+        #[derive(Clone, Copy)]
+        struct ContactTarget {
+            id: EntityId,
+            eye: Vec3,
+            box_: crate::core::Aabb,
+            iron_golem: bool,
+            player: bool,
+        }
+        let mut targets: Vec<(String, ContactTarget)> = Vec::new();
+        for (ident, tf, col, core, living, player) in self
+            .entities
+            .query::<(
+                &EntityIdentity,
+                &Transform,
+                &Collider,
+                Option<&MobCore>,
+                &LivingStats,
+                Option<&PlayerState>,
+            )>()
+            .iter()
+        {
+            if living.dead || living.health <= 0.0 {
+                continue;
+            }
+            let is_player = player.is_some();
+            let iron_golem = core.is_some_and(|c| c.mob_kind == MobKind::IronGolem);
+            if !is_player && !iron_golem {
+                continue;
+            }
+            if player
+                .is_some_and(|p| !matches!(p.game_mode, GameMode::Survival | GameMode::Adventure))
+            {
+                continue;
+            }
+            let eye = if let Some(p) = player {
+                Vec3::new(tf.position.x, tf.position.y + p.eye_height(), tf.position.z)
+            } else if let Some(c) = core {
+                let scale = col.height / c.mob_kind.dimensions().1.max(1e-6);
+                Vec3::new(
+                    tf.position.x,
+                    tf.position.y + c.mob_kind.eye_height() * scale,
+                    tf.position.z,
+                )
+            } else {
+                tf.position
+            };
+            targets.push((
+                ident.dimension.clone(),
+                ContactTarget {
+                    id: ident.id,
+                    eye,
+                    box_: col.bounding_box(tf.position),
+                    iron_golem,
+                    player: is_player,
+                },
+            ));
+        }
+        if targets.is_empty() {
+            return;
+        }
+
+        let mut cube_rows: Vec<(EntityId, String, Vec3, crate::core::Aabb, f32)> = Vec::new();
+        for (ident, tf, col, core, living, size, state) in self
+            .entities
+            .query::<(
+                &EntityIdentity,
+                &Transform,
+                &Collider,
+                &MobCore,
+                &LivingStats,
+                &CubeSize,
+                &CubeMobState,
+            )>()
+            .iter()
+        {
+            if !core.mob_kind.is_cube_mob() || living.dead || living.health <= 0.0 {
+                continue;
+            }
+            let _ = state;
+            let can_damage = !core.no_ai
+                && (core.mob_kind.entity_type_name() == "minecraft:magma_cube" || size.0 > 1);
+            if !can_damage {
+                continue;
+            }
+            let scale = col.height / core.mob_kind.dimensions().1.max(1e-6);
+            let eye = Vec3::new(
+                tf.position.x,
+                tf.position.y + core.mob_kind.eye_height() * scale,
+                tf.position.z,
+            );
+            cube_rows.push((
+                ident.id,
+                ident.dimension.clone(),
+                eye,
+                col.bounding_box(tf.position),
+                core.mob_kind.cube_effective_attack_damage(size.0),
+            ));
+        }
+        if cube_rows.is_empty() {
+            return;
+        }
+        let mut cache = OwnedDimChunkCache::new(&self.dimensions, &self.chunks);
+        for (cube_id, dim, cube_eye, cube_box, damage) in cube_rows {
+            let mount_box = self.mob_vehicle_box(cube_id);
+            for (target_dim, target) in &targets {
+                if *target_dim != dim {
+                    continue;
+                }
+                if target.player && self.level_data.difficulty == 0 {
+                    continue;
+                }
+                let in_range = if target.player {
+                    is_within_melee_attack_range(cube_box, mount_box, target.box_)
+                } else {
+                    target.iron_golem && cube_box.intersects(&target.box_)
+                };
+                if !in_range {
+                    continue;
+                }
+                if self.ai_allies(cube_id, target.id) {
+                    continue;
+                }
+                let cache = cache.for_dim(&dim);
+                if !mob_has_line_of_sight_cached(cache, cube_eye, target.eye) {
+                    continue;
+                }
+                attacks.push((cube_id, target.id, damage));
+            }
+        }
+    }
+
     /// Ticks multi-dimension modular mob AI (`GoalSelector`), 3D pathfinding, daylight burning,
     /// Creeper swell/explosion, Skeleton arrows, Enderman teleport, and Piglin gold neutrality.
     pub(super) async fn tick_mobs(&mut self) {
@@ -2946,6 +3310,7 @@ impl ServerLevel {
         let mut tadpoles = Vec::new();
         let mut puffers = Vec::new();
         let mut water_damage: Vec<EntityId> = Vec::new();
+        let mut cube_attacks: Vec<(EntityId, EntityId, f32)> = Vec::new();
         let mut enderman_teleports: Vec<(EntityId, Option<Vec3>)> = Vec::new();
         for &(mob_id, mob_handle) in &perception.active_mobs {
             let (
@@ -3058,6 +3423,8 @@ impl ServerLevel {
                 core.stroll_cooldown = core.stroll_cooldown.saturating_sub(1);
                 intent.velocity = Vec3::ZERO;
                 intent.jump = false;
+                intent.jump_velocity = None;
+                intent.lava_jump_velocity = None;
                 let burning = living.fire_ticks > 0;
                 dim_id.clone_from(&ident.dimension);
                 (
@@ -3514,10 +3881,12 @@ impl ServerLevel {
                                                         || angry_at == Some(id)
                                                         || is_universally_angry)
                                                         && (mob_kind != MobKind::Piglin || !gold)
-                                                        && (!matches!(
+                                                        && ((!matches!(
                                                             mob_kind,
                                                             MobKind::Ghast | MobKind::MagmaCube
-                                                        ) || (mob_pos.y - pos.y).abs() <= 4.0)
+                                                        ) && mob_kind.entity_type_name()
+                                                            != "minecraft:slime")
+                                                            || (mob_pos.y - pos.y).abs() <= 4.0)
                                                         && eligible(id, pos, true, drowned_bright)
                                                 },
                                             )
@@ -3942,6 +4311,8 @@ impl ServerLevel {
                         pos: mob_pos,
                         perception: &perception,
                         has_target: nearest.is_some(),
+                        in_liquid: fluid != crate::entity::physics::Fluid::Dry,
+                        on_ground,
                         holds_bow,
                         holds_trident,
                         in_water: fluid.water(),
@@ -5454,13 +5825,15 @@ impl ServerLevel {
                 .boxes(feet_state)
                 .iter()
                 .any(|b| mob_pos.y < f64::from(feet_bp.y) + b[4]);
-            if let Some((tf, nav, controls, intent, ent_vel)) =
+            if let Some((tf, nav, controls, intent, ent_vel, cube_opt, size_opt)) =
                 self.entities.query_handle_mut::<(
                     &mut Transform,
                     &MobNavigation,
                     &mut MobControls,
                     &mut MoveIntent,
                     &mut Velocity,
+                    Option<&mut CubeMobState>,
+                    Option<&CubeSize>,
                 )>(mob_handle)
             {
                 let old_yaw = tf.yaw;
@@ -5468,9 +5841,44 @@ impl ServerLevel {
                 let old_head_yaw = controls.head_yaw;
                 let old_body_yaw = controls.body_yaw;
                 let bb_width = collider.half_width * 2.0;
-                let velocity = if let Some((max_turn, hovers_in_place)) =
-                    flying_control_params(mob_kind)
-                {
+                let cube_size = size_opt.map(|s| s.0);
+                let velocity = if let (Some(cube), Some(size)) = (cube_opt, cube_size) {
+                    let yaw = crate::entity::ai::rotlerp(tf.yaw, cube.move_y_rot, 90.0);
+                    tf.yaw = yaw;
+                    controls.head_yaw = yaw;
+                    controls.body_yaw = yaw;
+                    let mut vel = Vec3::ZERO;
+                    if cube.move_operation {
+                        cube.move_operation = false;
+                        let speed = cube.move_speed_modifier * MobKind::cube_movement_speed(size);
+                        if on_ground {
+                            if cube.jump_delay <= 0 {
+                                cube.jump_delay = target_random.next_u32_bounded(20) as i32 + 10;
+                                if mob_kind.entity_type_name() == "minecraft:magma_cube" {
+                                    cube.jump_delay *= 4;
+                                }
+                                if cube.move_aggressive {
+                                    cube.jump_delay /= 3;
+                                }
+                                controls.jump_control.jump();
+                                let ground_input =
+                                    speed * speed / super::mob_physics::input_scale(true, 0.6);
+                                let rad = f64::from(yaw).to_radians();
+                                vel = Vec3::new(
+                                    -rad.sin() * ground_input,
+                                    0.0,
+                                    rad.cos() * ground_input,
+                                );
+                            } else {
+                                cube.jump_delay -= 1;
+                            }
+                        } else {
+                            let rad = f64::from(yaw).to_radians();
+                            vel = Vec3::new(-rad.sin() * speed, 0.0, rad.cos() * speed);
+                        }
+                    }
+                    vel
+                } else if let Some((max_turn, hovers_in_place)) = flying_control_params(mob_kind) {
                     let vel = controls.move_control.tick_flying(
                         mob_pos,
                         on_ground,
@@ -5569,6 +5977,12 @@ impl ServerLevel {
                 };
                 intent.velocity = velocity;
                 intent.jump = controls.jump_control.tick();
+                if mob_kind.entity_type_name() == "minecraft:magma_cube"
+                    && let Some(size) = cube_size
+                {
+                    intent.jump_velocity = Some(0.42 + f64::from(size) * 0.1);
+                    intent.lava_jump_velocity = Some(0.22 + f64::from(size) * 0.05);
+                }
                 if (tf.yaw - old_yaw).abs() > 0.01
                     || (tf.pitch - old_pitch).abs() > 0.01
                     || (controls.head_yaw - old_head_yaw).abs() > 0.01
@@ -5598,6 +6012,7 @@ impl ServerLevel {
         self.forward_mounted_mob_intents();
 
         fall_damage.extend(self.tick_mob_physics());
+        self.tick_cube_post_physics(&mut cube_attacks);
 
         (
             self.ai_work.path_searches,
@@ -5826,6 +6241,13 @@ impl ServerLevel {
                     }
                     _ => {}
                 }
+            }
+        }
+        for (source_id, target_id, dmg) in cube_attacks {
+            if self.valid_mob_attack(source_id, target_id)
+                && self.hurt(target_id, Some(source_id), DamageKind::Melee, dmg)
+            {
+                self.cube_attack_sound(source_id, target_id);
             }
         }
         for (guardian_id, target_id) in beam_attacks {
@@ -7484,6 +7906,14 @@ impl ServerLevel {
             let drowned_bright = mob_kind == MobKind::Drowned && self.is_bright_outside(&dim_id);
             let drowned_in_water = mob_kind == MobKind::Drowned
                 && self.entity_in_water(mob_id, mob_pos, dim_cache.for_dim(&dim_id));
+            let inactive_fluid = {
+                let cache = dim_cache.for_dim(&dim_id);
+                body_fluid(collider.bounding_box(mob_pos), |p| cache.get_block(p))
+            };
+            let inactive_on_ground = self
+                .entities
+                .get_comp::<Transform>(mob_id)
+                .is_some_and(|tf| tf.on_ground);
             let mut eligible = |id, pos: Vec3, check_sight: bool, require_water: bool| {
                 if self.ai_allies(mob_id, id) || !self.mob_can_attack(mob_kind, id) {
                     return false;
@@ -7524,6 +7954,8 @@ impl ServerLevel {
                         pos: mob_pos,
                         perception,
                         has_target: previous_target.is_some(),
+                        in_liquid: inactive_fluid != crate::entity::physics::Fluid::Dry,
+                        on_ground: inactive_on_ground,
                         holds_bow,
                         holds_trident,
                         in_water: drowned_in_water,
@@ -7682,10 +8114,12 @@ impl ServerLevel {
                                                     || angry_at == Some(id)
                                                     || is_universally_angry)
                                                     && (mob_kind != MobKind::Piglin || !gold)
-                                                    && (!matches!(
+                                                    && ((!matches!(
                                                         mob_kind,
                                                         MobKind::Ghast | MobKind::MagmaCube
-                                                    ) || (mob_pos.y - pos.y).abs() <= 4.0)
+                                                    ) && mob_kind.entity_type_name()
+                                                        != "minecraft:slime")
+                                                        || (mob_pos.y - pos.y).abs() <= 4.0)
                                                     && eligible(id, pos, true, drowned_bright)
                                             },
                                         )

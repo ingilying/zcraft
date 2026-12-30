@@ -11286,3 +11286,537 @@ async fn a5_enderman_matches_dedicated_paper() {
     }
     assert_eq!(expected["takes_holdable_block"], took);
 }
+
+fn cube_kind(name: &str) -> MobKind {
+    MobKind::by_name(name).unwrap()
+}
+
+async fn cube_goals_targeting_and_sizes(kind: MobKind, test_name: &str) {
+    // Idle cube goals on ground vs Paper.canWander gate.
+    let (mut level, _rx) = a4_scene().await;
+    let mob = level.spawn_mob(kind, Vec3::new(4.5, 80., 4.5)).unwrap();
+    let mut saw_random_direction = false;
+    let mut saw_keep_jumping = false;
+    for _ in 0..8 {
+        level.tick().await;
+        saw_random_direction |= level.mob_is_goal_running(mob, MobGoal::CubeMobRandomDirection);
+        saw_keep_jumping |= level.mob_is_goal_running(mob, MobGoal::CubeMobKeepOnJumping);
+    }
+    assert!(saw_keep_jumping, "{test_name}: KeepOnJumping on ground");
+    assert!(
+        saw_random_direction,
+        "{test_name}: RandomDirection on ground without target"
+    );
+    assert!(!level.mob_is_goal_running(mob, MobGoal::CubeMobAttack));
+    assert!(!level.mob_is_goal_running(mob, MobGoal::CubeMobFloat));
+    assert!(level.set_mob_cube_wander(mob, false));
+    for _ in 0..5 {
+        level.tick().await;
+    }
+    assert!(!level.mob_is_goal_running(mob, MobGoal::CubeMobKeepOnJumping));
+    assert!(!level.mob_is_goal_running(mob, MobGoal::CubeMobRandomDirection));
+    assert!(level.set_mob_cube_wander(mob, true));
+
+    // CubeMobFloat in liquid claims MOVE|JUMP over KeepOnJumping.
+    let (mut level, _rx) = a4_scene().await;
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    for x in 4..=5 {
+        for y in 80..=81 {
+            for z in 4..=5 {
+                level.set_world_block(BlockPos::new(x, y, z), water).await;
+            }
+        }
+    }
+    let mob = level.spawn_mob(kind, Vec3::new(4.5, 80., 4.5)).unwrap();
+    for _ in 0..5 {
+        level.tick().await;
+    }
+    assert!(
+        level.mob_is_goal_running(mob, MobGoal::CubeMobFloat),
+        "{test_name}: Float in liquid"
+    );
+    assert!(
+        !level.mob_is_goal_running(mob, MobGoal::CubeMobKeepOnJumping),
+        "{test_name}: Float outranks KeepOnJumping"
+    );
+
+    // Player targeting with |dy| <= 4 filter.
+    for (player_y, expected_target) in [(84.0, true), (85.0, false)] {
+        let (mut level, _rx) = a4_scene().await;
+        let stone = GameRegistries::global()
+            .block_state_id("minecraft:stone")
+            .unwrap();
+        for y in 80..=(player_y as i32 - 1) {
+            level.set_world_block(BlockPos::new(12, y, 4), stone).await;
+        }
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        assert!(level.set_entity_transform(1, Vec3::new(12.5, player_y, 4.5), None, None, true));
+        let mob = level.spawn_mob(kind, Vec3::new(8.5, 80., 4.5)).unwrap();
+        for _ in 0..120 {
+            if level.mob_target(mob) == Some(Some(1)) {
+                break;
+            }
+            level.tick().await;
+        }
+        assert_eq!(
+            level.mob_target(mob).flatten() == Some(1),
+            expected_target,
+            "{test_name}: player Y filter at player y={player_y}"
+        );
+        if expected_target {
+            assert!(level.mob_is_goal_running(mob, MobGoal::CubeMobAttack));
+        }
+    }
+
+    // Iron Golem targeting.
+    let (mut level, _rx) = a4_scene().await;
+    let mob = level.spawn_mob(kind, Vec3::new(8.5, 80., 4.5)).unwrap();
+    let golem = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(12.5, 80., 4.5))
+        .unwrap();
+    level.set_mob_no_ai(golem, true);
+    tick_until_target(&mut level, mob, golem).await;
+    assert!(
+        level.mob_is_goal_running(mob, MobGoal::CubeMobAttack),
+        "{test_name}: CubeMobAttack after golem target"
+    );
+
+    // Peaceful difficulty blocks player targeting.
+    let (mut level, _rx) = a4_scene().await;
+    level.level_data.difficulty = 0;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    assert!(level.set_entity_transform(1, Vec3::new(12.5, 80., 4.5), None, None, true));
+    let mob = level.spawn_mob(kind, Vec3::new(8.5, 80., 4.5)).unwrap();
+    for _ in 0..120 {
+        level.tick().await;
+    }
+    assert!(level.mob_target(mob).flatten().is_none());
+
+    // Size scaling health/damage/armor/collider, tiny damage rules, squish, turning and jump.
+    let (mut level, _rx) = a4_scene().await;
+    assert!(level.set_entity_transform(1, Vec3::new(40.5, 80., 28.5), None, None, true));
+    let mob = level.spawn_mob(kind, Vec3::new(4.5, 80., 4.5)).unwrap();
+    assert_eq!(level.mob_cube_size(mob), Some(1));
+    assert_eq!(level.entity_health(mob), Some(1.0));
+    assert!(level.set_mob_cube_size(mob, 3, true));
+    assert_eq!(level.mob_cube_size(mob), Some(3));
+    assert_eq!(level.entity_health(mob), Some(9.0));
+    let nbt = level.entity_to_nbt(mob).unwrap();
+    assert_eq!(nbt.get_int("Size"), Some(2));
+    let base = kind.collider_dimensions(false);
+    let col = level.entities.collider(mob).unwrap();
+    assert!((col.half_width - base.0 * 3.0).abs() < 1e-6);
+    assert!((col.height - base.1 * 3.0).abs() < 1e-6);
+
+    let golem = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(4.7, 80., 4.5))
+        .unwrap();
+    level.set_mob_no_ai(golem, true);
+    let before = level.entity_health(golem).unwrap();
+    level.tick().await;
+    let after = level.entity_health(golem).unwrap();
+    let expected_damage = if kind.entity_type_name() == "minecraft:magma_cube" {
+        5.0
+    } else {
+        3.0
+    };
+    assert!(
+        (before - after - expected_damage).abs() < 0.001,
+        "{test_name}: size-3 damage {before}->{after}"
+    );
+
+    let tiny = level.spawn_mob(kind, Vec3::new(12.5, 80., 12.5)).unwrap();
+    let g2 = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(12.7, 80., 12.5))
+        .unwrap();
+    level.set_mob_no_ai(g2, true);
+    let hp_before = level.entity_health(g2).unwrap();
+    level.tick().await;
+    let hp_after = level.entity_health(g2).unwrap();
+    let tiny_expected = if kind.entity_type_name() == "minecraft:magma_cube" {
+        3.0
+    } else {
+        0.0
+    };
+    assert!(
+        (hp_before - hp_after - tiny_expected).abs() < 0.001,
+        "{test_name}: tiny damage {hp_before}->{hp_after} (tiny={})",
+        level.mob_cube_size(tiny) == Some(1)
+    );
+
+    // Squish: grounded idle produces negative target; jumping off ground produces positive.
+    let (mut level, _rx) = a4_scene().await;
+    let mob = level.spawn_mob(kind, Vec3::new(4.5, 80., 4.5)).unwrap();
+    level.set_mob_cube_wander(mob, false);
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    let (_, squish, _) = level.mob_cube_squish(mob).unwrap();
+    assert!(squish < 0.0, "{test_name}: grounded squish {squish}");
+    level.set_mob_cube_wander(mob, true);
+    let mut jumped_positive = false;
+    let mut max_y = 80.0_f64;
+    for _ in 0..80 {
+        level.tick().await;
+        let (_, s, target) = level.mob_cube_squish(mob).unwrap();
+        if s > 0.0 || target > 0.0 {
+            jumped_positive = true;
+        }
+        max_y = max_y.max(level.entity_position(mob).unwrap().y);
+    }
+    assert!(jumped_positive, "{test_name}: airborne squish positive");
+    assert!(max_y > 80.2, "{test_name}: cube jumps vertically {max_y}");
+
+    // Turning/yaw toward player target and horizontal jump movement.
+    let (mut level, _rx) = a4_scene().await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    assert!(level.set_entity_transform(1, Vec3::new(4.5, 80., 12.5), None, None, true));
+    let mob = level.spawn_mob(kind, Vec3::new(4.5, 80., 4.5)).unwrap();
+    assert!(level.set_entity_transform(mob, Vec3::new(4.5, 80., 4.5), Some(180.0), None, true));
+    tick_until_target(&mut level, mob, 1).await;
+    let mut moved_z = false;
+    for _ in 0..160 {
+        level.tick().await;
+        if level.entity_position(mob).unwrap().z > 4.5001 {
+            moved_z = true;
+        }
+    }
+    let yaw = level.entity_transform(mob).unwrap().yaw;
+    let yaw_error = zcraft::entity::ai::wrap_degrees(yaw);
+    assert!(
+        yaw_error.abs() < 25.0,
+        "{test_name}: yaw should turn toward +Z target, got {yaw}"
+    );
+    assert!(moved_z, "{test_name}: cube jumps toward target");
+}
+
+#[tokio::test]
+async fn a5_slime_cube_goals_targeting_and_sizes() {
+    cube_goals_targeting_and_sizes(cube_kind("minecraft:slime"), "slime").await;
+}
+
+#[tokio::test]
+async fn a5_magma_cube_goals_targeting_and_sizes() {
+    cube_goals_targeting_and_sizes(cube_kind("minecraft:magma_cube"), "magma_cube").await;
+}
+
+#[tokio::test]
+async fn a5_cube_split_nbt_persistence_spawn_and_magma_rules() {
+    let slime = cube_kind("minecraft:slime");
+    let magma = cube_kind("minecraft:magma_cube");
+    let regs = GameRegistries::global();
+    let lava = regs.block_state_id("minecraft:lava").unwrap();
+    let fire = regs.block_state_id("minecraft:fire").unwrap();
+
+    // Split-on-death: child count 2..4, half size, direction offsets, y+0.5.
+    let (mut level, _rx) = a4_scene().await;
+    let parent = level.spawn_mob(slime, Vec3::new(20.5, 80., 14.5)).unwrap();
+    level.set_mob_cube_size(parent, 3, true);
+    level.set_mob_no_ai(parent, true);
+    let parent_pos = level.entity_position(parent).unwrap();
+    assert!(level.hurt(parent, None, DamageKind::Generic, 100.0));
+    assert!(!level.has_entity(parent));
+    let children = level.find_mobs_by_kind(slime);
+    assert!(
+        (2..=4).contains(&children.len()),
+        "children {}",
+        children.len()
+    );
+    let offset = 0.26 * 3.0;
+    for &child in &children {
+        assert_eq!(level.mob_cube_size(child), Some(1));
+        assert_eq!(level.entity_health(child), Some(1.0));
+        let tag = level.entity_to_nbt(child).unwrap();
+        assert_eq!(tag.get_int("Size"), Some(0));
+        let pos = level.entity_position(child).unwrap();
+        assert!((pos.y - (parent_pos.y + 0.5)).abs() < 1e-6);
+        assert!((pos.x - parent_pos.x).abs() <= offset * 0.5 + 1e-6);
+        assert!((pos.z - parent_pos.z).abs() <= offset * 0.5 + 1e-6);
+    }
+    // Size-2 parent splits to size-1 children as well; size-1 never splits.
+    let (mut level, _rx) = a4_scene().await;
+    let parent = level.spawn_mob(slime, Vec3::new(4.5, 80., 4.5)).unwrap();
+    level.set_mob_cube_size(parent, 2, true);
+    assert!(level.hurt(parent, None, DamageKind::Generic, 100.0));
+    assert!((2..=4).contains(&level.find_mobs_by_kind(slime).len()));
+    let (mut level, _rx) = a4_scene().await;
+    let tiny = level.spawn_mob(slime, Vec3::new(4.5, 80., 4.5)).unwrap();
+    assert!(level.hurt(tiny, None, DamageKind::Generic, 100.0));
+    assert!(!level.has_entity(tiny));
+    assert!(level.find_mobs_by_kind(slime).is_empty());
+
+    // NBT Size/wasOnGround/Paper.canWander/PersistenceRequired round-trip.
+    let (mut level, _rx) = a4_scene().await;
+    let cube = level.spawn_mob(slime, Vec3::new(4.5, 80., 4.5)).unwrap();
+    assert!(level.set_mob_cube_size(cube, 3, true));
+    assert!(level.set_mob_cube_wander(cube, false));
+    for _ in 0..3 {
+        level.tick().await;
+    }
+    let tag = level.entity_to_nbt(cube).unwrap();
+    assert_eq!(tag.get_int("Size"), Some(2));
+    assert_eq!(tag.get_byte("wasOnGround"), Some(1));
+    assert_eq!(tag.get_byte("Paper.canWander"), Some(0));
+    let mut persisted_tag = tag.clone();
+    persisted_tag.insert("PersistenceRequired", zcraft::nbt::NbtTag::Byte(1));
+    assert!(level.spawn_entity_from_nbt(900, &persisted_tag));
+    assert_eq!(level.mob_cube_size(900), Some(3));
+    assert_eq!(level.entity_health(900), Some(9.0));
+    let col = level.entities.collider(900).unwrap();
+    let base = slime.collider_dimensions(false);
+    assert!((col.half_width - base.0 * 3.0).abs() < 1e-6);
+    assert!((col.height - base.1 * 3.0).abs() < 1e-6);
+    for _ in 0..5 {
+        level.tick().await;
+    }
+    assert!(!level.mob_is_goal_running(900, MobGoal::CubeMobKeepOnJumping));
+    assert!(!level.mob_is_goal_running(900, MobGoal::CubeMobRandomDirection));
+    assert!(level.set_mob_cube_wander(900, true));
+    for _ in 0..3 {
+        level.tick().await;
+    }
+    assert!(level.mob_is_goal_running(900, MobGoal::CubeMobKeepOnJumping));
+    let out = level.entity_to_nbt(900).unwrap();
+    assert_eq!(out.get_int("Size"), Some(2));
+    assert_eq!(out.get_byte("PersistenceRequired"), Some(1));
+
+    // finalizeSpawn cube sizes are 1/2/4 with square health and scaled collider.
+    let (mut level, _rx) = a4_scene().await;
+    let mut base_dims = None;
+    for i in 0..24 {
+        let id = level
+            .spawn_mob_finalized_in(
+                zcraft::world::DIM_OVERWORLD,
+                slime,
+                Vec3::new(
+                    2.5 + (i % 8) as f64 * 4.0,
+                    80.,
+                    -10.5 + (i / 8) as f64 * 8.0,
+                ),
+            )
+            .unwrap();
+        let size = level.mob_cube_size(id).unwrap();
+        assert!(matches!(size, 1 | 2 | 4), "spawn size {size}");
+        assert_eq!(level.entity_health(id), Some((size as f32) * (size as f32)));
+        let base = slime.collider_dimensions(false);
+        base_dims.get_or_insert(base);
+        let col = level.entities.collider(id).unwrap();
+        assert!((col.height - base.1 * f64::from(size)).abs() < 1e-6);
+    }
+    base_dims.unwrap();
+
+    // Magma jump boost, lava jump velocity/buoyancy, fire/fall immunity.
+    let (mut level, _rx) = a4_scene().await;
+    let magma_id = level.spawn_mob(magma, Vec3::new(4.5, 80., 4.5)).unwrap();
+    assert!(level.set_mob_cube_size(magma_id, 3, true));
+    let mut max_vy: f64 = 0.0;
+    for _ in 0..20 {
+        level.tick().await;
+        max_vy = max_vy.max(level.entity_velocity(magma_id).unwrap().y);
+    }
+    assert!(max_vy > 0.5, "magma size-3 jump boost velocity {max_vy}");
+
+    let (mut level, _rx) = a4_scene().await;
+    for x in 20..=24 {
+        for y in 80..=82 {
+            for z in 24..=28 {
+                level.set_world_block(BlockPos::new(x, y, z), lava).await;
+            }
+        }
+    }
+    let magma_id = level.spawn_mob(magma, Vec3::new(22.5, 80., 26.5)).unwrap();
+    assert!(level.set_mob_cube_size(magma_id, 3, true));
+    let mut max_y = 80.0_f64;
+    for _ in 0..60 {
+        level.tick().await;
+        max_y = max_y.max(level.entity_position(magma_id).unwrap().y);
+    }
+    assert!(max_y > 80.25, "magma lava buoyancy max_y {max_y}");
+    assert_eq!(level.entity_health(magma_id), Some(9.0));
+
+    // Fire block: magma ignores fire, slime burns.
+    let (mut level, _rx) = a4_scene().await;
+    level.set_world_block(BlockPos::new(4, 80, 4), fire).await;
+    level.set_world_block(BlockPos::new(8, 80, 4), fire).await;
+    let magma_id = level.spawn_mob(magma, Vec3::new(4.5, 80., 4.5)).unwrap();
+    let slime_id = level.spawn_mob(slime, Vec3::new(8.5, 80., 4.5)).unwrap();
+    assert!(level.set_mob_cube_size(slime_id, 3, true));
+    for _ in 0..15 {
+        level.tick().await;
+    }
+    assert_eq!(level.entity_health(magma_id), Some(1.0));
+    assert_eq!(level.entity_living(magma_id).unwrap().fire_ticks, 0);
+    assert!(level.entity_health(slime_id).unwrap() < 9.0);
+    assert!(level.entity_living(slime_id).unwrap().fire_ticks > 0);
+}
+
+#[tokio::test]
+async fn a5_cubes_match_dedicated_paper() {
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a5_cubes.json"), &["--cubes"]);
+    let expected = &frames[0];
+    let slime = cube_kind("minecraft:slime");
+    let magma = cube_kind("minecraft:magma_cube");
+    let regs = GameRegistries::global();
+    let lava = regs.block_state_id("minecraft:lava").unwrap();
+
+    // Part 1: size health + Size NBT.
+    let (mut level, _rx) = a4_scene().await;
+    let s3 = level.spawn_mob(slime, Vec3::new(4.5, 80., 4.5)).unwrap();
+    level.set_mob_no_ai(s3, true);
+    level.set_mob_cube_size(s3, 3, true);
+    let s1 = level.spawn_mob(slime, Vec3::new(8.5, 80., 4.5)).unwrap();
+    level.set_mob_no_ai(s1, true);
+    let m3 = level.spawn_mob(magma, Vec3::new(12.5, 80., 4.5)).unwrap();
+    level.set_mob_no_ai(m3, true);
+    level.set_mob_cube_size(m3, 3, true);
+    level.tick().await;
+    assert_eq!(
+        expected["size_health"],
+        level.entity_health(s3) == Some(9.0)
+            && level.entity_health(s1) == Some(1.0)
+            && level.entity_health(m3) == Some(9.0)
+    );
+    assert_eq!(
+        expected["nbt_sizes"],
+        level.entity_to_nbt(s3).unwrap().get_int("Size") == Some(2)
+            && level.entity_to_nbt(s1).unwrap().get_int("Size") == Some(0)
+            && level.entity_to_nbt(m3).unwrap().get_int("Size") == Some(2)
+    );
+
+    // Part 2: Iron Golem targeting/contact damage; tiny slime spares, tiny magma hits.
+    let (mut level, _rx) = a4_scene().await;
+    let _s_hit = level.spawn_mob(slime, Vec3::new(4.5, 80., 4.5)).unwrap();
+    level.set_mob_cube_size(_s_hit, 3, true);
+    let g_s = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(5.0, 80., 4.5))
+        .unwrap();
+    level.set_mob_no_ai(g_s, true);
+    let _s_tiny = level.spawn_mob(slime, Vec3::new(4.5, 80., 9.5)).unwrap();
+    let g_tiny = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(5.0, 80., 9.5))
+        .unwrap();
+    level.set_mob_no_ai(g_tiny, true);
+    let _m_tiny = level.spawn_mob(magma, Vec3::new(4.5, 80., 14.5)).unwrap();
+    let g_m = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(5.0, 80., 14.5))
+        .unwrap();
+    level.set_mob_no_ai(g_m, true);
+    for _ in 0..40 {
+        level.tick().await;
+    }
+    assert_eq!(
+        expected["slime_hits_golem"],
+        level.entity_health(g_s) < Some(100.0)
+    );
+    assert_eq!(
+        expected["tiny_slime_spares_golem"],
+        level.entity_health(g_tiny) == Some(100.0)
+    );
+    assert_eq!(
+        expected["magma_hits_golem"],
+        level.entity_health(g_m) < Some(100.0)
+    );
+
+    // Part 3: split on death.
+    let (mut level, _rx) = a4_scene().await;
+    let parent = level.spawn_mob(slime, Vec3::new(20.5, 80., 14.5)).unwrap();
+    level.set_mob_no_ai(parent, true);
+    level.set_mob_cube_size(parent, 3, true);
+    level.tick().await;
+    level.hurt(parent, None, DamageKind::Generic, 100.0);
+    for _ in 0..25 {
+        level.tick().await;
+    }
+    let children = level.find_mobs_by_kind(slime);
+    let size0 = children
+        .iter()
+        .filter(|&&id| level.entity_to_nbt(id).unwrap().get_int("Size") == Some(0))
+        .count();
+    let size2 = children
+        .iter()
+        .filter(|&&id| level.entity_to_nbt(id).unwrap().get_int("Size") == Some(2))
+        .count();
+    assert_eq!(
+        expected["split_ok"],
+        (2..=4).contains(&children.len()) && size0 == children.len() && size2 == 0
+    );
+
+    // Part 4a: fall immunity.
+    let (mut level, _rx) = a4_scene().await;
+    let m_fall = level.spawn_mob(magma, Vec3::new(4.5, 90., 20.5)).unwrap();
+    let s_fall = level.spawn_mob(slime, Vec3::new(10.5, 90., 20.5)).unwrap();
+    for _ in 0..80 {
+        level.tick().await;
+    }
+    assert_eq!(
+        expected["magma_fall_immune"],
+        level.entity_health(m_fall) == Some(1.0)
+    );
+    assert_eq!(
+        expected["slime_fall_hurt"],
+        level.entity_health(s_fall).is_none_or(|hp| hp < 1.0)
+    );
+
+    // Part 4b: lava immunity / burn.
+    let (mut level, _rx) = a4_scene().await;
+    for x in 14..=18 {
+        for y in 80..=83 {
+            for z in 24..=28 {
+                level.set_world_block(BlockPos::new(x, y, z), lava).await;
+            }
+        }
+    }
+    for x in 30..=33 {
+        for y in 80..=82 {
+            for z in 24..=29 {
+                level.set_world_block(BlockPos::new(x, y, z), lava).await;
+            }
+        }
+    }
+    let m_lava = level.spawn_mob(magma, Vec3::new(16.5, 80., 26.5)).unwrap();
+    let s_lava = level.spawn_mob(slime, Vec3::new(31.5, 80., 26.5)).unwrap();
+    level.set_mob_no_ai(m_lava, true);
+    level.set_mob_no_ai(s_lava, true);
+    level.set_mob_cube_size(m_lava, 3, true);
+    level.set_mob_cube_size(s_lava, 3, true);
+    for _ in 0..40 {
+        level.tick().await;
+    }
+    assert_eq!(
+        expected["magma_lava_immune"],
+        level.entity_health(m_lava) == Some(9.0)
+    );
+    assert_eq!(
+        expected["slime_lava_hurt"],
+        level.entity_health(s_lava).is_none_or(|hp| hp < 9.0)
+    );
+
+    // Part 4c: magma lava buoyancy.
+    let (mut level, _rx) = a4_scene().await;
+    for x in 20..=24 {
+        for y in 80..=82 {
+            for z in 24..=28 {
+                level.set_world_block(BlockPos::new(x, y, z), lava).await;
+            }
+        }
+    }
+    let m_float = level.spawn_mob(magma, Vec3::new(22.5, 80., 26.5)).unwrap();
+    let mut max_y = 80.0_f64;
+    for _ in 0..80 {
+        level.tick().await;
+        max_y = max_y.max(level.entity_position(m_float).unwrap().y);
+    }
+    assert_eq!(expected["magma_lava_buoyant"], max_y > 80.25);
+    assert_eq!(
+        expected["magma_lava_buoyant_hp"],
+        level.entity_health(m_float) == Some(1.0)
+    );
+}

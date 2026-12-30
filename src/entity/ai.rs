@@ -319,6 +319,49 @@ impl MobKind {
         self.category() == MobCategory::Monster
     }
 
+    /// Slimes and magma cubes share AbstractCubeMob goals and mechanics.
+    pub fn is_cube_mob(self) -> bool {
+        matches!(
+            self.entity_type_name(),
+            "minecraft:slime" | "minecraft:magma_cube"
+        )
+    }
+
+    /// Paper `AbstractCubeMob.setSize`: health attribute `actualSize * actualSize`.
+    pub fn cube_max_health(size: u8) -> f32 {
+        let size = f32::from(size);
+        size * size
+    }
+
+    /// Paper `AbstractCubeMob.setSize`: movement speed `0.2 + 0.1 * actualSize`.
+    pub fn cube_movement_speed(size: u8) -> f64 {
+        0.2 + 0.1 * f64::from(size)
+    }
+
+    /// Paper `Slime`/`MagmaCube.setSize` attack damage before `getAttackDamage`.
+    pub fn cube_attack_damage(self, size: u8) -> f32 {
+        f32::from(size)
+    }
+
+    /// Paper `MagmaCube.getAttackDamage`: base attack damage plus 2.
+    pub fn cube_effective_attack_damage(self, size: u8) -> f32 {
+        self.cube_attack_damage(size)
+            + if self.entity_type_name() == "minecraft:magma_cube" {
+                2.0
+            } else {
+                0.0
+            }
+    }
+
+    /// Paper `MagmaCube.setSize`: armor attribute `actualSize * 3`.
+    pub fn cube_armor(self, size: u8) -> f32 {
+        if self.entity_type_name() == "minecraft:magma_cube" {
+            f32::from(size) * 3.0
+        } else {
+            0.0
+        }
+    }
+
     /// Base FOLLOW_RANGE from DefaultAttributes and the species' attribute builder.
     pub fn follow_range(self) -> f64 {
         Self::base_follow_range(self.entity_type_name())
@@ -795,6 +838,10 @@ pub enum MobGoal {
     #[default]
     RandomStroll,
     Float,
+    CubeMobAttack,
+    CubeMobFloat,
+    CubeMobRandomDirection,
+    CubeMobKeepOnJumping,
     ClimbPowderSnow,
     SilverfishWakeUpFriends,
     SilverfishMergeWithStone,
@@ -837,6 +884,8 @@ impl MobGoal {
                 | Self::AttackTurtleEgg
                 | Self::RandomLookAround
                 | Self::Float
+                | Self::CubeMobAttack
+                | Self::CubeMobFloat
                 | Self::ClimbPowderSnow
                 | Self::MeleeChase
                 | Self::RangedBow
@@ -887,6 +936,8 @@ pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
         MobGoal::RandomLookAround => GOAL_MOVE | GOAL_LOOK,
         MobGoal::EatBlock => GOAL_MOVE | GOAL_LOOK | GOAL_JUMP,
         MobGoal::Float | MobGoal::ClimbPowderSnow => GOAL_JUMP,
+        MobGoal::CubeMobAttack | MobGoal::CubeMobRandomDirection => GOAL_LOOK,
+        MobGoal::CubeMobFloat | MobGoal::CubeMobKeepOnJumping => GOAL_MOVE | GOAL_JUMP,
         MobGoal::SilverfishWakeUpFriends => 0,
         MobGoal::SilverfishMergeWithStone => GOAL_MOVE,
         MobGoal::DrownedGoToWater => GOAL_MOVE,
@@ -954,6 +1005,10 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
         MobGoal::RandomLookAround => 7,
         MobGoal::EatBlock => 5,
         MobGoal::Float => 0,
+        MobGoal::CubeMobFloat => 1,
+        MobGoal::CubeMobAttack => 2,
+        MobGoal::CubeMobRandomDirection => 4,
+        MobGoal::CubeMobKeepOnJumping => 5,
         MobGoal::ClimbPowderSnow => 1,
         MobGoal::SilverfishWakeUpFriends => 3,
         MobGoal::SilverfishMergeWithStone => 5,
@@ -1325,7 +1380,10 @@ impl TargetGoal {
         const GHAST_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(MobKind::Ghast);
         const MAGMA_CUBE_PLAYER: GoalDefinition<TargetGoal> =
             Nearest(Player).register(MobKind::MagmaCube);
+        const CUBE_GOLEM: GoalDefinition<TargetGoal> =
+            Nearest(IronGolem).register(MobKind::MagmaCube);
         const SLIME_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(SLIME);
+        const SLIME_GOLEM: GoalDefinition<TargetGoal> = Nearest(IronGolem).register(SLIME);
         const RAVAGER_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(RAVAGER);
         const VEX_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(VEX);
         const WITCH_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(MobKind::Witch);
@@ -1402,8 +1460,8 @@ impl TargetGoal {
         const PHANTOM_TABLE: [GoalDefinition<TargetGoal>; 1] =
             TargetGoal::with_slots([PHANTOM_PLAYER]);
         const GHAST_TABLE: [GoalDefinition<TargetGoal>; 1] = TargetGoal::with_slots([GHAST_PLAYER]);
-        const MAGMA_CUBE_TABLE: [GoalDefinition<TargetGoal>; 1] =
-            TargetGoal::with_slots([MAGMA_CUBE_PLAYER]);
+        const MAGMA_CUBE_TABLE: [GoalDefinition<TargetGoal>; 2] =
+            TargetGoal::with_slots([MAGMA_CUBE_PLAYER, CUBE_GOLEM]);
         const WITCH_TABLE: [GoalDefinition<TargetGoal>; 1] = TargetGoal::with_slots([WITCH_PLAYER]);
         const WOLF_TABLE: [GoalDefinition<TargetGoal>; 5] = TargetGoal::with_slots([
             WOLF_DEFEND,
@@ -1416,7 +1474,8 @@ impl TargetGoal {
             TargetGoal::with_slots([BEE_HURT, BEE_PLAYER, BEE_RESET_ANGER]);
         const POLAR_BEAR_TABLE: [GoalDefinition<TargetGoal>; 3] =
             TargetGoal::with_slots([POLAR_BEAR_HURT, POLAR_BEAR_PLAYER, POLAR_BEAR_RESET_ANGER]);
-        const SLIME_TABLE: [GoalDefinition<TargetGoal>; 1] = TargetGoal::with_slots([SLIME_PLAYER]);
+        const SLIME_TABLE: [GoalDefinition<TargetGoal>; 2] =
+            TargetGoal::with_slots([SLIME_PLAYER, SLIME_GOLEM]);
         const RAVAGER_TABLE: [GoalDefinition<TargetGoal>; 1] =
             TargetGoal::with_slots([RAVAGER_PLAYER]);
         const VEX_TABLE: [GoalDefinition<TargetGoal>; 1] = TargetGoal::with_slots([VEX_PLAYER]);
@@ -1741,6 +1800,12 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::RandomStroll,
             MobGoal::BreakDoor,
         ],
+        MobKind::Generic(_) if kind.entity_type_name() == "minecraft:slime" => &[
+            MobGoal::CubeMobFloat,
+            MobGoal::CubeMobAttack,
+            MobGoal::CubeMobRandomDirection,
+            MobGoal::CubeMobKeepOnJumping,
+        ],
         MobKind::Generic(_) if kind.is_hostile() && kind.attack_damage() > 0.0 => {
             &[MobGoal::MeleeChase, MobGoal::RandomStroll]
         }
@@ -1805,9 +1870,13 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::RandomStroll,
             MobGoal::BreakDoor,
         ],
-        MobKind::MagmaCube | MobKind::Guardian | MobKind::Phantom => {
-            &[MobGoal::MeleeChase, MobGoal::RandomStroll]
-        }
+        MobKind::MagmaCube => &[
+            MobGoal::CubeMobFloat,
+            MobGoal::CubeMobAttack,
+            MobGoal::CubeMobRandomDirection,
+            MobGoal::CubeMobKeepOnJumping,
+        ],
+        MobKind::Guardian | MobKind::Phantom => &[MobGoal::MeleeChase, MobGoal::RandomStroll],
         MobKind::Ghast | MobKind::Witch | MobKind::Illusioner => {
             &[MobGoal::RangedBow, MobGoal::RandomStroll]
         }
@@ -3446,6 +3515,10 @@ mod tests {
             MobGoal::EatBlock => "EatBlock",
 
             MobGoal::Float => "Float",
+            MobGoal::CubeMobAttack => "CubeMobAttack",
+            MobGoal::CubeMobFloat => "CubeMobFloat",
+            MobGoal::CubeMobRandomDirection => "CubeMobRandomDirection",
+            MobGoal::CubeMobKeepOnJumping => "CubeMobKeepOnJumping",
             MobGoal::ClimbPowderSnow => "ClimbPowderSnow",
             MobGoal::SilverfishWakeUpFriends => "SilverfishWakeUpFriends",
             MobGoal::SilverfishMergeWithStone => "SilverfishMergeWithStone",
@@ -3488,6 +3561,10 @@ mod tests {
             MobGoal::RandomLookAround,
             MobGoal::EatBlock,
             MobGoal::Float,
+            MobGoal::CubeMobAttack,
+            MobGoal::CubeMobFloat,
+            MobGoal::CubeMobRandomDirection,
+            MobGoal::CubeMobKeepOnJumping,
             MobGoal::ClimbPowderSnow,
             MobGoal::SilverfishWakeUpFriends,
             MobGoal::SilverfishMergeWithStone,

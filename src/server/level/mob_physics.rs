@@ -400,9 +400,14 @@ fn step_mob_inner(
         NavigationKind::Ground | NavigationKind::Amphibious | NavigationKind::Climber => {
             if let Fluid::Lava(depth) | Fluid::Water(depth) = fluid {
                 let shallow = depth <= jump_threshold;
+                let jump_velocity = move_intent.jump_velocity.unwrap_or(JUMP_VELOCITY);
                 if move_intent.jump {
                     if shallow && tf.on_ground {
-                        vel.y = vel.y.max(JUMP_VELOCITY);
+                        vel.y = vel.y.max(jump_velocity);
+                    } else if matches!(fluid, Fluid::Lava(_))
+                        && let Some(lava_jump) = move_intent.lava_jump_velocity
+                    {
+                        vel.y = lava_jump;
                     } else {
                         vel.y += f64::from(0.04_f32);
                     }
@@ -463,7 +468,8 @@ fn step_mob_inner(
                 if move_intent.jump && tf.on_ground {
                     let honey = contact::surface(old_pos, true, |p| cache.get_block(p))
                         == "minecraft:honey_block";
-                    vel.y = vel.y.max(JUMP_VELOCITY * if honey { 0.5 } else { 1. });
+                    let jump_velocity = move_intent.jump_velocity.unwrap_or(JUMP_VELOCITY);
+                    vel.y = vel.y.max(jump_velocity * if honey { 0.5 } else { 1. });
                 }
                 PostMoveMode::Land { friction }
             }
@@ -934,6 +940,7 @@ mod tests {
                 MoveIntent {
                     jump: tick == 0,
                     velocity: Vec3::ZERO,
+                    ..MoveIntent::default()
                 },
                 &[],
                 None,
@@ -977,6 +984,7 @@ mod tests {
         let intent = MoveIntent {
             velocity: Vec3::new(f64::NAN, 0., 0.),
             jump: false,
+            ..MoveIntent::default()
         };
         step_mob(
             &mut cache,
@@ -1171,6 +1179,7 @@ mod tests {
         let drive = MoveIntent {
             velocity: Vec3::new(1., 0., 0.),
             jump: false,
+            ..MoveIntent::default()
         };
         let ice_start = run(&mut cache, ice, 0, drive, 1);
         let stone_start = run(&mut cache, stone, 0, drive, 1);
@@ -1210,6 +1219,7 @@ mod tests {
             MoveIntent {
                 velocity: Vec3::ZERO,
                 jump: true,
+                ..MoveIntent::default()
             },
             1,
         );

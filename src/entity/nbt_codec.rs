@@ -9,7 +9,9 @@ use uuid::Uuid;
 use crate::core::{BlockPos, GameRegistries, Vec3};
 use crate::nbt::{NbtCompound, NbtTag};
 
-use super::components::{ArmadilloState, BoggedState, CubeSize, EndermiteState, HeadEquipment};
+use super::components::{
+    ArmadilloState, BoggedState, CubeMobState, CubeSize, EndermiteState, HeadEquipment,
+};
 use super::{
     Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind, HandEquipment,
     ItemBundle, ItemEntityData, ItemStack, LivingStats, MobCombatTarget, MobCore, MobKind,
@@ -222,6 +224,10 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
     if let Some(size) = entity.get::<&CubeSize>() {
         tag.insert("Size", NbtTag::Int(i32::from(size.0) - 1));
     }
+    if let Some(state) = entity.get::<&CubeMobState>() {
+        tag.insert("wasOnGround", NbtTag::Byte(i8::from(state.was_on_ground)));
+        tag.insert("Paper.canWander", NbtTag::Byte(i8::from(state.can_wander)));
+    }
     if let Some(dragon) = entity.get::<&super::DragonState>() {
         tag.insert("DragonPhase", NbtTag::Int(dragon.phase as i32));
     }
@@ -375,6 +381,10 @@ pub fn entity_from_nbt_at(
             living.max_health = (scale * scale) as f32;
             living.health = living.max_health;
         }
+    }
+    if let Some(state) = out.get_mut::<&mut CubeMobState>() {
+        state.was_on_ground = tag.get_byte("wasOnGround").unwrap_or(0) != 0;
+        state.can_wander = tag.get_byte("Paper.canWander") != Some(0);
     }
     if let Some(tf) = out.get_mut::<&mut Transform>() {
         tf.yaw = yaw;

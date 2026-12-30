@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use crate::core::{Aabb, BlockPos, ChunkPos, GameRegistries, Vec3};
+use crate::core::{Aabb, BlockPos, ChunkPos, GameRegistries, TagRegistry, Vec3};
 use crate::entity::{
     Collider, EntityId, EntityIdentity, GameMode, LivingStats, MobCore, MobKind, PlayerState,
     Transform,
@@ -11,10 +11,11 @@ use crate::entity::{
 use crate::world::noise::Xoroshiro128PlusPlus;
 use crate::world::{
     BlockCollisionTable, BlockLightTable, ChunkManager, DIM_OVERWORLD, DespawnDecision,
-    MobCategory, can_creature_spawn, can_monster_spawn, evaluate_despawn_sphere,
+    MobCategory, can_creature_spawn, can_monster_spawn, effective_sky_light,
+    evaluate_despawn_sphere, is_slime_chunk,
 };
 
-use super::ServerLevel;
+use super::{ServerLevel, SlimeSpawnConfig};
 
 const MIN_SPAWN_DIST_SQ: f64 = 24.0 * 24.0;
 const MAX_SPAWN_DIST_SQ: f64 = 128.0 * 128.0;
@@ -133,6 +134,9 @@ impl ServerLevel {
         );
 
         for (dim_id, player_positions) in players_by_dim {
+            if category == MobCategory::Monster && self.level_data.difficulty == 0 {
+                continue;
+            }
             let Some(chunks) = self.dimensions.get(&dim_id).map(|d| d.chunks.clone()) else {
                 continue;
             };
@@ -170,6 +174,13 @@ impl ServerLevel {
                 category,
                 day_time: self.day_time,
                 world_spawn: (dim_id == DIM_OVERWORLD).then(|| self.overworld_spawn_pos()),
+                is_overworld: dim_id == DIM_OVERWORLD,
+                difficulty: self.level_data.difficulty,
+                seed: self.level_data.seed,
+                slime_spawn: self
+                    .dimensions
+                    .get(&dim_id)
+                    .map_or_else(SlimeSpawnConfig::default, |d| d.runtime.slime_spawn),
             };
             let mut occupied: Vec<Aabb> = self
                 .entities
@@ -189,13 +200,13 @@ impl ServerLevel {
                 let Some(mut pos) = area.start(cpos, &mut rng) else {
                     continue;
                 };
-                let Some((biome, structures)) = area.site(pos) else {
+                let Some(site) = area.site(pos) else {
                     continue;
                 };
-                let refs: Vec<_> = structures.iter().map(String::as_str).collect();
+                let refs: Vec<_> = site.structures.iter().map(String::as_str).collect();
                 let Some(entry) = self
                     .spawn_table
-                    .pick_spawn(biome, &refs, category, &mut rng)
+                    .pick_spawn(site.biome, &refs, category, &mut rng)
                     .cloned()
                 else {
                     continue;
@@ -203,6 +214,9 @@ impl ServerLevel {
                 let Some(kind) = MobKind::from_name(&entry.entity_type) else {
                     continue;
                 };
+                if !area.kind_spawn_allowed(kind, &site, pos, &mut rng) {
+                    continue;
+                }
                 let (half_width, height) = kind.spawn_dimensions();
                 let collider = Collider::new(half_width, height);
                 let count_span = entry.max_count.saturating_sub(entry.min_count) + 1;
@@ -214,14 +228,15 @@ impl ServerLevel {
                         let mut step =
                             || rng.next_u32_bounded(6) as i32 - rng.next_u32_bounded(6) as i32;
                         pos = pos.offset(step(), 0, step());
-                        let Some((biome, structures)) = area.site(pos) else {
+                        let Some(site) = area.site(pos) else {
                             continue;
                         };
-                        let refs: Vec<_> = structures.iter().map(String::as_str).collect();
+                        let refs: Vec<_> = site.structures.iter().map(String::as_str).collect();
                         if !self
                             .spawn_table
-                            .spawn_entries(biome, &refs, category)
+                            .spawn_entries(site.biome, &refs, category)
                             .contains(&entry)
+                            || !area.kind_spawn_allowed(kind, &site, pos, &mut rng)
                         {
                             continue;
                         }
@@ -276,12 +291,24 @@ fn spawn_center(pos: BlockPos) -> Vec3 {
     )
 }
 
+struct SpawnSite {
+    biome: u32,
+    structures: Vec<String>,
+    below_state: u32,
+    block_light: u8,
+    sky_light: u8,
+}
+
 struct SpawnArea<'a> {
     chunks: &'a ChunkManager,
     players: &'a [Vec3],
     category: MobCategory,
     day_time: i64,
     world_spawn: Option<Vec3>,
+    is_overworld: bool,
+    difficulty: u8,
+    seed: i64,
+    slime_spawn: SlimeSpawnConfig,
 }
 
 impl SpawnArea<'_> {
@@ -322,8 +349,7 @@ impl SpawnArea<'_> {
         ))
     }
 
-    fn site(&self, wpos: BlockPos) -> Option<(u32, Vec<String>)> {
-        let category = self.category;
+    fn site(&self, wpos: BlockPos) -> Option<SpawnSite> {
         let chunks = self.chunks;
         let center = spawn_center(wpos);
         let nearest = self
@@ -412,27 +438,85 @@ impl SpawnArea<'_> {
                 }
             }
         }
-        // Light & surface gate
-        let light_ok = match category {
+        Some(SpawnSite {
+            biome: biome_id,
+            structures: active_structs,
+            below_state,
+            block_light,
+            sky_light,
+        })
+    }
+
+    /// Paper per-species `checkSpawnRules` plus the category's light gate.
+    fn kind_spawn_allowed(
+        &self,
+        kind: MobKind,
+        site: &SpawnSite,
+        pos: BlockPos,
+        rng: &mut Xoroshiro128PlusPlus,
+    ) -> bool {
+        if self.difficulty == 0 && (self.category == MobCategory::Monster || kind.is_cube_mob()) {
+            return false;
+        }
+        if kind.entity_type_name() == "minecraft:slime" {
+            return self.slime_spawn_allowed(site, pos, rng);
+        }
+        match self.category {
             MobCategory::Monster => can_monster_spawn(
-                block_light,
-                sky_light,
+                site.block_light,
+                site.sky_light,
                 self.day_time,
-                self.world_spawn.is_some(),
+                self.is_overworld,
             ),
             MobCategory::Creature => {
                 let ground_name = GameRegistries::global()
-                    .block_name_from_state(below_state)
+                    .block_name_from_state(site.below_state)
                     .unwrap_or_default();
-                can_creature_spawn(&ground_name, sky_light)
+                can_creature_spawn(&ground_name, site.sky_light)
             }
             _ => true,
-        };
-        if !light_ok {
-            return None;
         }
+    }
 
-        Some((biome_id, active_structs))
+    /// Paper `Slime.checkSlimeSpawnRules` with Paper surface height, slime chunk,
+    /// Spigot slime seed, and moon-phase surface chance config.
+    fn slime_spawn_allowed(
+        &self,
+        site: &SpawnSite,
+        pos: BlockPos,
+        rng: &mut Xoroshiro128PlusPlus,
+    ) -> bool {
+        if self.difficulty == 0 {
+            return false;
+        }
+        let cfg = self.slime_spawn;
+        let biome_name = GameRegistries::global()
+            .biome_name(site.biome)
+            .unwrap_or_default();
+        let y = f64::from(pos.y);
+        if TagRegistry::global().has_tag(
+            "worldgen/biome",
+            "minecraft:allows_surface_slime_spawns",
+            &biome_name,
+        ) && y > f64::from(cfg.surface_min_y)
+            && y < f64::from(cfg.surface_max_y)
+        {
+            let phase = self.day_time.div_euclid(24_000).rem_euclid(8) as usize;
+            const MOON_BRIGHTNESS: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
+            let chance = MOON_BRIGHTNESS[phase] * 0.5;
+            let max_local_brightness = site
+                .block_light
+                .max(effective_sky_light(site.sky_light, self.day_time));
+            if rng.next_f32() < chance
+                && i32::from(max_local_brightness) <= rng.next_u32_bounded(8) as i32
+            {
+                return true;
+            }
+        }
+        let cpos = pos.chunk_pos();
+        let slime_chunk =
+            cfg.all_chunks_are_slime_chunks || is_slime_chunk(cpos.x, cpos.z, self.seed, cfg.seed);
+        rng.next_u32_bounded(10) == 0 && slime_chunk && y < f64::from(cfg.chunk_max_y)
     }
 
     // Wide or tall mobs can hit blocks outside the two-block center column; test the
@@ -470,6 +554,98 @@ mod tests {
     use std::sync::Arc;
 
     #[tokio::test]
+    async fn slime_spawn_rules_follow_paper_config_difficulty_and_heights() {
+        let chunks = ChunkManager::in_memory(Arc::new(SuperflatGenerator::default()));
+        let regs = GameRegistries::global();
+        let swamp = regs.biome_id("minecraft:swamp").unwrap();
+        let plains = regs.biome_id("minecraft:plains").unwrap();
+        let dirt = regs.block_state_id("minecraft:dirt").unwrap();
+        let slime = MobKind::by_name("minecraft:slime").unwrap();
+        let magma = MobKind::by_name("minecraft:magma_cube").unwrap();
+        let area = SpawnArea {
+            chunks: &chunks,
+            players: &[],
+            category: MobCategory::Monster,
+            day_time: 18000,
+            world_spawn: None,
+            is_overworld: true,
+            difficulty: 2,
+            seed: 42,
+            slime_spawn: SlimeSpawnConfig {
+                all_chunks_are_slime_chunks: false,
+                seed: 987_234_911,
+                surface_min_y: 50,
+                surface_max_y: 70,
+                chunk_max_y: 40,
+            },
+        };
+        let site = |biome, block_light, sky_light| SpawnSite {
+            biome,
+            structures: Vec::new(),
+            below_state: dirt,
+            block_light,
+            sky_light,
+        };
+        let any_allowed = |area: &SpawnArea<'_>, site: &SpawnSite, pos: BlockPos| {
+            (0..500).any(|seed| {
+                let mut rng = Xoroshiro128PlusPlus::from_seed(seed);
+                area.kind_spawn_allowed(slime, site, pos, &mut rng)
+            })
+        };
+        let swamp_night = site(swamp, 0, 15);
+        let plains_night = site(plains, 0, 15);
+        // Surface swamp slimes can roll in the configured Y band at night.
+        assert!(any_allowed(&area, &swamp_night, BlockPos::new(8, 60, 8)));
+        assert!(!any_allowed(&area, &swamp_night, BlockPos::new(8, 50, 8)));
+        assert!(!any_allowed(&area, &swamp_night, BlockPos::new(8, 70, 8)));
+        // Plains above chunk height cannot surface-spawn.
+        assert!(!any_allowed(&area, &plains_night, BlockPos::new(8, 60, 8)));
+        // Chunk spawns require all-chunks config and Y < maximum.
+        let dark_plains = site(plains, 0, 0);
+        assert!(!any_allowed(&area, &dark_plains, BlockPos::new(8, 30, 8)));
+        let mut all_chunks = area.slime_spawn;
+        all_chunks.all_chunks_are_slime_chunks = true;
+        let mut area_all = area;
+        area_all.slime_spawn = all_chunks;
+        assert!(any_allowed(
+            &area_all,
+            &dark_plains,
+            BlockPos::new(8, 30, 8)
+        ));
+        assert!(!any_allowed(
+            &area_all,
+            &dark_plains,
+            BlockPos::new(8, 40, 8)
+        ));
+        // Difficulty PEACEFUL blocks cube spawn rules.
+        area_all.difficulty = 0;
+        assert!(!any_allowed(
+            &area_all,
+            &swamp_night,
+            BlockPos::new(8, 60, 8)
+        ));
+        assert!(!any_allowed(
+            &area_all,
+            &dark_plains,
+            BlockPos::new(8, 30, 8)
+        ));
+        let mut magma_rng = Xoroshiro128PlusPlus::from_seed(7);
+        assert!(!area_all.kind_spawn_allowed(
+            magma,
+            &dark_plains,
+            BlockPos::new(8, 30, 8),
+            &mut magma_rng
+        ));
+        area_all.difficulty = 2;
+        assert!(area_all.kind_spawn_allowed(
+            magma,
+            &dark_plains,
+            BlockPos::new(8, 30, 8),
+            &mut magma_rng
+        ));
+    }
+
+    #[tokio::test]
     async fn cave_air_allows_packs_but_fences_liquids_and_hazards_block_wide_spawns() {
         let chunks = ChunkManager::in_memory(Arc::new(SuperflatGenerator::default()));
         let handle = chunks.get_or_load_chunk(ChunkPos::ZERO).await.unwrap();
@@ -490,6 +666,10 @@ mod tests {
             category: MobCategory::Monster,
             day_time: 18000,
             world_spawn: Some(Vec3::new(80., -48., 8.)),
+            is_overworld: true,
+            difficulty: 2,
+            seed: 0,
+            slime_spawn: SlimeSpawnConfig::default(),
         };
         let pos = area
             .start(ChunkPos::ZERO, &mut Xoroshiro128PlusPlus::from_seed(123))

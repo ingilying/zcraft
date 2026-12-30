@@ -696,7 +696,13 @@ impl ServerLevel {
                         crate::entity::effect_amplifier(&player.effects, "minecraft:resistance");
                     (armor, toughness, epf, resistance)
                 } else {
-                    (0.0, 0.0, 0, None)
+                    let armor = self
+                        .entities
+                        .get_comp::<crate::entity::components::CubeSize>(victim_id)
+                        .zip(self.mob_kind(victim_id))
+                        .map(|(size, kind)| kind.cube_armor(size.0))
+                        .unwrap_or(0.0);
+                    (armor, 0.0, 0, None)
                 };
                 let after_armor = crate::entity::combat::apply_armor(ev_amount, armor, toughness);
                 let after_ench =
@@ -1188,8 +1194,20 @@ impl ServerLevel {
                     self.axolotl_support(player, victim_id, &victim_dim);
                 }
                 let frog_drop = attacker_id.and_then(|id| self.frog_kill_drop(id, victim_id));
+                let cube_split = self
+                    .mob_kind(victim_id)
+                    .filter(|kind| kind.is_cube_mob())
+                    .and_then(|kind| {
+                        self.entities
+                            .get_comp::<crate::entity::components::CubeSize>(victim_id)
+                            .map(|size| (kind, size.0))
+                    })
+                    .filter(|(_, size)| *size > 1);
                 self.entities.despawn(victim_id);
                 self.untrack_and_notify_removed(&victim_dim, &[victim_id]);
+                if let Some((kind, size)) = cube_split {
+                    self.spawn_cube_splits(&victim_dim, kind, size, victim_pos, victim_id);
+                }
                 if infected
                     && let Some((villager, is_baby, persistence_required)) = villager_data
                     && let Some(converted_id) =
@@ -1260,6 +1278,72 @@ impl ServerLevel {
         }
 
         DamageOutcome::Applied
+    }
+
+    /// Paper `AbstractCubeMob.remove`: split non-tiny dead cubes into `2 + rand(3)` children
+    /// at half size (`size / 2`), offset around the parent width and snapped to `y + 0.5`.
+    fn spawn_cube_splits(
+        &mut self,
+        dim: &str,
+        kind: MobKind,
+        size: u8,
+        parent_pos: Vec3,
+        parent_id: EntityId,
+    ) {
+        let half = size / 2;
+        if half == 0 {
+            return;
+        }
+        let seed = self.current_tick as i64
+            ^ (i64::from(parent_id) << 32)
+            ^ i64::from(size)
+            ^ parent_pos.x.to_bits() as i64
+            ^ parent_pos.z.to_bits() as i64;
+        let mut rng = crate::world::noise::LegacyRandomSource::new(seed);
+        let count = 2 + rng.next_u32_bounded(3);
+        let base = Collider::for_mob(kind, false);
+        let offset = base.half_width * f64::from(size);
+        for i in 0..count {
+            let xd = (i as f32 % 2.0 - 0.5) * offset as f32;
+            let zd = ((i / 2) as f32 - 0.5) * offset as f32;
+            let pos = Vec3::new(
+                parent_pos.x + f64::from(xd),
+                parent_pos.y + 0.5,
+                parent_pos.z + f64::from(zd),
+            );
+            let yaw = rng.next_f32() * 360.0;
+            let scale = f64::from(half);
+            let max_health = MobKind::cube_max_health(half);
+            self.insert_mob(dim, kind, pos, |builder| {
+                if let Some(cube) = builder.get_mut::<&mut crate::entity::components::CubeSize>() {
+                    cube.0 = half;
+                }
+                if let Some(col) = builder.get_mut::<&mut Collider>() {
+                    col.half_width = base.half_width * scale;
+                    col.height = base.height * scale;
+                }
+                if let Some(living) = builder.get_mut::<&mut LivingStats>() {
+                    living.max_health = max_health;
+                    living.health = max_health;
+                }
+                if let Some(tf) = builder.get_mut::<&mut Transform>() {
+                    tf.yaw = yaw;
+                    tf.pitch = 0.0;
+                    tf.on_ground = false;
+                }
+                if let Some(controls) = builder.get_mut::<&mut crate::entity::MobControls>() {
+                    controls.head_yaw = yaw;
+                    controls.body_yaw = yaw;
+                    controls.body_control.last_stable_head_yaw = yaw;
+                }
+                if let Some(state) =
+                    builder.get_mut::<&mut crate::entity::components::CubeMobState>()
+                {
+                    state.move_y_rot = yaw;
+                    state.was_on_ground = false;
+                }
+            });
+        }
     }
 
     /// Resolve the attacker-dependent branch of the vanilla cube loot tables.

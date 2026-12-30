@@ -94,7 +94,8 @@ pub use redstone::{
 pub use region::{RegionCompression, RegionFile};
 pub use spawner::{
     BiomeSpawnTable, DespawnDecision, MobCategory, SpawnEntry, can_creature_spawn,
-    can_monster_spawn, effective_sky_light, evaluate_despawn_sphere,
+    can_monster_spawn, effective_sky_light, evaluate_despawn_sphere, is_slime_chunk,
+    slime_chunk_seed,
 };
 pub use structure::{
     StructureBlock, StructureChest, StructureRegistry, StructureRotation, StructureRule,

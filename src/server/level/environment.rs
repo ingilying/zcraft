@@ -144,6 +144,9 @@ impl ServerLevel {
                     .map_or((false, false, false), |p| {
                         (p.game_mode == GameMode::Creative, p.sneaking, p.sprinting)
                     });
+                let fire_immune = mob_opt
+                    .as_ref()
+                    .is_some_and(|m| m.mob_kind.is_fire_immune());
 
                 // 1. Void damage (applies to Creative too, per vanilla).
                 if pos.y < f64::from(min_y - 64) {
@@ -319,7 +322,7 @@ impl ServerLevel {
 
                 // 3. Fire & Lava
                 let was_on_fire = living.fire_ticks > 0 || extinguish;
-                if in_water || extinguish {
+                if fire_immune || in_water || extinguish {
                     living.fire_ticks = 0;
                 } else {
                     if in_lava {

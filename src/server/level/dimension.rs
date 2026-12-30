@@ -88,6 +88,28 @@ impl BlockEventQueue {
     }
 }
 
+/// Effective Paper Slime spawn settings for a dimension.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SlimeSpawnConfig {
+    pub all_chunks_are_slime_chunks: bool,
+    pub seed: i64,
+    pub surface_min_y: i32,
+    pub surface_max_y: i32,
+    pub chunk_max_y: i32,
+}
+
+impl Default for SlimeSpawnConfig {
+    fn default() -> Self {
+        Self {
+            all_chunks_are_slime_chunks: false,
+            seed: 987_234_911,
+            surface_min_y: 50,
+            surface_max_y: 70,
+            chunk_max_y: 40,
+        }
+    }
+}
+
 /// Mutable per-dimension simulation state owned directly by a `DimensionWorld`.
 #[derive(Debug, Default)]
 pub struct DimensionRuntime {
@@ -98,6 +120,8 @@ pub struct DimensionRuntime {
     pub disable_elytra_movement_check: bool,
     /// Paper `entities.behavior.spawner-nerfed-mobs-should-jump` (default `false`).
     pub spawner_nerfed_mobs_should_jump: bool,
+    /// Paper Slime spawn settings (`entities.spawning.*` + `seed-slime`).
+    pub slime_spawn: SlimeSpawnConfig,
     pub zombies_target_turtle_eggs: Option<bool>,
     pub zombie_door_breaking_difficulties: Option<Vec<u8>>,
     /// Paper `entities.mob-effects.spiders-immune-to-poison-effect` (default `true`).

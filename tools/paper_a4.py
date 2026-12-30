@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -22,6 +22,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
             raise RuntimeError("Unloaded A4 probe chunk")
     animals = ["cow", "mooshroom", "sheep", "pig", "chicken"]
     console.command("fill 0 79 -16 47 79 31 dirt")
+    if cubes:
+        return cube_scene(console)
     if enderman:
         return enderman_scene(console)
     if drowned:
@@ -523,6 +525,123 @@ def endermite_scene(console):
     return frames
 
 
+def cube_scene(console):
+    def read_health(tag):
+        out = console.command(f"data get entity @e[tag={tag},limit=1] Health")
+        m = re.search(r"entity data: ([0-9.]+)f", out)
+        return float(m.group(1)) if m else 0.0
+
+    def read_size(tag):
+        out = console.command(f"data get entity @e[tag={tag},limit=1] Size")
+        m = re.search(r"entity data: (-?\d+)", out)
+        return int(m.group(1)) if m else None
+
+    def clear_cubes():
+        console.command("kill @e[type=slime]", "kill @e[type=magma_cube]")
+        console.step(25)
+        console.command("kill @e[type=slime]", "kill @e[type=magma_cube]")
+
+    # Part 1: size scaling health (Size NBT stores actual size - 1).
+    console.command(
+        'summon slime 4.5 80 4.5 {NoAI:1b,PersistenceRequired:1b,Size:2,Tags:["s3"]}',
+        'summon slime 8.5 80 4.5 {NoAI:1b,PersistenceRequired:1b,Size:0,Tags:["s1"]}',
+        'summon magma_cube 12.5 80 4.5 {NoAI:1b,PersistenceRequired:1b,Size:2,Tags:["m3"]}',
+    )
+    console.step(1)
+    s3_hp, s1_hp, m3_hp = read_health("s3"), read_health("s1"), read_health("m3")
+    size_health = s3_hp == 9.0 and s1_hp == 1.0 and m3_hp == 9.0
+    nbt_sizes = read_size("s3") == 2 and read_size("s1") == 0 and read_size("m3") == 2
+    clear_cubes()
+
+    # Part 2: Iron Golem targeting and contact damage; slime tiny cannot deal damage,
+    # magma cube tiny can.
+    console.command(
+        'summon slime 4.5 80 4.5 {PersistenceRequired:1b,Size:2,Tags:["s_hit"]}',
+        'summon iron_golem 5.0 80 4.5 {NoAI:1b,PersistenceRequired:1b,Tags:["g_s"]}',
+        'summon slime 4.5 80 9.5 {PersistenceRequired:1b,Size:0,Tags:["s_tiny"]}',
+        'summon iron_golem 5.0 80 9.5 {NoAI:1b,PersistenceRequired:1b,Tags:["g_tiny"]}',
+        'summon magma_cube 4.5 80 14.5 {PersistenceRequired:1b,Size:0,Tags:["m_tiny"]}',
+        'summon iron_golem 5.0 80 14.5 {NoAI:1b,PersistenceRequired:1b,Tags:["g_m"]}',
+    )
+    console.step(40)
+    slime_hits_golem = read_health("g_s") < 100.0
+    tiny_slime_spares_golem = read_health("g_tiny") == 100.0
+    magma_hits_golem = read_health("g_m") < 100.0
+    clear_cubes()
+    console.command("kill @e[type=iron_golem]")
+
+    # Part 3: split-on-death at half size, around parent, 2..4 children.
+    console.command(
+        'summon slime 20.5 80 14.5 {NoAI:1b,PersistenceRequired:1b,Size:2,Tags:["split"]}'
+    )
+    console.step(1)
+    console.command("damage @e[tag=split,limit=1] 100 minecraft:generic")
+    console.step(25)
+    child_check = console.command(
+        "data modify storage zcraft:a5 cube set value {n:0,size0:0,size2:0}",
+        "execute store result storage zcraft:a5 cube.n int 1 run execute if entity @e[type=slime]",
+        "execute if entity @e[type=slime,nbt={Size:0}] run data modify storage zcraft:a5 cube.size0 set value 1",
+        "execute if entity @e[type=slime,nbt={Size:2}] run data modify storage zcraft:a5 cube.size2 set value 1",
+        "data get storage zcraft:a5 cube",
+    )
+    vals = {k: int(v) for k, v in re.findall(r"\b(n|size0|size2): (-?\d+)", child_check)}
+    split_ok = (
+        2 <= vals.get("n", 0) <= 4
+        and vals.get("size0") == 1
+        and vals.get("size2", 0) == 0
+    )
+    clear_cubes()
+
+    # Part 4: MagmaCube fall/lava immunity, slime lava burn, magma lava buoyancy.
+    console.command(
+        'summon magma_cube 4.5 90 20.5 {PersistenceRequired:1b,Size:0,Tags:["m_fall"]}',
+        'summon slime 10.5 90 20.5 {PersistenceRequired:1b,Size:0,Tags:["s_fall"]}',
+    )
+    console.step(80)
+    magma_fall_immune = read_health("m_fall") == 1.0
+    slime_fall_hurt = read_health("s_fall") < 1.0
+    clear_cubes()
+
+    console.command(
+        "fill 14 80 24 18 83 28 lava",
+        'summon magma_cube 16.5 80 26.5 {NoAI:1b,PersistenceRequired:1b,Size:2,Tags:["m_lava"]}',
+        'summon slime 31.5 80 26.5 {NoAI:1b,PersistenceRequired:1b,Size:2,Tags:["s_lava"]}',
+        "fill 30 80 24 33 82 29 lava",
+    )
+    console.step(40)
+    magma_lava_immune = read_health("m_lava") == 9.0
+    slime_lava_hurt = read_health("s_lava") < 9.0
+    clear_cubes()
+    console.command("fill 14 80 24 18 83 28 air", "fill 30 80 24 33 82 29 air")
+
+    console.command(
+        "fill 20 80 24 24 82 28 lava",
+        'summon magma_cube 22.5 80 26.5 {PersistenceRequired:1b,Size:0,Tags:["m_float"]}',
+    )
+    max_y = 80.0
+    for _ in range(8):
+        console.step(10)
+        _, max_y_next, _ = probe_position(console, "m_float")
+        max_y = max(max_y, max_y_next)
+    magma_lava_buoyant = max_y > 80.25
+    magma_lava_buoyant_hp = read_health("m_float") == 1.0
+
+    return [{
+        "size_health": size_health,
+        "nbt_sizes": nbt_sizes,
+        "slime_hits_golem": slime_hits_golem,
+        "tiny_slime_spares_golem": tiny_slime_spares_golem,
+        "magma_hits_golem": magma_hits_golem,
+        "split_ok": split_ok,
+        "magma_fall_immune": magma_fall_immune,
+        "slime_fall_hurt": slime_fall_hurt,
+        "magma_lava_immune": magma_lava_immune,
+        "slime_lava_hurt": slime_lava_hurt,
+        "magma_lava_buoyant": magma_lava_buoyant,
+        "magma_lava_buoyant_hp": magma_lava_buoyant_hp,
+    }]
+
+
 def family_scene(console, animals):
     # Separate lanes keep all breeding pairs outside the parent search box.
     for i, kind in enumerate(animals):
@@ -570,4 +689,5 @@ if __name__ == "__main__":
                 "--zombies" in sys.argv[2:],
                 "--drowned" in sys.argv[2:],
                 "--enderman" in sys.argv[2:],
+                "--cubes" in sys.argv[2:],
             ), indent=2))
