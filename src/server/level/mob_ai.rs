@@ -5987,9 +5987,7 @@ impl ServerLevel {
                 }
             }
             if stopped_ranged && let Some(r) = ranged {
-                r.bow_draw_ticks = 0;
-                r.bow_see_ticks = 0;
-                r.bow_strafe_ticks = 0;
+                r.reset_bow();
             }
             if stopped_movement || !no_controller {
                 nav.stop();

@@ -1210,13 +1210,15 @@ async fn skeleton_shoots_arrows_and_zombie_burns_in_daylight() {
         .await
         .unwrap();
 
-    let _skeleton = level
-        .spawn_mob(MobKind::Skeleton, Vec3::new(12.5, -48.0, 8.5))
+    // Keep the hit test inside the arrow spread envelope. Long shots can miss.
+    level.level_data.difficulty = 3;
+    let skeleton = level
+        .spawn_mob(MobKind::Skeleton, Vec3::new(7.5, -48.0, 8.5))
         .expect("spawn skeleton");
     let zombie = level
         .spawn_mob(MobKind::Zombie, Vec3::new(14.5, -48.0, 2.5))
         .expect("spawn zombie");
-    tick_until_target(&mut level, _skeleton, 1).await;
+    tick_until_target(&mut level, skeleton, 1).await;
 
     // Paper's bow goal draws for 20 visible ticks before firing.
     level.tick().await;
@@ -1241,6 +1243,17 @@ async fn skeleton_shoots_arrows_and_zombie_burns_in_daylight() {
         "skeleton arrow should hit survival player, hp={player_hp}"
     );
 
+    // Daylight ignition is sampled each tick. Isolate fire damage from combat.
+    level.remove_entity(skeleton);
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    for _ in 0..400 {
+        if level.entity_health(zombie).unwrap() < 20.0 {
+            break;
+        }
+        level.tick().await;
+    }
     let zombie_hp = level.entity_health(zombie).unwrap();
     assert!(
         zombie_hp < 20.0,
@@ -3053,7 +3066,9 @@ async fn dynamic_goal_removal_stops_once_and_clears_residual_inputs() {
         .unwrap();
     assert_eq!(ranged_after.bow_draw_ticks, 0);
     assert_eq!(ranged_after.bow_see_ticks, 0);
-    assert_eq!(ranged_after.bow_strafe_ticks, 0);
+    assert_eq!(ranged_after.bow_strafe_ticks, -1);
+    assert_eq!(ranged_after.bow_attack_time, -1);
+    assert!(!ranged_after.bow_using);
     assert_eq!(
         level
             .entities
@@ -3069,6 +3084,31 @@ async fn dynamic_goal_removal_stops_once_and_clears_residual_inputs() {
     );
     assert_eq!(controls.look_control.look_at_cooldown, 0);
     assert!(!controls.jump_control.jump);
+
+    // A controlling passenger can interrupt a new draw without an equipment change.
+    assert!(level.set_mob_main_hand(skeleton, ItemStack::from_name("minecraft:bow", 1).unwrap()));
+    tick_until_goal(&mut level, skeleton, MobGoal::RangedBow).await;
+    level.tick().await;
+    assert!(
+        level
+            .entities
+            .get_comp::<SkeletonRangedState>(skeleton)
+            .unwrap()
+            .bow_using
+    );
+    let rider = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(3.5, -48.0, 8.5))
+        .unwrap();
+    assert!(level.mount_entity(rider, skeleton));
+    assert!(!level.mob_is_goal_running(skeleton, MobGoal::RangedBow));
+    let stopped = level
+        .entities
+        .get_comp::<SkeletonRangedState>(skeleton)
+        .unwrap();
+    assert!(!stopped.bow_using);
+    assert_eq!(stopped.bow_draw_ticks, 0);
+    assert_eq!(stopped.bow_strafe_ticks, -1);
+    assert_eq!(stopped.bow_attack_time, -1);
 }
 
 #[tokio::test]
