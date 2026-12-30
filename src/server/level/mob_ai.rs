@@ -171,12 +171,14 @@ struct ActionGoalInputs<'a> {
     avoid_cat: Option<(EntityId, Vec3)>,
     avoid_wolf: Option<(EntityId, Vec3)>,
     bright: bool,
-    shelter: Option<BlockPos>,
+    on_fire: bool,
+    can_see_sky: bool,
 }
 
 #[derive(Default)]
 struct ActionGoalState {
     stroll: Option<BlockPos>,
+    shelter: Option<BlockPos>,
     restrict_sun: bool,
     eat_start: bool,
     eat_now: bool,
@@ -1246,6 +1248,32 @@ impl ServerLevel {
             .is_some_and(|h| !h.0.is_empty())
     }
 
+    fn has_fixed_time(&self, dim: &str) -> bool {
+        self.dimensions.get(dim).map_or(dim != DIM_OVERWORLD, |d| {
+            d.dimension_type.default_clock.is_none()
+        })
+    }
+
+    fn sky_darken_for(&self, dim: &str) -> u8 {
+        if self.has_fixed_time(dim) {
+            0
+        } else {
+            overworld_sky_darken(
+                self.day_time,
+                self.level_data.raining,
+                self.level_data.thundering,
+            )
+        }
+    }
+
+    fn is_bright_outside(&self, dim: &str) -> bool {
+        !self.has_fixed_time(dim) && self.sky_darken_for(dim) < 4
+    }
+
+    fn monsters_burn_in(&self, dim: &str) -> bool {
+        !self.has_fixed_time(dim) && monsters_burn_at(self.day_time)
+    }
+
     fn active_block_goal(&self, id: EntityId) -> Option<BlockPos> {
         self.entities.get_comp::<MobNavigation>(id).and_then(|nav| {
             nav.target_pos
@@ -1441,6 +1469,7 @@ impl ServerLevel {
             let watching = Cell::new(look.look_player);
             let remaining = look.look_ticks;
             let stroll = Cell::new(None);
+            let shelter = Cell::new(None);
             let escape = Cell::new(None);
             let panic_start = Cell::new(None);
             let no_action = core.no_action_ticks;
@@ -1526,8 +1555,40 @@ impl ServerLevel {
                     }
                     MobGoal::MoveThroughVillage => inputs.zombie.home.is_some(),
                     MobGoal::AttackTurtleEgg => inputs.zombie.egg.is_some(),
-                    MobGoal::RestrictSun => inputs.bright,
-                    MobGoal::FleeSun => inputs.shelter.is_some(),
+                    MobGoal::RestrictSun => {
+                        inputs.bright && navigation_kind(kind) == NavigationKind::Ground
+                    }
+                    MobGoal::FleeSun => {
+                        if running {
+                            return look.shelter.is_some() && self.active_block_goal(id).is_some();
+                        }
+                        if inputs.has_target
+                            || !inputs.bright
+                            || !inputs.on_fire
+                            || !inputs.can_see_sky
+                        {
+                            return false;
+                        }
+                        let mut cache =
+                            OwnedChunkReadCache::new(self.chunks_for_dimension(inputs.dim));
+                        let ambient_light = self
+                            .dimensions
+                            .get(inputs.dim)
+                            .map_or(0.0, |d| d.dimension_type.ambient_light);
+                        let goal = find_shade(
+                            &mut cache,
+                            GroundQuery {
+                                kind,
+                                pos: inputs.pos,
+                                day_time: self.day_time,
+                                ambient_light,
+                            },
+                            self.sky_darken_for(inputs.dim),
+                            &mut rng.borrow_mut(),
+                        );
+                        shelter.set(goal);
+                        goal.is_some()
+                    }
                     MobGoal::AvoidEntity(species) => {
                         // AvoidEntityGoal checks visibility only on acquisition. Once
                         // started, the path owns MOVE until navigation is finished.
@@ -1751,6 +1812,9 @@ impl ServerLevel {
                         }
                     }
                     MobGoal::Panic if started => state.panic_start = panic_start.get(),
+                    MobGoal::FleeSun => {
+                        look.shelter = if started { shelter.get() } else { None };
+                    }
                     MobGoal::AvoidEntity(_) if started => {
                         look.escape = escape.get().map(|(target, goal)| (target, goal, false));
                     }
@@ -1831,7 +1895,10 @@ impl ServerLevel {
             }
             match def.goal {
                 MobGoal::RestrictSun => state.restrict_sun = true,
-                MobGoal::FleeSun => state.idle_goal = Some(def.goal),
+                MobGoal::FleeSun => {
+                    state.idle_goal = Some(def.goal);
+                    state.shelter = look.shelter;
+                }
                 MobGoal::LookAtPlayer | MobGoal::RandomLookAround
                     if core.goal_selector.should_tick(def, full_ai) =>
                 {
@@ -2221,24 +2288,34 @@ impl ServerLevel {
                     continue;
                 }
             }
-            // Mob.isSunBurnTick checks sky exposure at eye height. The helmet
-            // still blocks this ignition when the durability roll breaks it.
-            let daylight = is_daytime && dim_id == DIM_OVERWORLD && !self.level_data.raining;
-            if daylight && mob_kind.burns_in_daylight() {
+            // Mob.isSunBurnTick checks eye brightness, random burn gate, water/rain/powder snow,
+            // and sky visibility at eye height. The helmet still blocks this ignition if it breaks.
+            if self.monsters_burn_in(&dim_id) && mob_kind.burns_in_daylight() {
                 let eye = Vec3::new(
                     mob_pos.x,
                     mob_pos.y + mob_kind.eye_height() * collider.height / mob_kind.dimensions().1,
                     mob_pos.z,
                 )
                 .block_pos();
-                let sky = dim_cache.get_sky_light_if_dim(&dim_id, eye);
+                let sky_darken = self.sky_darken_for(&dim_id);
+                let ambient_light = self
+                    .dimensions
+                    .get(&dim_id)
+                    .map_or(0.0, |d| d.dimension_type.ambient_light);
                 let cache = dim_cache.for_dim(&dim_id);
-                if sky == 15
-                    && target_random.next_f32() * 30. < (1.0 - 0.4) * 2.
-                    && !body_fluid(collider.bounding_box(mob_pos), |p| cache.get_block(p)).water()
-                    && GameRegistries::global()
-                        .block_name_static_from_state(cache.get_block(mob_pos.block_pos()))
-                        != Some("minecraft:powder_snow")
+                let sky = cache.get_sky_light(eye);
+                let local_light = sky.saturating_sub(sky_darken).max(cache.block_light(eye));
+                let br = light_level_magic_value(local_light, ambient_light);
+                let in_non_burnable =
+                    body_fluid(collider.bounding_box(mob_pos), |p| cache.get_block(p)).water()
+                        || (self.level_data.raining && sky >= 15)
+                        || GameRegistries::global()
+                            .block_name_static_from_state(cache.get_block(mob_pos.block_pos()))
+                            == Some("minecraft:powder_snow");
+                if br > 0.5
+                    && target_random.next_f32() * 30.0 < (br - 0.4) * 2.0
+                    && !in_non_burnable
+                    && sky >= 15
                 {
                     if let Some(head) = self
                         .entities
@@ -2732,8 +2809,8 @@ impl ServerLevel {
                 } else {
                     None
                 };
-                let bright = daylight && !self.has_sun_protection(mob_id);
-                let (avoid_wolf, shelter) = if mob_kind == MobKind::Skeleton {
+                let bright = self.is_bright_outside(&dim_id) && !self.has_sun_protection(mob_id);
+                let (avoid_wolf, on_fire, can_see_sky) = if mob_kind == MobKind::Skeleton {
                     let cache = dim_cache.for_dim(&dim_id);
                     let mob_box = body_spec.collider.bounding_box(mob_pos);
                     let wolf = perception.nearest_threat(
@@ -2751,34 +2828,14 @@ impl ServerLevel {
                                 })
                         },
                     );
-                    let shelter = if full_ai {
-                        if self.mob_is_goal_running(mob_id, MobGoal::FleeSun) {
-                            self.entities
-                                .get_comp::<MobNavigation>(mob_id)
-                                .and_then(|nav| {
-                                    nav.target_pos
-                                        .filter(|_| !nav.is_done() || nav.delayed_recompute)
-                                })
-                        } else if nearest.is_none()
-                            && bright
-                            && cache.get_sky_light(mob_pos.block_pos()) == 15
-                            && self
-                                .entities
-                                .get_comp::<LivingStats>(mob_id)
-                                .is_some_and(|c| c.fire_ticks > 0)
-                        {
-                            find_shade(cache, body_spec, mob_pos.block_pos(), &mut target_random)
-                        } else {
-                            None
-                        }
-                    } else {
-                        self.entities
-                            .get_comp::<MobNavigation>(mob_id)
-                            .and_then(|nav| nav.target_pos)
-                    };
-                    (wolf, shelter)
+                    let on_fire = self
+                        .entities
+                        .get_comp::<LivingStats>(mob_id)
+                        .is_some_and(|c| c.fire_ticks > 0);
+                    let can_see_sky = cache.get_sky_light(mob_pos.block_pos()) >= 15;
+                    (wolf, on_fire, can_see_sky)
                 } else {
-                    (None, None)
+                    (None, false, false)
                 };
                 let zombie = if mob_kind == MobKind::Zombie {
                     self.zombie_inputs(
@@ -2786,7 +2843,7 @@ impl ServerLevel {
                         &dim_id,
                         mob_pos,
                         nearest.map(|(_, p)| p),
-                        !is_daytime,
+                        !self.is_bright_outside(&dim_id),
                         full_ai,
                     )
                 } else {
@@ -2811,7 +2868,8 @@ impl ServerLevel {
                         avoid_cat,
                         avoid_wolf,
                         bright,
-                        shelter,
+                        on_fire,
+                        can_see_sky,
                     },
                     full_ai,
                     &mut target_random,
@@ -2859,7 +2917,7 @@ impl ServerLevel {
                     }
                     skip_navigation = true;
                 } else if action_state.idle_goal == Some(MobGoal::FleeSun) {
-                    if let Some(goal) = shelter {
+                    if let Some(goal) = action_state.shelter {
                         self.tick_block_path(
                             mob_handle,
                             goal,
@@ -2867,7 +2925,7 @@ impl ServerLevel {
                             dim_cache.for_dim(&dim_id),
                             nav_eval,
                             full_ai,
-                            0,
+                            1,
                         );
                     }
                 } else if let Some((_, goal, sprinting)) = action_state.escape {
@@ -5771,6 +5829,9 @@ impl ServerLevel {
                     eye.y - mob_pos.y,
                 )
             };
+            let can_see_sky = goal_due
+                && mob_kind == MobKind::Skeleton
+                && dim_cache.get_sky_light_if_dim(&dim_id, mob_pos.block_pos()) >= 15;
             let mut eligible = |id, pos: Vec3, check_sight: bool| {
                 if self.ai_allies(mob_id, id) || !self.mob_can_attack(mob_kind, id) {
                     return false;
@@ -5830,11 +5891,12 @@ impl ServerLevel {
                         avoid_ocelot: None,
                         avoid_cat: None,
                         avoid_wolf: None,
-                        bright: is_daytime
-                            && dim_id == DIM_OVERWORLD
-                            && !self.level_data.raining
-                            && !self.has_sun_protection(mob_id),
-                        shelter: None,
+                        bright: self.is_bright_outside(&dim_id) && !self.has_sun_protection(mob_id),
+                        on_fire: self
+                            .entities
+                            .get_comp::<LivingStats>(mob_id)
+                            .is_some_and(|c| c.fire_ticks > 0),
+                        can_see_sky,
                     },
                     true,
                     target_random,
@@ -6125,6 +6187,69 @@ mod navigation_tests {
         assert_eq!(select(crate::entity::ai::MOOSHROOM, &[1, 2, 3]), 5);
         assert_eq!(select(crate::entity::ai::MOOSHROOM, &[1, 2, 3, 4]), 7);
         assert_eq!(select(MobKind::Skeleton, &[2, 1]), 4);
+    }
+
+    #[tokio::test]
+    async fn sunlight_replays_patched_paper() {
+        let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
+            SuperflatGenerator::default(),
+        )));
+        for x in -1..=1 {
+            for z in -1..=1 {
+                chunks.get_or_load_chunk(ChunkPos::new(x, z)).await.unwrap();
+            }
+        }
+        for row in include_str!("../../../tests/fixtures/ai/sunlight.txt").lines() {
+            let v: Vec<_> = row.split_whitespace().collect();
+            if v[0] == "restrict" {
+                let bright: bool = v[1].parse().unwrap();
+                let helmet: bool = v[2].parse().unwrap();
+                let ground: bool = v[3].parse().unwrap();
+                let expected_use: bool = v[4].parse().unwrap();
+                let actual = bright && !helmet && ground;
+                assert_eq!(actual, expected_use, "{row}");
+            } else {
+                let sky: u8 = v[1].parse().unwrap();
+                let expected_use: bool = v[2].parse().unwrap();
+                let mut rng = LegacyRandomSource::new(42);
+                let mut found = None;
+                for _ in 0..10 {
+                    let p = BlockPos::new(
+                        rng.next_u32_bounded(20) as i32 - 10,
+                        rng.next_u32_bounded(6) as i32 - 3,
+                        rng.next_u32_bounded(20) as i32 - 10,
+                    );
+                    let shaded = (3..=10).contains(&p.x)
+                        && (-3..=2).contains(&p.y)
+                        && (-10..=10).contains(&p.z);
+                    if shaded && walk_target_value(MobKind::Skeleton, 0, sky, 0.0) < 0.0 {
+                        found = Some(p);
+                        break;
+                    }
+                }
+                assert_eq!(found.is_some(), expected_use, "{row}");
+                if let Some(p) = found {
+                    assert_eq!(
+                        p,
+                        BlockPos::new(
+                            v[3].parse().unwrap(),
+                            v[4].parse().unwrap(),
+                            v[5].parse().unwrap(),
+                        ),
+                        "{row}"
+                    );
+                }
+            }
+        }
+        // Verify Paper Timelines + WeatherAttributes boundaries.
+        assert_eq!(overworld_sky_darken(6000, false, false), 0);
+        assert_eq!(overworld_sky_darken(6000, true, false), 3);
+        assert_eq!(overworld_sky_darken(6000, true, true), 5);
+        assert_eq!(overworld_sky_darken(18000, false, false), 11);
+        assert!(monsters_burn_at(12_541));
+        assert!(!monsters_burn_at(12_542));
+        assert!(!monsters_burn_at(23_459));
+        assert!(monsters_burn_at(23_460));
     }
 
     #[tokio::test]
@@ -6781,22 +6906,60 @@ fn avoid_speed(sprinting: bool, walk: f64, sprint: f64) -> f64 {
     if sprinting { sprint } else { walk }
 }
 
+fn overworld_sky_darken(day_time: i64, raining: bool, thundering: bool) -> u8 {
+    let tod = day_time.rem_euclid(24_000) as f32;
+    let factor = if (133.0..=11_867.0).contains(&tod) {
+        1.0_f32
+    } else if (13_670.0..=22_330.0).contains(&tod) {
+        4.0 / 15.0
+    } else if tod > 11_867.0 && tod < 13_670.0 {
+        let t = (tod - 11_867.0) / (13_670.0 - 11_867.0);
+        1.0 + t * (4.0 / 15.0 - 1.0)
+    } else {
+        let elapsed = if tod > 22_330.0 {
+            tod - 22_330.0
+        } else {
+            tod + (24_000.0 - 22_330.0)
+        };
+        let t = elapsed / (24_133.0 - 22_330.0);
+        (4.0 / 15.0) + t * (1.0 - 4.0 / 15.0)
+    };
+    let mut level = 15.0 * factor;
+    if thundering {
+        level = level * (1.0 - 0.52734375) + 4.0 * 0.52734375;
+    } else if raining {
+        level = level * (1.0 - 0.3125) + 4.0 * 0.3125;
+    }
+    (15.0 - level).clamp(0.0, 15.0) as u8
+}
+
+fn monsters_burn_at(day_time: i64) -> bool {
+    let tod = day_time.rem_euclid(24_000);
+    !(12_542..23_460).contains(&tod)
+}
+
 fn find_shade(
     cache: &mut OwnedChunkReadCache,
-    body: NavigationBody,
-    pos: BlockPos,
+    query: GroundQuery,
+    sky_darken: u8,
     rng: &mut LegacyRandomSource,
 ) -> Option<BlockPos> {
+    let pos = query.pos.block_pos();
     for _ in 0..10 {
         let p = pos.offset(
             rng.next_u32_bounded(20) as i32 - 10,
             rng.next_u32_bounded(6) as i32 - 3,
             rng.next_u32_bounded(20) as i32 - 10,
         );
-        if cache.is_loaded(p.chunk_pos())
-            && cache.get_sky_light(p) < 15
-            && mob_can_occupy_feet_cached(cache, body, p).is_some()
-        {
+        if !cache.is_loaded(p.chunk_pos()) {
+            continue;
+        }
+        let sky = cache.get_sky_light(p);
+        if sky >= 15 {
+            continue;
+        }
+        let local_light = sky.saturating_sub(sky_darken).max(cache.block_light(p));
+        if walk_target_value(query.kind, 0, local_light, query.ambient_light) < 0.0 {
             return Some(p);
         }
     }

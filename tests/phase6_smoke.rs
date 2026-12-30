@@ -6998,3 +6998,73 @@ async fn a4_avoid_entity_enforces_aabb_teams_and_sprint_threshold() {
     assert!(level.mob_is_goal_running(skeleton, avoid_wolf));
     assert!(!level.mob_path(skeleton).unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a4_flee_sun_and_restrict_sun_respect_light_helmet_and_thunder() {
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.day_time = 6000;
+    let skeleton = level
+        .spawn_mob(MobKind::Skeleton, Vec3::new(8.5, -48.0, 8.5))
+        .unwrap();
+    level.remove_mob_goal(skeleton, MobGoal::RandomStroll);
+
+    // Clear noon: RestrictSun active.
+    level.tick().await;
+    assert!(level.mob_is_goal_running(skeleton, MobGoal::RestrictSun));
+
+    // Midday rain (skyDarken = 3 < 4): RestrictSun remains active (still bright outside).
+    level.set_weather(true, false, 1200);
+    for _ in 0..2 {
+        level.tick().await;
+    }
+    assert!(level.mob_is_goal_running(skeleton, MobGoal::RestrictSun));
+
+    // Thunderstorm (skyDarken = 5 >= 4): not bright outside -> RestrictSun stops.
+    level.set_weather(true, true, 1200);
+    for _ in 0..2 {
+        level.tick().await;
+    }
+    assert!(!level.mob_is_goal_running(skeleton, MobGoal::RestrictSun));
+
+    // Clear weather again: RestrictSun resumes, but a sealed dark box (light < 12) is rejected by FleeSun.
+    level.set_weather(false, false, 1200);
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    // Build a light-tight dark room at x in 1..4, z in 1..4, y in -48..-45 (sky=0 inside).
+    for x in 0..=5 {
+        for z in 0..=5 {
+            level.set_world_block(BlockPos::new(x, -45, z), stone).await;
+            for y in -48..=-46 {
+                if x == 0 || x == 5 || z == 0 || z == 5 {
+                    level.set_world_block(BlockPos::new(x, y, z), stone).await;
+                }
+            }
+        }
+    }
+    // Wait until burning in the sun; dark room cannot satisfy Monster.getWalkTargetValue < 0.
+    for _ in 0..200 {
+        level.tick().await;
+        if level.mob_is_goal_running(skeleton, MobGoal::FleeSun) {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(skeleton, MobGoal::RestrictSun));
+    // Now add an open overhang (sky 13-14 underneath -> walk_target_value < 0.0).
+    for x in 10..15 {
+        for z in 4..13 {
+            level.set_world_block(BlockPos::new(x, -44, z), stone).await;
+        }
+    }
+    for _ in 0..240 {
+        level.tick().await;
+        if level.mob_is_goal_running(skeleton, MobGoal::FleeSun) {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(skeleton, MobGoal::FleeSun));
+    assert!(!level.mob_path(skeleton).unwrap().is_empty());
+}

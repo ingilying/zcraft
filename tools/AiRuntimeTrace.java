@@ -14,7 +14,9 @@ import net.minecraft.world.entity.ai.Brain;
 import net.minecraft.world.entity.ai.control.JumpControl;
 import net.minecraft.world.entity.ai.control.LookControl;
 import net.minecraft.world.entity.ai.goal.AvoidEntityGoal;
+import net.minecraft.world.entity.ai.goal.FleeSunGoal;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
+import net.minecraft.world.entity.ai.goal.RestrictSunGoal;
 import net.minecraft.world.entity.ai.goal.BreedGoal;
 import net.minecraft.world.entity.ai.goal.TemptGoal;
 import net.minecraft.world.entity.ai.goal.SpearUseGoal;
@@ -549,6 +551,100 @@ public class AiRuntimeTrace {
         return lines.toString();
     }
 
+    static class SunNavigation extends FleeNavigation {
+        boolean avoidSun;
+        boolean ground = true;
+        public boolean canNavigateGround() { return ground; }
+        public void setAvoidSun(boolean avoidSun) { this.avoidSun = avoidSun; }
+    }
+
+    static class SunLevel extends Meadow {
+        boolean bright;
+        int shadeSky;
+        Set<BlockPos> shaded = Set.of();
+        public boolean isBrightOutside() { return bright; }
+        public boolean canSeeSky(BlockPos pos) { return !shaded.contains(pos); }
+        public int getMaxLocalRawBrightness(BlockPos pos) { return shaded.contains(pos) ? shadeSky : 15; }
+        public float getLightLevelDependentMagicValue(BlockPos pos) {
+            float v = getMaxLocalRawBrightness(pos) / 15.0f;
+            return v / (4.0f - 3.0f * v);
+        }
+    }
+
+    static class SunWalker extends Avoider {
+        net.minecraft.world.item.ItemStack head = net.minecraft.world.item.ItemStack.EMPTY;
+        boolean burning;
+        LivingEntity foe;
+        public net.minecraft.world.item.ItemStack getItemBySlot(EquipmentSlot slot) {
+            return slot == EquipmentSlot.HEAD ? head : net.minecraft.world.item.ItemStack.EMPTY;
+        }
+        public boolean isOnFire() { return burning; }
+        public LivingEntity getTarget() { return foe; }
+        public float getWalkTargetValue(BlockPos pos) { return -level().getPathfindingCostFromLightLevels(pos); }
+    }
+
+    static String sunlight() throws Exception {
+        var level = fixture(SunLevel.class);
+        var mob = fixture(SunWalker.class);
+        var nav = fixture(SunNavigation.class);
+        var helmetStack = fixture(net.minecraft.world.item.ItemStack.class);
+        set(net.minecraft.world.item.ItemStack.class, helmetStack, "item", Holder.direct(net.minecraft.world.item.Items.IRON_HELMET));
+        set(net.minecraft.world.item.ItemStack.class, helmetStack, "count", 1);
+        mob.navigation = nav;
+        set(PathNavigation.class, nav, "level", level);
+        set(Entity.class, mob, "level", level);
+        set(Entity.class, mob, "position", new Vec3(0.5, 0, 0.5));
+        var restrict = new RestrictSunGoal(mob);
+        var lines = new StringBuilder();
+        for (boolean bright : new boolean[]{true, false}) {
+            for (boolean helmet : new boolean[]{false, true}) {
+                for (boolean ground : new boolean[]{true, false}) {
+                    level.bright = bright;
+                    mob.head = helmet ? helmetStack : net.minecraft.world.item.ItemStack.EMPTY;
+                    nav.ground = ground;
+                    nav.avoidSun = false;
+                    boolean use = restrict.canUse();
+                    if (use) restrict.start();
+                    boolean afterStart = nav.avoidSun;
+                    if (use) restrict.stop();
+                    lines.append("restrict " + bright + " " + helmet + " " + ground
+                        + " " + use + " " + afterStart + " " + nav.avoidSun + "\n");
+                }
+            }
+        }
+        var flee = new FleeSunGoal(mob, 1.0);
+        level.bright = true;
+        mob.head = net.minecraft.world.item.ItemStack.EMPTY;
+        mob.burning = true;
+        mob.foe = null;
+        nav.ground = true;
+        var shade = new HashSet<BlockPos>();
+        for (int x = 3; x <= 10; x++) {
+            for (int y = -3; y <= 2; y++) {
+                for (int z = -10; z <= 10; z++) {
+                    shade.add(new BlockPos(x, y, z));
+                }
+            }
+        }
+        level.shaded = shade;
+        for (int sky : new int[]{11, 12, 13, 14}) {
+            level.shadeSky = sky;
+            mob.random = RandomSource.create(42);
+            nav.requested = false;
+            boolean use = flee.canUse();
+            lines.append("flee " + sky + " " + use);
+            if (use) {
+                flee.start();
+                lines.append(" " + nav.destination.getX() + " " + nav.destination.getY()
+                    + " " + nav.destination.getZ() + " " + nav.speed + " " + flee.canContinueToUse());
+                nav.requested = false;
+                lines.append(" " + flee.canContinueToUse());
+            }
+            lines.append("\n");
+        }
+        return lines.toString();
+    }
+
     static String grazing() throws Exception {
         var pasture = fixture(Pasture.class);
         var mob = fixture(Grazer.class);
@@ -815,6 +911,7 @@ public class AiRuntimeTrace {
         Files.writeString(dir.resolve("panic.txt"), panic());
         Files.writeString(dir.resolve("strolling.txt"), strolling());
         Files.writeString(dir.resolve("avoidance.txt"), avoidance());
+        Files.writeString(dir.resolve("sunlight.txt"), sunlight());
         Files.writeString(dir.resolve("terrain.txt"), lines);
     }
 }

@@ -1,0 +1,12 @@
+restrict true false true true true false
+restrict true false false false false false
+restrict true true true false false false
+restrict true true false false false false
+restrict false false true false false false
+restrict false false false false false false
+restrict false true true false false false
+restrict false true false false false false
+flee 11 false
+flee 12 true 3 -1 -8 1.0 true false
+flee 13 true 3 -1 -8 1.0 true false
+flee 14 true 3 -1 -8 1.0 true false
