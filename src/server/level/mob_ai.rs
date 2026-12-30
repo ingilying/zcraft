@@ -177,6 +177,7 @@ struct ActionGoalInputs<'a> {
 
 #[derive(Default)]
 struct ActionGoalState {
+    stroll: Option<BlockPos>,
     restrict_sun: bool,
     eat_start: bool,
     eat_now: bool,
@@ -187,6 +188,26 @@ struct ActionGoalState {
     combat_goal: Option<MobGoal>,
     idle_goal: Option<MobGoal>,
     idle_target: Option<(EntityId, Vec3)>,
+}
+
+fn try_stroll(rng: &mut LegacyRandomSource, no_action: u32) -> bool {
+    no_action < 100 && rng.next_u32_bounded(reduced_tick_delay(120)) == 0
+}
+
+fn try_look(rng: &mut LegacyRandomSource) -> bool {
+    rng.next_f32() < 0.02
+}
+
+fn watch_duration(rng: &mut LegacyRandomSource) -> i8 {
+    reduced_tick_delay(40 + rng.next_u32_bounded(40)) as i8
+}
+
+fn turn_duration(rng: &mut LegacyRandomSource) -> (f64, i8) {
+    (
+        // BitRandomSource.nextDouble in the patched JAR uses l2f, fmul, f2d.
+        f64::from(rng.next_f64() as f32) * std::f64::consts::TAU,
+        20 + rng.next_u32_bounded(20) as i8,
+    )
 }
 
 fn can_continue_parent(age: i32, alive: bool, distance_squared: f64) -> bool {
@@ -1106,7 +1127,8 @@ impl ServerLevel {
             core.follow_range,
             3,
             self.dimensions.get(dim).map_or(63, |d| d.sea_level),
-            false,
+            core.goal_selector
+                .is_running_in(mob_goal_definitions(core.mob_kind), MobGoal::RestrictSun),
             reach,
         );
         let start = self.profile.start_path();
@@ -1196,6 +1218,7 @@ impl ServerLevel {
         &self,
         inputs: &ActionGoalInputs<'_>,
         full_ai: bool,
+        random: &mut LegacyRandomSource,
     ) -> ActionGoalState {
         use std::cell::Cell;
         let id = inputs.mob_id;
@@ -1218,17 +1241,13 @@ impl ServerLevel {
         let partner = (full_ai && has_breed && !inputs.has_target)
             .then(|| self.breeding_partner(id, kind, inputs.dim, inputs.pos))
             .flatten();
-        let mut rng = LegacyRandomSource::new(crate::world::noise::coord_hash(
-            self.level_data.seed,
-            id,
-            self.current_tick as i32,
-            41,
-        ) as i64);
+        let rng = std::cell::RefCell::new(random);
         let range: f64 = if kind.is_hostile() { 8. } else { 6. };
         let eye = inputs.eye;
         let mut idle = self
             .entities
             .get_comp_mut::<crate::entity::components::IdleLook>(id);
+        let farm_or_hostile = idle.is_some();
         let mut empty = crate::entity::components::IdleLook::default();
         let look = idle.as_deref_mut().unwrap_or(&mut empty);
         let mut state = ActionGoalState::default();
@@ -1247,27 +1266,9 @@ impl ServerLevel {
         if full_ai {
             let watching = Cell::new(look.look_player);
             let remaining = look.look_ticks;
-            let try_watch = rng.next_f32() < 0.02;
-            let try_turn = rng.next_f32() < 0.02;
-            let turning = definitions.iter().any(|d| {
-                d.goal == MobGoal::RandomLookAround && core.goal_selector.is_slot_running(d.slot)
-            });
-            // Stroll used to reserve MOVE even while waiting for its cooldown.
-            let yield_stroll = (try_turn || (turning && remaining >= 0))
-                && core.stroll_cooldown > 0
-                && definitions
-                    .iter()
-                    .any(|d| d.goal == MobGoal::RandomLookAround)
-                && self
-                    .entities
-                    .get_comp::<MobNavigation>(id)
-                    .is_some_and(|nav| nav.is_done());
-            let eat_roll = kind == MobKind::Sheep
-                && rng.next_u32_bounded(if age.as_ref().is_some_and(|a| a.is_baby) {
-                    25
-                } else {
-                    500
-                }) == 0;
+            let stroll = Cell::new(None);
+            let no_action = core.no_action_ticks;
+            let baby = age.as_ref().is_some_and(|a| a.is_baby);
             let evaluate = |def: &GoalDefinition<MobGoal>, running: bool| {
                 let goal = def.goal;
                 if let Some(slot) = goal.tempt_slot() {
@@ -1300,7 +1301,7 @@ impl ServerLevel {
                             })
                     }
                     MobGoal::LookAtPlayer => {
-                        if !try_watch {
+                        if !try_look(&mut rng.borrow_mut()) {
                             return false;
                         }
                         let rider = self
@@ -1324,7 +1325,7 @@ impl ServerLevel {
                         if running {
                             remaining >= 0
                         } else {
-                            try_turn
+                            try_look(&mut rng.borrow_mut())
                         }
                     }
                     MobGoal::EatBlock => {
@@ -1333,7 +1334,9 @@ impl ServerLevel {
                                 .get_comp::<crate::entity::SheepState>(id)
                                 .is_some_and(|s| s.eat_ticks > 0)
                         } else {
-                            eat_roll
+                            rng.borrow_mut()
+                                .next_u32_bounded(reduced_tick_delay(if baby { 50 } else { 1000 }))
+                                == 0
                                 && self
                                     .sheep_food(inputs.dim, inputs.pos.block_pos())
                                     .is_some()
@@ -1371,9 +1374,53 @@ impl ServerLevel {
                                 .owner_distance
                                 .is_some_and(|d| if running { d > 4.0 } else { d >= 100.0 })
                     }
+                    MobGoal::RandomStroll if farm_or_hostile => {
+                        if inputs.is_sitting
+                            || self
+                                .entities
+                                .get_comp::<MobMount>(id)
+                                .is_some_and(|mount| mount.passenger_id.is_some())
+                        {
+                            return false;
+                        }
+                        if running {
+                            return look.stroll.is_some()
+                                && (!look.admitted
+                                    || self.entities.get_comp::<MobNavigation>(id).is_some_and(
+                                        |nav| !nav.is_done() || nav.delayed_recompute,
+                                    ));
+                        }
+                        if parent.is_some() || !try_stroll(&mut rng.borrow_mut(), no_action) {
+                            return false;
+                        }
+                        let Some(collider) = self.entities.get_comp::<Collider>(id) else {
+                            return false;
+                        };
+                        let mut cache =
+                            OwnedChunkReadCache::new(self.chunks_for_dimension(inputs.dim));
+                        let body = NavigationBody {
+                            kind,
+                            collider: *collider,
+                        };
+                        let water = body_fluid(body.collider.bounding_box(inputs.pos), |p| {
+                            cache.get_block(p)
+                        })
+                        .water();
+                        let land = water || rng.borrow_mut().next_f32() >= 0.001;
+                        let goal = random_ground(
+                            &mut cache,
+                            body,
+                            inputs.pos,
+                            &mut rng.borrow_mut(),
+                            if water { 15 } else { 10 },
+                            7,
+                            land,
+                        );
+                        stroll.set(goal);
+                        goal.is_some()
+                    }
                     MobGoal::RandomStroll => {
-                        !yield_stroll
-                            && !inputs.is_sitting
+                        !inputs.is_sitting
                             && (!running || kind != MobKind::Witch || !inputs.has_target)
                     }
                     MobGoal::EndermanAnger | MobGoal::NetherMob => false,
@@ -1407,20 +1454,24 @@ impl ServerLevel {
                     }
                 },
             );
+            let rng = rng.into_inner();
             for d in definitions {
                 let started = changes.started.contains(&d.slot);
                 if !started && !changes.stopped.contains(&d.slot) {
                     continue;
                 }
                 match d.goal {
+                    MobGoal::RandomStroll if farm_or_hostile => {
+                        look.stroll = if started { stroll.get() } else { None };
+                        look.admitted = false;
+                    }
                     MobGoal::LookAtPlayer if started => {
                         look.look_player = watching.get();
-                        look.look_ticks = reduced_tick_delay(40 + rng.next_u32_bounded(40)) as i8;
+                        look.look_ticks = watch_duration(rng);
                     }
                     MobGoal::LookAtPlayer => look.look_player = None,
                     MobGoal::RandomLookAround if started => {
-                        look.look_angle = (rng.next_f64() * std::f64::consts::TAU) as f32;
-                        look.look_ticks = 20 + rng.next_u32_bounded(20) as i8;
+                        (look.look_angle, look.look_ticks) = turn_duration(rng);
                     }
                     MobGoal::EatBlock => {
                         if let Some(mut sheep) =
@@ -1478,6 +1529,7 @@ impl ServerLevel {
             }
         }
 
+        state.stroll = look.stroll;
         for def in definitions {
             if !core.goal_selector.is_slot_running(def.slot) {
                 continue;
@@ -1493,7 +1545,7 @@ impl ServerLevel {
                             self.entities.position(pid).map(|p| self.target_eye(pid, p))
                         })
                     } else {
-                        let (z, x) = f64::from(look.look_angle).sin_cos();
+                        let (z, x) = look.look_angle.sin_cos();
                         Some(Vec3::new(eye.x + x, eye.y, eye.z + z))
                     };
                     if let Some(pos) = target
@@ -2451,6 +2503,7 @@ impl ServerLevel {
                         shelter,
                     },
                     full_ai,
+                    &mut target_random,
                 );
 
                 if action_state.eat_start || action_state.eat_now {
@@ -2810,6 +2863,47 @@ impl ServerLevel {
                                 &dim_id,
                                 RequestKey::FollowParent(parent),
                             );
+                        }
+                    } else if active_goal == Some(MobGoal::RandomStroll)
+                        && let Some(goal) = action_state.stroll
+                    {
+                        nav_speed_modifier = if mob_kind == MobKind::Creeper {
+                            0.8
+                        } else {
+                            1.0
+                        };
+                        if let Some(idle) = self
+                            .entities
+                            .query_handle_mut::<&mut crate::entity::components::IdleLook>(
+                                mob_handle,
+                            )
+                        {
+                            if !idle.admitted {
+                                if full_ai {
+                                    idle.admitted = self.stroll_queue.admit(
+                                        mob_handle,
+                                        &dim_id,
+                                        RequestKey::Stroll,
+                                    );
+                                } else {
+                                    self.stroll_queue.renew(
+                                        mob_handle,
+                                        &dim_id,
+                                        RequestKey::Stroll,
+                                    );
+                                }
+                            }
+                            if idle.admitted {
+                                self.tick_block_path(
+                                    mob_handle,
+                                    goal,
+                                    &dim_id,
+                                    dim_cache.for_dim(&dim_id),
+                                    nav_eval,
+                                    full_ai,
+                                    0,
+                                );
+                            }
                         }
                     } else if active_goal == Some(MobGoal::RandomStroll) {
                         is_stroll_path = true;
@@ -5376,6 +5470,7 @@ impl ServerLevel {
                         shelter: None,
                     },
                     true,
+                    target_random,
                 );
                 if state.eat_start || state.eat_now {
                     grazing.push((mob_id, dim_id.clone(), mob_pos.block_pos(), state.eat_start));
@@ -5600,6 +5695,36 @@ mod navigation_tests {
             };
             assert_eq!(path_block(state), expected, "state {state}");
         }
+    }
+
+    #[test]
+    fn idle_goals_replay_patched_paper() {
+        let mut rows = include_str!("../../../tests/fixtures/ai/idle.txt").lines();
+        for seed in [0, 1, 42, 73, 101, 257, 1000, 65535] {
+            let mut rng = LegacyRandomSource::new(seed);
+            for i in 0..256 {
+                let walk = try_stroll(&mut rng, 0);
+                let rotate = try_look(&mut rng);
+                if !walk && !rotate {
+                    continue;
+                }
+                let (angle, ticks) = if rotate {
+                    turn_duration(&mut rng)
+                } else {
+                    (0., -1)
+                };
+                let row = rows.next().unwrap();
+                let fields: Vec<_> = row.split_whitespace().collect();
+                assert_eq!(fields[..4].join(" "), format!("{seed} {i} {walk} {ticks}"));
+                let x: f64 = fields[4].parse().unwrap();
+                assert!(
+                    ((if rotate { angle.cos() } else { 0. }) - x).abs() < 1e-12,
+                    "{row}"
+                );
+                assert_eq!(watch_duration(&mut rng).to_string(), fields[5]);
+            }
+        }
+        assert!(rows.next().is_none());
     }
 
     #[test]
@@ -5926,4 +6051,61 @@ fn find_shade(
         }
     }
     None
+}
+
+// Paper RandomPos samples ten offsets. Check collision and support against loaded
+// terrain before admitting a path search. An animal prefers grass over bare soil.
+fn random_ground(
+    cache: &mut OwnedChunkReadCache,
+    body: NavigationBody,
+    pos: Vec3,
+    rng: &mut LegacyRandomSource,
+    radius: i32,
+    height: i32,
+    land: bool,
+) -> Option<BlockPos> {
+    let mut best = None;
+    let mut weight = f64::NEG_INFINITY;
+    for _ in 0..10 {
+        let mut draw = |r: i32| rng.next_u32_bounded((2 * r + 1) as u32) as i32 - r;
+        let (dx, dy, dz) = (draw(radius), draw(height), draw(radius));
+        if dx == 0 && dz == 0 {
+            continue;
+        }
+        let mut p = pos.block_pos().offset(dx, dy, dz);
+        if !cache.is_loaded(p.chunk_pos()) {
+            continue;
+        }
+        if land {
+            while p.y < pos.block_pos().y + height
+                && !BlockCollisionTable::global()
+                    .boxes(cache.get_block(p))
+                    .is_empty()
+            {
+                p = p.offset(0, 1, 0);
+            }
+        }
+        let Some(state) = mob_can_occupy_feet_cached(cache, body, p) else {
+            continue;
+        };
+        if land && crate::entity::physics::is_water(state) {
+            continue;
+        }
+        let below = cache.get_block(p.offset(0, -1, 0));
+        let light = f64::from(cache.get_sky_light(p)) / 15.;
+        let score = if body.kind.is_hostile() {
+            -light
+        } else if GameRegistries::global().block_name_static_from_state(below)
+            == Some("minecraft:grass_block")
+        {
+            10.
+        } else {
+            light
+        };
+        if score > weight {
+            weight = score;
+            best = Some(p);
+        }
+    }
+    best
 }

@@ -1546,40 +1546,50 @@ async fn idle_strolls_have_an_independent_start_budget() {
             .spawn_mob(MobKind::Pig, Vec3::new(f64::from(x) + 0.5, -48.0, 8.5))
             .unwrap()
     });
+    // Hold all successful random starts until every pig has a reservation.
+    level.ai_budget.max_stroll_starts = 0;
+    for _ in 0..1000 {
+        level.tick().await;
+        if level.ai_work().strolls_deferred == 3 {
+            break;
+        }
+    }
+    assert_eq!(level.ai_work().strolls_deferred, 3);
+    assert!(
+        pigs.iter()
+            .all(|&id| level.mob_path(id).unwrap().is_empty())
+    );
     level.ai_budget.max_stroll_starts = 1;
     level.ai_budget.max_path_searches = 0;
-    for _ in 0..39 {
+    let mut started = 0;
+    for _ in 0..8 {
         level.tick().await;
+        let work = level.ai_work();
+        assert!(work.stroll_starts <= 1);
+        started += work.stroll_starts;
+        assert_eq!(work.strolls_deferred, 3 - started);
+        assert_eq!(work.path_searches, 0);
+        if started == 3 {
+            break;
+        }
     }
-    let mut started = std::collections::HashSet::new();
-    for age in 40..=45 {
+    assert_eq!(started, 3);
+    assert_eq!(level.ai_work().paths_deferred, 3);
+    level.ai_budget.max_path_searches = 1;
+    let mut moving = std::collections::HashSet::new();
+    for _ in 0..10 {
         level.tick().await;
-        let before = started.len();
+        assert!(level.ai_work().path_searches <= 1);
         for id in pigs {
-            if !level.mob_path(id).unwrap().is_empty() && started.insert(id) {
-                assert_eq!(
-                    (age + id) % 2,
-                    0,
-                    "stroll must start on a full selector pass"
-                );
+            if !level.mob_path(id).unwrap().is_empty() {
+                moving.insert(id);
             }
         }
-        let work = level.ai_work();
-        assert_eq!(work.stroll_starts, started.len() - before);
-        assert!(work.stroll_starts <= 1);
-        if age == 40 {
-            assert_eq!(work.strolls_deferred, 1);
-            assert_eq!(work.oldest_stroll_ticks, 1);
-        }
-        if age == 41 {
-            assert!(
-                work.oldest_stroll_ticks >= 2,
-                "reduced pass must retain the reservation"
-            );
+        if moving.len() == 3 {
+            break;
         }
     }
-    assert_eq!(started.len(), 3);
-    assert_eq!(level.ai_work().strolls_deferred, 0);
+    assert_eq!(moving.len(), 3);
 }
 
 #[tokio::test]
@@ -4502,6 +4512,8 @@ async fn terrain_step_up_compares_half_slab_and_iron_golem_one_block_step() {
     let bait = level
         .spawn_mob(MobKind::Zombie, Vec3::new(9.5, -47.0, 11.5))
         .unwrap();
+    // This test needs a stationary ledge target independent of the shared AI draws.
+    assert!(level.set_mob_no_ai(bait, true));
     let golem = level
         .spawn_mob(MobKind::IronGolem, Vec3::new(3.5, -48.0, 11.5))
         .unwrap();
@@ -5216,18 +5228,20 @@ async fn a4_float_runs_alongside_movement_and_stops_on_land() {
                 floats,
                 "{name}"
             );
-            assert!(
-                level.mob_is_goal_running(id, MobGoal::RandomStroll),
-                "{name}"
+            // Stroll is random. Float must leave MOVE available on every tick.
+            assert_eq!(
+                level.mob_disabled_goal_flags(id).unwrap() & zcraft::entity::ai::GOAL_MOVE,
+                0
             );
             jumped |= level.mob_move_intent(id).unwrap().jump;
         }
         assert_eq!(jumped, floats, "{name}");
         if floats {
             assert!(level.entity_position(id).unwrap().y > start.y, "{name}");
+            let moving = level.mob_is_goal_running(id, MobGoal::RandomStroll);
             assert!(level.remove_mob_goal(id, MobGoal::Float));
             assert!(!level.mob_move_intent(id).unwrap().jump);
-            assert!(level.mob_is_goal_running(id, MobGoal::RandomStroll));
+            assert_eq!(level.mob_is_goal_running(id, MobGoal::RandomStroll), moving);
             level.tick().await;
             assert!(!level.mob_is_goal_running(id, MobGoal::Float), "{name}");
             assert!(level.restore_mob_goals(id));
@@ -5281,6 +5295,7 @@ async fn mooshroom_inherits_wheat_temptation_and_panic() {
 async fn mooshroom_shearing_converts_to_cow_and_drops_mushrooms() {
     for baby in [false, true] {
         let (mut level, handle) = make_level();
+        level.ai_budget.max_stroll_starts = 0;
         let _rx = join(&mut level, &handle, 1, "Farmer").await;
         level
             .chunks
@@ -5501,20 +5516,6 @@ async fn follow_parent_checks_nearest_before_distance_and_keeps_its_target() {
     assert!(!level.mob_is_goal_running(baby, MobGoal::FollowParent));
 }
 
-// Select reproducible first-pass draws without depending on simulation time or entity UUIDs.
-fn a4_seed(id: i32, tick: u64, draw: usize) -> i64 {
-    use zcraft::world::noise::{LegacyRandomSource, coord_hash};
-    (0..100000)
-        .find(|&seed| {
-            let mut r = LegacyRandomSource::new(coord_hash(seed, id, tick as i32, 41) as i64);
-            let watch = r.next_f32() < 0.02;
-            let turn = r.next_f32() < 0.02;
-            let eat = r.next_u32_bounded(500) == 0;
-            [watch && !turn && !eat, !watch && turn && !eat, eat][draw]
-        })
-        .unwrap()
-}
-
 #[tokio::test]
 async fn a4_look_goals_track_and_release_players() {
     for name in [
@@ -5542,8 +5543,14 @@ async fn a4_look_goals_track_and_release_players() {
         let id = level
             .spawn_mob(MobKind::by_name(name).unwrap(), Vec3::new(4.5, -48., 8.5))
             .unwrap();
-        level.level_data.seed = a4_seed(id, level.current_tick + 1, 0);
-        level.tick().await;
+        // Exercise the real shared selector stream while keeping the observer in range.
+        level.remove_mob_goal(id, MobGoal::RandomStroll);
+        for _ in 0..1500 {
+            level.tick().await;
+            if level.mob_is_goal_running(id, MobGoal::LookAtPlayer) {
+                break;
+            }
+        }
         assert!(
             level.mob_is_goal_running(id, MobGoal::LookAtPlayer),
             "{name}"
@@ -5551,13 +5558,18 @@ async fn a4_look_goals_track_and_release_players() {
         assert_eq!(level.mob_controls(id).unwrap().look_control.wanted.x, 9.5);
         level.set_entity_transform(1, Vec3::new(14.5, -48., 8.5), None, None, true);
         for _ in 0..2 {
-            level.level_data.seed = a4_seed(id, level.current_tick + 1, 1);
             level.tick().await;
         }
         assert!(
             !level.mob_is_goal_running(id, MobGoal::LookAtPlayer),
             "{name}"
         );
+        for _ in 0..1500 {
+            level.tick().await;
+            if level.mob_is_goal_running(id, MobGoal::RandomLookAround) {
+                break;
+            }
+        }
         assert!(
             level.mob_is_goal_running(id, MobGoal::RandomLookAround),
             "{name}"
@@ -5570,6 +5582,11 @@ async fn a4_look_goals_track_and_release_players() {
 async fn sheep_regrow_wool_with_and_without_griefing() {
     for enabled in [true, false] {
         let (mut level, h) = make_level();
+        level.level_data.seed = (0..100000)
+            .find(|&seed| {
+                zcraft::world::noise::LegacyRandomSource::new(seed).next_u32_bounded(500) == 0
+            })
+            .unwrap();
         let _rx = join(&mut level, &h, 1, "Farmer").await;
         level
             .chunks
@@ -5596,7 +5613,6 @@ async fn sheep_regrow_wool_with_and_without_griefing() {
         let regs = GameRegistries::global();
         let grass = regs.block_state_id("minecraft:grass_block").unwrap();
         level.set_world_block(pos, grass).await;
-        level.level_data.seed = a4_seed(id, level.current_tick + 1, 2);
         level.tick().await;
         assert!(level.mob_is_goal_running(id, MobGoal::EatBlock));
         assert_eq!(
@@ -6097,4 +6113,120 @@ async fn zombie_conversion_counts_eye_submersion_and_resumes_after_reload() {
     let out = level.entity_to_nbt(drowned[0]).unwrap();
     assert_eq!(out.get_byte("IsBaby"), Some(1));
     assert_eq!(out.get("HandItems"), tag.get("HandItems"));
+}
+
+#[tokio::test]
+async fn a4_lifecycle_matches_dedicated_paper() {
+    use zcraft::nbt::NbtTag;
+    let frames: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("fixtures/ai/a4_server.json")).unwrap();
+    if let Some(jar) = std::env::var_os("ZCRAFT_PAPER_SERVER_JAR") {
+        let probe = std::process::Command::new("python3")
+            .arg("tools/paper_a4.py")
+            .arg(jar)
+            .output()
+            .unwrap();
+        assert!(
+            probe.status.success(),
+            "{}",
+            String::from_utf8_lossy(&probe.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Vec<serde_json::Value>>(&probe.stdout).unwrap(),
+            frames
+        );
+    }
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    level.level_data.mob_griefing = false;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(14., 80., 10.), None, None, true);
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::new(1, 0))
+        .await
+        .unwrap();
+    let regs = GameRegistries::global();
+    let dirt = regs.block_state_id("minecraft:dirt").unwrap();
+    let water = regs.block_state_id("minecraft:water").unwrap();
+    for x in 0..32 {
+        for z in 0..16 {
+            level.set_world_block(BlockPos::new(x, 79, z), dirt).await;
+        }
+    }
+    for x in 12..=14 {
+        for y in 80..=83 {
+            for z in 5..=7 {
+                level.set_world_block(BlockPos::new(x, y, z), water).await;
+            }
+        }
+    }
+    let creeper = level
+        .spawn_mob(MobKind::Creeper, Vec3::new(3.5, 80., 4.5))
+        .unwrap();
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(13.5, 80., 6.5))
+        .unwrap();
+    let skeleton = level
+        .spawn_mob(MobKind::Skeleton, Vec3::new(22.5, 80., 6.5))
+        .unwrap();
+    let wolf_pos = Vec3::new(20.5, 80., 6.5);
+    let wolf = level.spawn_mob(MobKind::Wolf, wolf_pos).unwrap();
+    level.set_mob_no_ai(wolf, true);
+    let mut animals = Vec::new();
+    for (i, name) in ["cow", "mooshroom", "sheep", "pig", "chicken"]
+        .into_iter()
+        .enumerate()
+    {
+        animals.push(
+            level
+                .spawn_mob(
+                    MobKind::by_name(name).unwrap(),
+                    Vec3::new(10.5 + 4. * i as f64, 80., 13.5),
+                )
+                .unwrap(),
+        );
+    }
+    for id in [creeper, zombie].into_iter().chain(animals.iter().copied()) {
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        if id == creeper {
+            tag.insert("NoAI", NbtTag::Byte(1));
+            tag.insert("ignited", NbtTag::Byte(1));
+            tag.insert("Fuse", NbtTag::Short(3));
+        } else if id == zombie {
+            tag.insert("DrownedConversionTime", NbtTag::Int(1));
+        } else {
+            tag.insert("Age", NbtTag::Int(-2));
+        }
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+    }
+    let mut previous = 0;
+    for frame in frames {
+        let tick = frame["tick"].as_u64().unwrap();
+        for _ in previous..tick {
+            level.tick().await;
+        }
+        previous = tick;
+        let ages: Vec<_> = animals
+            .iter()
+            .map(|&id| {
+                level
+                    .entity_to_nbt(id)
+                    .unwrap()
+                    .get_int("Age")
+                    .unwrap_or_default()
+            })
+            .collect();
+        let escaped = (tick == 20).then(|| {
+            level
+                .entity_position(skeleton)
+                .unwrap()
+                .distance_squared(wolf_pos)
+                > 4.01
+        });
+        let actual = serde_json::json!({"tick":tick,"creeper":level.entity_to_nbt(creeper).is_some_and(|t|t.get_byte("ignited")==Some(1)),"zombie":level.has_entity(zombie),"floor":level.get_world_block(BlockPos::new(3,79,4)).await==dirt,"drowned":!level.find_mobs_by_kind(MobKind::Drowned).is_empty(),"ages":ages,"escaped":escaped});
+        assert_eq!(actual, frame, "tick {tick}");
+    }
 }

@@ -967,7 +967,9 @@ mod spawn_bonus_tests {
 pub(crate) struct IdleLook {
     pub(crate) look_player: Option<EntityId>,
     pub(crate) look_ticks: i8,
-    pub(crate) look_angle: f32,
+    pub(crate) look_angle: f64,
+    pub(crate) stroll: Option<BlockPos>,
+    pub(crate) admitted: bool,
 }
 
 /// Only door capability persists. A loaded zombie must verify its surroundings again.

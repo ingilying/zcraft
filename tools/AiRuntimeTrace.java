@@ -13,6 +13,9 @@ import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.ai.Brain;
 import net.minecraft.world.entity.ai.control.JumpControl;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
+import net.minecraft.world.entity.ai.goal.LookAtPlayerGoal;
+import net.minecraft.world.entity.ai.goal.RandomLookAroundGoal;
+import net.minecraft.world.entity.ai.goal.WaterAvoidingRandomStrollGoal;
 import net.minecraft.world.entity.ai.goal.FollowParentGoal;
 import net.minecraft.world.entity.ai.navigation.GroundPathNavigation;
 import net.minecraft.world.entity.animal.cow.Cow;
@@ -85,6 +88,7 @@ public class AiRuntimeTrace {
         boolean jumped;
         JumpControl jumps;
         RandomSource rng;
+        public LivingEntity getControllingPassenger() { return null; }
         public RandomSource getRandom() { return rng; }
         public JumpControl getJumpControl() { return jumps; }
         public void setJumping(boolean value) { jumped = value; }
@@ -97,6 +101,37 @@ public class AiRuntimeTrace {
         public boolean isInWater() { return wet; }
         public float getPathfindingMalus(PathType type) { return costs.getOrDefault(type, type.getMalus()); }
         public void setPathfindingMalus(PathType type, float cost) { costs.put(type, cost); }
+    }
+
+    // Isolate the use gate from terrain. Each row consumes one shared Java random stream.
+    static String idle() throws Exception {
+        var body = fixture(Body.class);
+        var stroll = new WaterAvoidingRandomStrollGoal(body, 1.0) {
+            protected Vec3 getPosition() { return Vec3.ZERO; }
+        };
+        var turn = new RandomLookAroundGoal(body);
+        var watch = new LookAtPlayerGoal(body, net.minecraft.world.entity.player.Player.class, 6);
+        var watchTime = LookAtPlayerGoal.class.getDeclaredField("lookTime");
+        var turnTime = RandomLookAroundGoal.class.getDeclaredField("lookTime");
+        var relX = RandomLookAroundGoal.class.getDeclaredField("relX");
+        for (var field : List.of(watchTime, turnTime, relX)) field.setAccessible(true);
+        var lines = new StringBuilder();
+        for (int seed : new int[]{0, 1, 42, 73, 101, 257, 1000, 65535}) {
+            body.rng = RandomSource.create(seed);
+            for (int i = 0; i < 256; i++) {
+                boolean walk = stroll.canUse();
+                boolean rotate = turn.canUse();
+                if (rotate) turn.start();
+                if (rotate || walk) {
+                    watch.start();
+                    lines.append(seed).append(" ").append(i).append(" ").append(walk)
+                        .append(" ").append(rotate ? turnTime.getInt(turn) : -1)
+                        .append(" ").append(rotate ? relX.getDouble(turn) : 0)
+                        .append(" ").append(watchTime.getInt(watch)).append("\n");
+                }
+            }
+        }
+        return lines.toString();
     }
 
     static String floating() throws Exception {
@@ -228,6 +263,7 @@ public class AiRuntimeTrace {
         Files.writeString(dir.resolve("brain.txt"), brain());
         Files.writeString(dir.resolve("float.txt"), floating());
         Files.writeString(dir.resolve("parent.txt"), parent());
+        Files.writeString(dir.resolve("idle.txt"), idle());
         // Bootstrap alone does not load datapack fluid tags.
         var bind = Holder.Reference.class.getDeclaredMethod("bindTags", Collection.class);
         bind.setAccessible(true);

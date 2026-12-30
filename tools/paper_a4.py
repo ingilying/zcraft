@@ -1,0 +1,57 @@
+"""Sample A4 lifecycle transitions from a frozen, disposable Paper world."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import json
+import re
+import sys
+
+from paper_server_behavior import paper_server, probe_position
+
+
+def scene(console):
+    console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
+    console.command("tick freeze", "time set midnight", "difficulty normal",
+                    "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
+                    "forceload add 0 0 31 15")
+    for x in [0, 16]:
+        for _ in range(100):
+            if "[Server] READY" in console.command(f"execute if loaded {x} 80 0 run say READY"):
+                break
+        else:
+            raise RuntimeError("Unloaded A4 probe chunk")
+    animals = ["cow", "mooshroom", "sheep", "pig", "chicken"]
+    console.command(
+        "fill 0 79 0 31 79 15 dirt", "fill 12 80 5 14 83 7 water",
+        'summon creeper 3.5 80 4.5 {NoAI:1b,ignited:1b,Fuse:3s,PersistenceRequired:1b}',
+        'summon zombie 13.5 80 6.5 {DrownedConversionTime:1,PersistenceRequired:1b}',
+        'summon skeleton 22.5 80 6.5 {PersistenceRequired:1b,Tags:["skeleton_probe"]}',
+        'summon wolf 20.5 80 6.5 {NoAI:1b}',
+        *(f'summon {name} {10 + i*4}.5 80 13.5 {{Age:-2,PersistenceRequired:1b}}'
+          for i, name in enumerate(animals)))
+    frames = []
+    previous = 0
+    for tick in [0, 1, 2, 3, 4, 20]:
+        if tick:
+            console.step(tick - previous)
+        previous = tick
+        checks = {"creeper": 'entity @e[type=creeper,nbt={ignited:1b}]',
+                  "floor": "block 3 79 4 dirt",
+                  "zombie": "entity @e[type=zombie]",
+                  "drowned": "entity @e[type=drowned]"}
+        out = console.command(*(f"execute if {cond} run say FOUND_{name}" for name, cond in checks.items()),
+                              *(f"data get entity @e[type={kind},limit=1] Age" for kind in animals))
+        ages = list(map(int, re.findall(r"entity data: (-?\d+)", out)))
+        if len(ages) != len(animals):
+            raise RuntimeError(out)
+        x, _, z = probe_position(console, "skeleton_probe")
+        frames.append({"tick": tick, **{name: f"[Server] FOUND_{name}" in out for name in checks}, "ages": ages, "escaped": (x - 20.5)**2 + (z - 6.5)**2 > 4.01 if tick == 20 else None})
+    return frames
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory(prefix="zcraft-a4-") as temp:
+        work = Path(temp)
+        (work / "spigot.yml").write_text(
+            "world-settings:\n  default:\n    entity-activation-range:\n      animals: 0\n      monsters: 0\n")
+        with paper_server(Path(sys.argv[1]), work, "server-port=0\n") as server:
+            print(json.dumps(scene(server), indent=2))

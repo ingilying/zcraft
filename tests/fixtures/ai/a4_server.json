@@ -1,0 +1,92 @@
+[
+  {
+    "tick": 0,
+    "creeper": true,
+    "floor": true,
+    "zombie": true,
+    "drowned": false,
+    "ages": [
+      -2,
+      -2,
+      -2,
+      -2,
+      -2
+    ],
+    "escaped": null
+  },
+  {
+    "tick": 1,
+    "creeper": true,
+    "floor": true,
+    "zombie": true,
+    "drowned": false,
+    "ages": [
+      -1,
+      -1,
+      -1,
+      -1,
+      -1
+    ],
+    "escaped": null
+  },
+  {
+    "tick": 2,
+    "creeper": true,
+    "floor": true,
+    "zombie": false,
+    "drowned": true,
+    "ages": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "escaped": null
+  },
+  {
+    "tick": 3,
+    "creeper": false,
+    "floor": true,
+    "zombie": false,
+    "drowned": true,
+    "ages": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "escaped": null
+  },
+  {
+    "tick": 4,
+    "creeper": false,
+    "floor": true,
+    "zombie": false,
+    "drowned": true,
+    "ages": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "escaped": null
+  },
+  {
+    "tick": 20,
+    "creeper": false,
+    "floor": true,
+    "zombie": false,
+    "drowned": true,
+    "ages": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "escaped": true
+  }
+]
