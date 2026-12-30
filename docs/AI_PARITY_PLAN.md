@@ -303,6 +303,13 @@
 - 对齐伤害与交互顺序：穿戴 `BODY` 时按 `sulfur_cube_with_block_immune_to` 免疫箭矢、近战、爆炸、仙人掌、摔落、冰冻、热地板、甜浆果、三叉戟与风弹，火焰或燃烧箭使爆炸原型按普通引信点燃、爆炸伤害按短引信 `fuse/8 + rand(fuse/4)` 点燃；`TNT_EXPLODES=false` 阻断点燃与爆炸；`mob_griefing` 决定爆炸破坏方块；引信归零在 `y+0.0625` 触发爆炸并移除实体；剪刀/吞食/引火/水桶交互顺序、幼体喂食与成年尺寸切换、热接触伤害、流体振动浮力与 `travelInFluid`、非上浮原型沉降。
 - [专服快照](../tests/fixtures/ai/a5_sulfur_cubes.json)核验尺寸与生命值、物品吞食入体、红石块引信与爆炸破方块、`tnt_explodes=false` 负例、死亡双幼体分裂与浮力（[专服回归](../tests/phase6_smoke.rs#L12433)）。Rust 场景另覆盖引诱/搜寻/随机转向/跳跃/浮水目标、目标索敌、吞食/剪毛/水桶捕获放生与 NBT 保留、引信与伤害免疫、热接触、幼体喂食与浮力对照。运行 `cargo test --locked --test phase6_smoke a5_sulfur_cube_goals_and_mechanics`、`cargo test --locked --test phase6_smoke a5_sulfur_cube_interactions_fuse_bucket_and_fluid`、`cargo test --locked --test phase6_smoke a5_sulfur_cubes_match_dedicated_paper` 与 `python3 tools/check_ai_parity.py --source-only`。
 
+### A5 第十批　幻翼
+
+- [幻翼](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Phantom.java)的 4 条目标与索敌注册全部升级为 `pass`，对齐 `PhantomAttackStrategyGoal`（优先级 1，无标记，`reducedTickDelay(10)` 首轮俯冲与 `8+rand(4)` 秒冷却）、`PhantomSweepAttackGoal`（优先级 2，`MOVE`，每 20 刻外扩 16 格搜索存活猫并中断俯冲、清除目标）、`PhantomCircleAroundAnchorGoal`（优先级 3，`MOVE`，5+rand(10) 半径、-4+rand(9) 高度、随机顺逆时针及 350/250/450 刻节奏）和 `PhantomAttackPlayerTargetGoal`（优先级 1，无标记，`reducedTickDelay(20)` 首扫与 30 刻冷却、按 Y 降序扫描 64 格内玩家并应用 `TargetingConditions.forCombat().range(64)` 与 `DEFAULT` 检查）。
+- 对齐专属机制：`PhantomMoveControl` 三维转向、4° 偏航逼近、速度 0.1→1.8/0.2 收敛、碰撞掉头与俯仰/移动向量；`PhantomLookControl` 空实现与 `PhantomBodyRotationControl` 同步；`PhantomSweepAttackGoal` 以 `inflate(0.2)` 碰撞箱造成 `6+size` 伤害、受伤或水平碰撞中断；`PhantomAttackStrategyGoal` 停止时将锚点重置到 `MOTION_BLOCKING` 高度上 `10+rand(20)` 格并抬高到海平面以上；`size` 缩放 `1+0.15*size` 碰撞箱且 NBT 持久化 `anchor_pos`/`size`/`Paper.ShouldBurnInDay`；`shouldBurnInDay=false` 阻断日照点燃；`#minecraft:fall_damage_immune` 与无摔落伤害。
+- 接入 Paper 配置分支 `phantoms_only_attack_insomniacs`（默认 `true`）、`player_insomnia_start_ticks`（默认 `72000`）与 `phantoms_do_not_spawn_on_creative_players`（默认 `true`），以玩家 `time_since_rest` 统计（存活非睡眠逐刻递增、入睡/死亡清零）判定失眠；`TargetingConditions` 排除创造/旁观/和平并检查视线。
+- [专服快照](../tests/fixtures/ai/a5_phantom.json)核验 `size`/`anchor_pos`/`Paper.ShouldBurnInDay` NBT、`size=2` 攻击伤害 8.0、盘旋水平移动与留空、`ShouldBurnInDay=false` 不燃烧及默认白昼燃烧（[专服回归](../tests/phase6_smoke.rs#L8561)）。Rust 场景另覆盖 20/30 刻扫描节奏、失眠与配置开关、俯冲伤害、猫打断、锚点重置、NBT 重载与日照规则。运行 `cargo test --locked --test phase6_smoke a5_phantom`（含 `a5_phantom_target_scan_insomnia_and_config`、`a5_phantom_circle_swoop_bite_cat_and_relocation`、`a5_phantom_matches_dedicated_paper`）、`cargo test --locked --test phase6_smoke phantom_scans` 与 `python3 tools/check_ai_parity.py --source-only`。
+
 ### A4–A10　逐族接入
 
 | 批次 | 数量 | 该批必须交付的共用机制与联动 |
