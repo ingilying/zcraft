@@ -594,6 +594,27 @@ impl ServerLevel {
         if !can_hurt || amount <= 0.0 {
             return DamageOutcome::Ignored;
         }
+        let mut amount = amount;
+        if self.mob_kind(victim_id) == Some(MobKind::Witch) {
+            if attacker_id == Some(victim_id) {
+                return DamageOutcome::Ignored;
+            }
+            if matches!(kind, DamageKind::Magic) {
+                amount *= 0.15;
+            }
+            if let Some(mut witch) = self
+                .entities
+                .get_comp_mut::<crate::entity::components::WitchState>(victim_id)
+            {
+                witch.last_hurt_fire = matches!(
+                    kind,
+                    DamageKind::Lava
+                        | DamageKind::InFire
+                        | DamageKind::OnFire
+                        | DamageKind::HotFloor
+                );
+            }
+        }
 
         // Paper `Enderman.hurtServer`: immune to projectiles when not riding a vehicle;
         // repeatedly attempts to teleport away (up to 64 attempts).

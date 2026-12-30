@@ -519,6 +519,7 @@ impl MobKind {
             SILVERFISH => 0.13,
             Self::Generic(_) => 0.10,
             Self::Enderman | Self::Spider | Self::Piglin | Self::Wolf | Self::Cat => 0.16,
+            Self::Witch => 0.25,
             Self::Zombie
             | Self::ZombieVillager
             | Self::Skeleton
@@ -529,7 +530,6 @@ impl MobKind {
             | Self::Drowned
             | Self::Guardian
             | Self::Phantom
-            | Self::Witch
             | Self::Giant
             | Self::Illusioner => 0.14,
             Self::Endermite | Self::MagmaCube | Self::IronGolem => 0.13,
@@ -542,6 +542,18 @@ impl MobKind {
             | Self::GlowSquid
             | Self::Ghast => 0.10,
         }
+    }
+
+    /// Paper `Raider` hierarchy (includes Witch and the four illager types).
+    pub fn is_raider(self) -> bool {
+        matches!(self, Self::Witch | Self::Illusioner)
+            || matches!(
+                self.entity_type_name(),
+                "minecraft:evoker"
+                    | "minecraft:vindicator"
+                    | "minecraft:pillager"
+                    | "minecraft:ravager"
+            )
     }
 
     pub fn attack_damage(self) -> f32 {
@@ -1093,6 +1105,9 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
             MobGoal::Float,
         ) => 1,
         ("minecraft:pig", MobGoal::FollowParent) => 5,
+        // Witch.registerGoals:68 FloatGoal at 1, :71/:72 LookAt/RandomLookAround at 3.
+        ("minecraft:witch", MobGoal::Float) => 1,
+        ("minecraft:witch", MobGoal::LookAtPlayer | MobGoal::RandomLookAround) => 3,
         // Squid.registerGoals:60 `SquidRandomMovementGoal` at 0.
         ("minecraft:glow_squid" | "minecraft:squid", MobGoal::RandomStroll) => 0,
         // SnowGolem.registerGoals:57 / Witch.registerGoals:70 at 2.
@@ -1226,6 +1241,7 @@ pub(crate) const fn default_target_goal_priority(goal: TargetGoal) -> u8 {
         | TargetGoal::EndermanLookForPlayer
         | TargetGoal::PhantomAttackPlayer => 1,
         TargetGoal::OwnerHurt => 2,
+        TargetGoal::WitchHealRaiders => 2,
         TargetGoal::Nearest(TargetClass::Player) => 2,
         TargetGoal::Nearest(_) | TargetGoal::ResetUniversalAnger => 3,
     }
@@ -1264,6 +1280,7 @@ pub(crate) const fn target_goal_priority(kind: MobKind, goal: TargetGoal) -> u8 
         ) => 1,
         (MobKind::Enderman, TargetGoal::EndermanLookForPlayer) => 1,
         (MobKind::Phantom, TargetGoal::PhantomAttackPlayer) => 1,
+        (MobKind::Witch, TargetGoal::WitchHealRaiders) => 2,
         // Witch.registerGoals:75, Vex.registerGoals:95, Ravager.registerGoals:83,
         // IronGolem.registerGoals:78, PolarBear.registerGoals:97 at 3.
         (
@@ -1293,6 +1310,7 @@ pub(crate) const fn target_goal_interval(kind: MobKind, goal: TargetGoal) -> u32
     match (kind, goal) {
         // IronGolem.registerGoals:79 passes 5.
         (MobKind::IronGolem, TargetGoal::Nearest(TargetClass::Hostile)) => 5,
+        (MobKind::Witch, TargetGoal::WitchHealRaiders) => 500,
         _ => 10,
     }
 }
@@ -1342,6 +1360,7 @@ pub(crate) enum TargetGoal {
     OwnerHurt,
     EndermanLookForPlayer,
     PhantomAttackPlayer,
+    WitchHealRaiders,
     Nearest(TargetClass),
     ResetUniversalAnger,
 }
@@ -1356,6 +1375,7 @@ impl TargetGoal {
                 | Self::OwnerHurt
                 | Self::EndermanLookForPlayer
                 | Self::PhantomAttackPlayer
+                | Self::WitchHealRaiders
                 | Self::Nearest(TargetClass::Villager | TargetClass::Hostile)
         )
     }
@@ -1412,6 +1432,8 @@ impl TargetGoal {
         const SLIME_GOLEM: GoalDefinition<TargetGoal> = Nearest(IronGolem).register(SLIME);
         const RAVAGER_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(RAVAGER);
         const VEX_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(VEX);
+        const WITCH_HURT: GoalDefinition<TargetGoal> = HurtBy.register(MobKind::Witch);
+        const WITCH_HEAL: GoalDefinition<TargetGoal> = WitchHealRaiders.register(MobKind::Witch);
         const WITCH_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(MobKind::Witch);
         const WOLF_DEFEND: GoalDefinition<TargetGoal> = OwnerHurtBy.register(MobKind::Wolf);
         const WOLF_ASSIST: GoalDefinition<TargetGoal> = OwnerHurt.register(MobKind::Wolf);
@@ -1488,7 +1510,8 @@ impl TargetGoal {
         const GHAST_TABLE: [GoalDefinition<TargetGoal>; 1] = TargetGoal::with_slots([GHAST_PLAYER]);
         const MAGMA_CUBE_TABLE: [GoalDefinition<TargetGoal>; 2] =
             TargetGoal::with_slots([MAGMA_CUBE_PLAYER, CUBE_GOLEM]);
-        const WITCH_TABLE: [GoalDefinition<TargetGoal>; 1] = TargetGoal::with_slots([WITCH_PLAYER]);
+        const WITCH_TABLE: [GoalDefinition<TargetGoal>; 3] =
+            TargetGoal::with_slots([WITCH_HURT, WITCH_HEAL, WITCH_PLAYER]);
         const WOLF_TABLE: [GoalDefinition<TargetGoal>; 5] = TargetGoal::with_slots([
             WOLF_DEFEND,
             WOLF_ASSIST,
@@ -1915,9 +1938,14 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::PhantomSweepAttack,
             MobGoal::PhantomCircleAroundAnchor,
         ],
-        MobKind::Ghast | MobKind::Witch | MobKind::Illusioner => {
-            &[MobGoal::RangedBow, MobGoal::RandomStroll]
-        }
+        MobKind::Ghast | MobKind::Illusioner => &[MobGoal::RangedBow, MobGoal::RandomStroll],
+        MobKind::Witch => &[
+            MobGoal::Float,
+            MobGoal::RangedBow,
+            MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+        ],
         MobKind::Creeper => &[
             MobGoal::Float,
             MobGoal::CreeperSwell,
@@ -3652,6 +3680,7 @@ mod tests {
             TargetGoal::OwnerHurt,
             TargetGoal::EndermanLookForPlayer,
             TargetGoal::PhantomAttackPlayer,
+            TargetGoal::WitchHealRaiders,
             TargetGoal::Nearest(TargetClass::Player),
             TargetGoal::Nearest(TargetClass::Villager),
             TargetGoal::Nearest(TargetClass::IronGolem),
@@ -3692,6 +3721,7 @@ mod tests {
             TargetGoal::OwnerHurt => "OwnerHurt",
             TargetGoal::EndermanLookForPlayer => "EndermanLookForPlayer",
             TargetGoal::PhantomAttackPlayer => "PhantomAttackPlayerTargetGoal",
+            TargetGoal::WitchHealRaiders => "WitchHealRaiders",
             TargetGoal::Nearest(TargetClass::Player) => "NearestPlayer",
             TargetGoal::Nearest(TargetClass::Villager) => "NearestVillager",
             TargetGoal::Nearest(TargetClass::IronGolem) => "NearestIronGolem",

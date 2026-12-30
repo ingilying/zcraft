@@ -8416,6 +8416,270 @@ async fn phantom_test_level() -> (ServerLevel, OutboundReceiver) {
     (level, rx)
 }
 
+async fn a5_witch_scene() -> (ServerLevel, OutboundReceiver) {
+    let (mut level, handle) = make_level();
+    let rx = join(&mut level, &handle, 1, "Steve").await;
+    level.day_time = 18_000;
+    level
+        .chunks
+        .encode_chunk_cached(ChunkPos::ZERO)
+        .await
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(14.5, -48.0, 14.5), None, None, true);
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    (level, rx)
+}
+
+#[tokio::test]
+async fn a5_witch_goals_potions_drinking_and_raider_heal() {
+    // Idle goals run and float is registered at its Witch priority.
+    let (mut level, _rx) = a5_witch_scene().await;
+    let witch = level
+        .spawn_mob(MobKind::Witch, Vec3::new(8.5, -48.0, 8.5))
+        .unwrap();
+    // Idle goals run; FloatGoal only admits in fluid.
+    let mut saw_idle = false;
+    for _ in 0..400 {
+        level.tick().await;
+        if level.mob_is_goal_running(witch, MobGoal::RandomStroll)
+            || level.mob_is_goal_running(witch, MobGoal::LookAtPlayer)
+            || level.mob_is_goal_running(witch, MobGoal::RandomLookAround)
+        {
+            saw_idle = true;
+            break;
+        }
+    }
+    assert!(saw_idle, "witch idle goals should run");
+
+    // Water breathing drinking and effect apply.
+    let regs = GameRegistries::global();
+    let water = regs.block_state_id("minecraft:water").unwrap();
+    let stone = regs.block_state_id("minecraft:stone").unwrap();
+    for x in 7..=9 {
+        for z in 7..=9 {
+            if x != 8 || z != 8 {
+                for y in -48..=-42 {
+                    level.set_world_block(BlockPos::new(x, y, z), stone).await;
+                }
+            }
+        }
+    }
+    for y in -48..=-42 {
+        level.set_world_block(BlockPos::new(8, y, 8), water).await;
+    }
+    for _ in 0..5 {
+        level.tick().await;
+    }
+    assert!(level.mob_is_goal_running(witch, MobGoal::Float));
+    let mut saw_drinking = false;
+    for _ in 0..400 {
+        level.tick().await;
+        if let Some((true, time, potion, ..)) = level.mob_witch_state(witch) {
+            saw_drinking = true;
+            assert!(time > 0);
+            assert_eq!(potion.as_deref(), Some("minecraft:water_breathing"));
+            break;
+        }
+    }
+    assert!(saw_drinking, "witch should drink water breathing");
+    for _ in 0..40 {
+        level.tick().await;
+    }
+    assert!(level.has_effect(witch, "minecraft:water_breathing"));
+    assert_eq!(
+        level.mob_witch_state(witch).map(|s| s.0),
+        Some(false),
+        "finished drinking clears using item"
+    );
+
+    // Potion throw selection and hurt-by raider ignore.
+    let (mut level, _rx) = a5_witch_scene().await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
+    let witch = level
+        .spawn_mob(MobKind::Witch, Vec3::new(8.5, -48.0, -1.5))
+        .unwrap();
+    tick_until_target(&mut level, witch, 1).await;
+    // Damage from a raider is ignored by HurtByTargetGoal (Raider.class ignore).
+    let vind = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:vindicator").unwrap(),
+            Vec3::new(9.5, -48.0, -2.5),
+        )
+        .unwrap();
+    assert!(level.hurt(witch, Some(vind), DamageKind::Melee, 1.0));
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    assert_eq!(level.mob_target(witch), Some(Some(1)));
+
+    // Relocate to test close-range poison selection and heal raider.
+    level.remove_entity(witch);
+    level.remove_entity(vind);
+    level.set_entity_transform(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
+    let witch = level
+        .spawn_mob(MobKind::Witch, Vec3::new(8.5, -48.0, 2.5))
+        .unwrap();
+    tick_until_target(&mut level, witch, 1).await;
+    let mut potion = None;
+    for _ in 0..120 {
+        level.tick().await;
+        if level.any_projectile(|p| {
+            if p.kind == ProjectileKind::SplashPotion {
+                potion = p.potion_name.clone();
+                true
+            } else {
+                false
+            }
+        }) {
+            break;
+        }
+    }
+    assert_eq!(potion.as_deref(), Some("minecraft:poison"));
+
+    // Heal injured raider during active raid, then attackPlayers disabled by cooldown.
+    let (mut level, _rx) = a5_witch_scene().await;
+    let witch = level
+        .spawn_mob(MobKind::Witch, Vec3::new(8.5, -48.0, 8.5))
+        .unwrap();
+    let vind = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:vindicator").unwrap(),
+            Vec3::new(6.5, -48.0, 8.5),
+        )
+        .unwrap();
+    level.set_mob_no_ai(vind, true);
+    let hp = level.entity_health(vind).unwrap();
+    assert!(level.hurt(vind, None, DamageKind::Generic, hp - 2.0));
+    assert!(level.set_mob_witch_raid_active(witch, true));
+    let mut healed = false;
+    for _ in 0..160 {
+        level.tick().await;
+        if level.any_projectile(|p| {
+            p.kind == ProjectileKind::SplashPotion
+                && p.potion_name.as_deref() == Some("minecraft:healing")
+        }) {
+            healed = true;
+            break;
+        }
+    }
+    assert!(healed, "witch should throw healing at injured raider");
+    let cooldown = level.mob_witch_state(witch).unwrap().3;
+    assert!(cooldown > 0);
+    assert_eq!(level.mob_target(witch), Some(None));
+}
+
+#[tokio::test]
+async fn a5_witch_heal_raider_cooldown_and_magic_resistance() {
+    let (mut level, _rx) = a5_witch_scene().await;
+    let witch = level
+        .spawn_mob(MobKind::Witch, Vec3::new(8.5, -48.0, 8.5))
+        .unwrap();
+    level.set_mob_no_ai(witch, true);
+    assert_eq!(level.entity_health(witch), Some(26.0));
+    assert!(level.hurt(witch, None, DamageKind::Magic, 10.0));
+    assert_eq!(level.entity_health(witch), Some(24.5));
+    for _ in 0..21 {
+        level.tick().await;
+    }
+    assert!(level.hurt(witch, None, DamageKind::Melee, 4.0));
+    assert_eq!(level.entity_health(witch), Some(20.5));
+    let before = level.entity_health(witch);
+    assert!(!level.hurt(witch, Some(witch), DamageKind::Magic, 10.0));
+    assert_eq!(level.entity_health(witch), before);
+
+    // Cooldown blocks attackPlayers acquisition until it reaches zero.
+    let (mut level, _rx) = a5_witch_scene().await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -48.0, 8.5), None, None, true);
+    let witch = level
+        .spawn_mob(MobKind::Witch, Vec3::new(8.5, -48.0, 1.5))
+        .unwrap();
+    assert!(level.set_mob_witch_raid_active(witch, true));
+    let vind = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:vindicator").unwrap(),
+            Vec3::new(6.5, -48.0, 1.5),
+        )
+        .unwrap();
+    level.set_mob_no_ai(vind, true);
+    let hp = level.entity_health(vind).unwrap();
+    assert!(level.hurt(vind, None, DamageKind::Generic, hp - 2.0));
+    let mut saw_heal_target = false;
+    for _ in 0..100 {
+        level.tick().await;
+        if level.mob_target(witch) == Some(Some(vind)) {
+            saw_heal_target = true;
+            break;
+        }
+    }
+    assert!(saw_heal_target, "active raid should target injured raider");
+    assert!(level.mob_witch_state(witch).unwrap().3 > 0);
+    // Remove raider; while cooldown is active Witch does not acquire the player.
+    level.remove_entity(vind);
+    let mut blocked = 0;
+    for _ in 0..20 {
+        level.tick().await;
+        if level.mob_target(witch) == Some(None) {
+            blocked += 1;
+        }
+    }
+    assert!(blocked > 0, "attackPlayers blocked during heal cooldown");
+}
+
+#[tokio::test]
+async fn a5_witch_matches_dedicated_paper() {
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a5_witch.json"), &["--witch"]);
+    let expected = &frames[0];
+    let (mut level, _rx) = a5_witch_scene().await;
+    let regs = GameRegistries::global();
+    let water = regs.block_state_id("minecraft:water").unwrap();
+    let stone = regs.block_state_id("minecraft:stone").unwrap();
+    for x in 7..=9 {
+        for z in 7..=9 {
+            if x != 8 || z != 8 {
+                for y in -48..=-42 {
+                    level.set_world_block(BlockPos::new(x, y, z), stone).await;
+                }
+            }
+        }
+    }
+    for y in -48..=-42 {
+        level.set_world_block(BlockPos::new(8, y, 8), water).await;
+    }
+    let witch = level
+        .spawn_mob(MobKind::Witch, Vec3::new(8.5, -48.0, 8.5))
+        .unwrap();
+    for _ in 0..160 {
+        level.tick().await;
+    }
+    assert_eq!(
+        expected["drinks_water_breathing"],
+        level.has_effect(witch, "minecraft:water_breathing")
+    );
+
+    let (mut level, _rx) = a5_witch_scene().await;
+    let resist = level
+        .spawn_mob(MobKind::Witch, Vec3::new(8.5, -48.0, 8.5))
+        .unwrap();
+    level.set_mob_no_ai(resist, true);
+    assert!(level.hurt(resist, None, DamageKind::Magic, 10.0));
+    assert_eq!(
+        expected["magic_resistance_15pct"],
+        level.entity_health(resist) == Some(24.5)
+    );
+    assert_eq!(
+        expected["movement_speed_matches"],
+        (MobKind::Witch.move_speed() - 0.25).abs() < 1e-9
+    );
+}
+
 #[tokio::test]
 async fn a5_phantom_target_scan_insomnia_and_config() {
     let (mut level, _rx) = phantom_test_level().await;

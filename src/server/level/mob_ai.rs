@@ -18,7 +18,7 @@ use crate::entity::ai::{
 };
 use crate::entity::components::{
     CubeMobState, CubeSize, DrownedState, EndermanState, EndermiteState, PhantomAttackPhase,
-    PhantomState, Retaliation, SilverfishState, SulfurCubeState,
+    PhantomState, Retaliation, SilverfishState, SulfurCubeState, WitchState,
 };
 use crate::entity::physics::{Fluid, body_fluid};
 use crate::entity::{
@@ -51,6 +51,8 @@ pub(super) use super::navigation::{NavigationKind, can_open_wooden_door, navigat
 use super::systems::mob_ai::{Perception, player_wearing_gold_armor_data};
 use super::world_sim::{OwnedChunkReadCache, OwnedDimChunkCache};
 use super::{OutboundPacket, ServerLevel};
+
+type RangedShot = (String, EntityId, Vec3, Vec3, ProjectileKind, Option<String>);
 
 fn retaliation_target(
     pending: Option<Retaliation>,
@@ -4075,7 +4077,7 @@ impl ServerLevel {
         let mut melee_swings: Vec<(String, EntityId)> = Vec::new();
         let mut beam_attacks = Vec::new();
         let mut explosions: Vec<(String, EntityId, Vec3, f32)> = Vec::new();
-        let mut ranged_shots: Vec<(String, EntityId, Vec3, Vec3, ProjectileKind)> = Vec::new();
+        let mut ranged_shots: Vec<RangedShot> = Vec::new();
         let mut fall_damage: Vec<(EntityId, f32)> = Vec::new();
         let mut metadata_broadcasts: Vec<MetadataBroadcast> = Vec::new();
         let mut brain_side_effects = BrainSideEffects::default();
@@ -4682,7 +4684,11 @@ impl ServerLevel {
                                         |id| self.entities.player(id).is_some(),
                                     )
                                     .and_then(live_target_any_range)
-                                    .filter(|(id, pos)| eligible(*id, *pos, false, false)),
+                                    .filter(|(id, pos)| {
+                                        !(mob_kind == MobKind::Witch
+                                            && self.mob_kind(*id).is_some_and(MobKind::is_raider))
+                                            && eligible(*id, *pos, false, false)
+                                    }),
                                     TargetGoal::PhantomAttackPlayer => {
                                         let only_insomniacs = self
                                             .dimensions
@@ -4717,6 +4723,29 @@ impl ServerLevel {
                                             )
                                         })
                                     }
+                                    TargetGoal::WitchHealRaiders => {
+                                        match self
+                                            .entities
+                                            .get_comp::<WitchState>(mob_id)
+                                            .map(|s| (s.raid_active, s.heal_raiders_cooldown))
+                                        {
+                                            Some((raid_active, cooldown))
+                                                if cooldown <= 0
+                                                    && target_random.next(1) != 0
+                                                    && raid_active =>
+                                            {
+                                                self.nearest_witch_healable_raider(
+                                                    mob_id,
+                                                    &dim_id,
+                                                    mob_pos,
+                                                    eye,
+                                                    range,
+                                                    |id, pos| eligible(id, pos, true, false),
+                                                )
+                                            }
+                                            _ => None,
+                                        }
+                                    }
                                     TargetGoal::Nearest(TargetClass::Player) => {
                                         perception.players.get(&dim_id).and_then(|grid| {
                                             grid.nearest_attackable_player(
@@ -4735,6 +4764,13 @@ impl ServerLevel {
                                                         ) && mob_kind.entity_type_name()
                                                             != "minecraft:slime")
                                                             || (mob_pos.y - pos.y).abs() <= 4.0)
+                                                        && !(mob_kind == MobKind::Witch
+                                                            && self
+                                                                .entities
+                                                                .get_comp::<WitchState>(mob_id)
+                                                                .is_some_and(|w| {
+                                                                    w.heal_raiders_cooldown > 0
+                                                                }))
                                                         && eligible(id, pos, true, drowned_bright)
                                                 },
                                             )
@@ -4799,6 +4835,15 @@ impl ServerLevel {
                                 retained.is_some()
                             },
                         );
+                        if changes.started.iter().any(|&slot| {
+                            definitions
+                                .iter()
+                                .any(|d| d.slot == slot && d.goal == TargetGoal::WitchHealRaiders)
+                        }) && let Some(mut witch) =
+                            self.entities.get_comp_mut::<WitchState>(mob_id)
+                        {
+                            witch.heal_raiders_cooldown = reduced_tick_delay(200) as i32;
+                        }
                         let mut enderman_look_at_pending: Option<Vec3> = None;
                         if mob_kind == MobKind::Enderman {
                             let em_slot = definitions
@@ -4967,6 +5012,9 @@ impl ServerLevel {
                 }
             }
 
+            if mob_kind == MobKind::Witch {
+                self.tick_witch_ai_step(mob_id, &dim_id, mob_pos, eye, &mut target_random);
+            }
             if let Some(core) = self.entities.query_handle_mut::<&MobCore>(mob_handle)
                 && core.goal_selector.disabled_flags() & GOAL_MOVE != 0
             {
@@ -5439,8 +5487,10 @@ impl ServerLevel {
                     } else if handled_ranged {
                         skip_navigation = true;
                     } else if !using_spear
-                        && combat_goal == Some(MobGoal::MeleeChase)
-                        && uses_melee_attack_goal(mob_kind)
+                        && (combat_goal == Some(MobGoal::MeleeChase)
+                            && uses_melee_attack_goal(mob_kind)
+                            || mob_kind == MobKind::Witch
+                                && combat_goal == Some(MobGoal::RangedBow))
                     {
                         nav_speed_modifier = melee_speed(mob_kind);
                         let has_los = sensing.has_line_of_sight(target_id, || {
@@ -7191,17 +7241,20 @@ impl ServerLevel {
                 self.enderman_teleport(eid);
             }
         }
-        for (dim, shooter_id, origin, vel, kind) in ranged_shots {
+        for (dim, shooter_id, origin, vel, kind, potion) in ranged_shots {
             let shooter_kind = self.mob_kind(shooter_id);
-            if self
-                .mob_target(shooter_id)
-                .flatten()
-                .is_some_and(|target| self.valid_mob_attack(shooter_id, target))
+            let target = self.mob_target(shooter_id).flatten();
+            let witch_raider_target = shooter_kind == Some(MobKind::Witch)
+                && target
+                    .and_then(|tid| self.mob_kind(tid))
+                    .is_some_and(MobKind::is_raider);
+            if target.is_some_and(|target| self.valid_mob_attack(shooter_id, target))
                 && let Some(id) = self.spawn_projectile_in(&dim, shooter_id, kind, origin, vel)
                 && let Some(projectile) = self.entities.query_one_mut::<&mut ProjectileData>(id)
             {
                 if kind == ProjectileKind::SplashPotion {
-                    projectile.potion_name = Some("minecraft:poison".to_owned());
+                    projectile.potion_name =
+                        Some(potion.unwrap_or_else(|| "minecraft:poison".to_owned()));
                 } else if kind == ProjectileKind::Arrow {
                     match shooter_kind {
                         Some(crate::entity::ai::BOGGED) => {
@@ -7219,6 +7272,11 @@ impl ServerLevel {
                         _ => {}
                     }
                 }
+            }
+            if witch_raider_target
+                && let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(shooter_id)
+            {
+                combat.target_entity = None;
             }
         }
         for (id, dim) in expired_mites {
@@ -7990,7 +8048,7 @@ impl ServerLevel {
         cache: &mut OwnedChunkReadCache,
         sensing: &mut MobSensing,
         rng: &mut LegacyRandomSource,
-        ranged_shots: &mut Vec<(String, EntityId, Vec3, Vec3, ProjectileKind)>,
+        ranged_shots: &mut Vec<RangedShot>,
     ) -> bool {
         let mob_kind = body_spec.kind;
         let Some((target_id, target_pos)) = target else {
@@ -8009,6 +8067,101 @@ impl ServerLevel {
         let has_los = sensing.has_line_of_sight(target_id, || {
             mob_has_line_of_sight_cached(cache, eye, target_eye)
         });
+        if mob_kind == MobKind::Witch {
+            let mut state = self
+                .entities
+                .get_comp::<SkeletonRangedState>(mob_id)
+                .map(|s| *s)
+                .unwrap_or_default();
+            if has_los {
+                state.bow_see_ticks = state.bow_see_ticks.saturating_add(1);
+            } else {
+                state.bow_see_ticks = 0;
+            }
+            let stop_nav = dist_sq <= 100.0 && state.bow_see_ticks >= 5;
+            state.bow_attack_time -= 1;
+            let mut fire = false;
+            if state.bow_attack_time == 0 {
+                if has_los {
+                    state.bow_attack_time = 60;
+                    fire = true;
+                }
+            } else if state.bow_attack_time < 0 {
+                state.bow_attack_time = 60;
+            }
+            if let Some(mut ranged) = self.entities.get_comp_mut::<SkeletonRangedState>(mob_id) {
+                *ranged = state;
+            }
+            if let Some(mut controls) = self.entities.get_comp_mut::<MobControls>(mob_id) {
+                controls.look_control.set_look_at(target_eye, 30.0, 30.0);
+            }
+            if fire {
+                let drinking = self
+                    .entities
+                    .get_comp::<WitchState>(mob_id)
+                    .is_some_and(|w| w.using_item);
+                if !drinking {
+                    let target_is_raider = self.mob_kind(target_id).is_some_and(MobKind::is_raider);
+                    let target_health = self
+                        .entities
+                        .get_comp::<LivingStats>(target_id)
+                        .map_or(20.0, |l| l.health);
+                    let target_vel = self.entities.velocity(target_id).unwrap_or(Vec3::ZERO);
+                    let xd = target_pos.x + target_vel.x - mob_pos.x;
+                    let yd = target_eye.y - 1.1 - mob_pos.y;
+                    let zd = target_pos.z + target_vel.z - mob_pos.z;
+                    let dist = xd.hypot(zd);
+                    let potion = if target_is_raider {
+                        if target_health <= 4.0 {
+                            "minecraft:healing"
+                        } else {
+                            "minecraft:regeneration"
+                        }
+                    } else if dist >= 8.0 && !self.has_effect(target_id, "minecraft:slowness") {
+                        "minecraft:slowness"
+                    } else if target_health >= 8.0
+                        && !self.has_effect(target_id, "minecraft:poison")
+                    {
+                        "minecraft:poison"
+                    } else if dist <= 3.0
+                        && !self.has_effect(target_id, "minecraft:weakness")
+                        && rng.next_f32() < 0.25
+                    {
+                        "minecraft:weakness"
+                    } else {
+                        "minecraft:harming"
+                    };
+                    let speed = if dist <= 2.0 { 0.45 } else { 0.75 };
+                    let origin = Vec3::new(mob_pos.x, eye.y - 0.1, mob_pos.z);
+                    let aim = Vec3::new(xd, yd + dist * 0.2, zd);
+                    let len = aim.length_squared().sqrt().max(1e-6);
+                    let vel = Vec3::new(
+                        aim.x / len * speed,
+                        aim.y / len * speed,
+                        aim.z / len * speed,
+                    );
+                    ranged_shots.push((
+                        dim_id.to_owned(),
+                        mob_id,
+                        origin,
+                        vel,
+                        ProjectileKind::SplashPotion,
+                        Some(potion.to_owned()),
+                    ));
+                }
+            }
+            if stop_nav {
+                if let Some((nav, controls)) = self
+                    .entities
+                    .query_one_mut::<(&mut MobNavigation, &mut MobControls)>(mob_id)
+                {
+                    nav.stop();
+                    controls.move_control.set_wait();
+                }
+                return true;
+            }
+            return false;
+        }
         if mob_kind.is_abstract_skeleton() || mob_kind == MobKind::Illusioner {
             let interval = skeleton_bow_interval(mob_kind, self.level_data.difficulty);
             let (strafe, fired) = self
@@ -8036,6 +8189,7 @@ impl ServerLevel {
                     origin,
                     vel,
                     ProjectileKind::Arrow,
+                    None,
                 ));
             }
             if let Some((forward, side)) = strafe {
@@ -8090,7 +8244,7 @@ impl ServerLevel {
                 MobKind::Witch => ProjectileKind::SplashPotion,
                 _ => ProjectileKind::Arrow,
             };
-            ranged_shots.push((dim_id.to_owned(), mob_id, origin, vel, proj_kind));
+            ranged_shots.push((dim_id.to_owned(), mob_id, origin, vel, proj_kind, None));
         }
         if visible && dist_sq >= 64.0 {
             if let Some((nav, controls)) = self
@@ -9019,7 +9173,11 @@ impl ServerLevel {
                                     |id| self.entities.player(id).is_some(),
                                 )
                                 .and_then(live_target_any_range)
-                                .filter(|(id, pos)| eligible(*id, *pos, false, false)),
+                                .filter(|(id, pos)| {
+                                    !(mob_kind == MobKind::Witch
+                                        && self.mob_kind(*id).is_some_and(MobKind::is_raider))
+                                        && eligible(*id, *pos, false, false)
+                                }),
                                 TargetGoal::EndermanLookForPlayer => {
                                     perception.players.get(&dim_id).and_then(|grid| {
                                         grid.nearest_attackable_player(
@@ -9068,6 +9226,29 @@ impl ServerLevel {
                                         )
                                     })
                                 }
+                                TargetGoal::WitchHealRaiders => {
+                                    match self
+                                        .entities
+                                        .get_comp::<WitchState>(mob_id)
+                                        .map(|s| (s.raid_active, s.heal_raiders_cooldown))
+                                    {
+                                        Some((raid_active, cooldown))
+                                            if cooldown <= 0
+                                                && target_random.next(1) != 0
+                                                && raid_active =>
+                                        {
+                                            self.nearest_witch_healable_raider(
+                                                mob_id,
+                                                &dim_id,
+                                                mob_pos,
+                                                eye,
+                                                range,
+                                                |id, pos| eligible(id, pos, true, false),
+                                            )
+                                        }
+                                        _ => None,
+                                    }
+                                }
                                 TargetGoal::Nearest(TargetClass::Player) => {
                                     perception.players.get(&dim_id).and_then(|grid| {
                                         grid.nearest_attackable_player(
@@ -9086,6 +9267,13 @@ impl ServerLevel {
                                                     ) && mob_kind.entity_type_name()
                                                         != "minecraft:slime")
                                                         || (mob_pos.y - pos.y).abs() <= 4.0)
+                                                    && !(mob_kind == MobKind::Witch
+                                                        && self
+                                                            .entities
+                                                            .get_comp::<WitchState>(mob_id)
+                                                            .is_some_and(|w| {
+                                                                w.heal_raiders_cooldown > 0
+                                                            }))
                                                     && eligible(id, pos, true, drowned_bright)
                                             },
                                         )
@@ -9129,6 +9317,14 @@ impl ServerLevel {
                         },
                         |def| def.goal != TargetGoal::ResetUniversalAnger && retained.is_some(),
                     );
+                    if changes.started.iter().any(|&slot| {
+                        definitions
+                            .iter()
+                            .any(|d| d.slot == slot && d.goal == TargetGoal::WitchHealRaiders)
+                    }) && let Some(mut witch) = self.entities.get_comp_mut::<WitchState>(mob_id)
+                    {
+                        witch.heal_raiders_cooldown = reduced_tick_delay(200) as i32;
+                    }
                     alert_attacker = consume_started_retaliation(
                         combat,
                         definitions,
@@ -9224,6 +9420,151 @@ impl ServerLevel {
 }
 
 impl ServerLevel {
+    fn tick_witch_ai_step(
+        &mut self,
+        mob_id: EntityId,
+        dim: &str,
+        mob_pos: Vec3,
+        eye: Vec3,
+        rng: &mut LegacyRandomSource,
+    ) {
+        let Some(mut state) = self
+            .entities
+            .get_comp::<WitchState>(mob_id)
+            .map(|s| (*s).clone())
+        else {
+            return;
+        };
+        state.heal_raiders_cooldown = state.heal_raiders_cooldown.saturating_sub(1);
+        let (health, max_health, fire_ticks) = self
+            .entities
+            .get_comp::<LivingStats>(mob_id)
+            .map(|l| (l.health, l.max_health, l.fire_ticks))
+            .unwrap_or((20.0, 20.0, 0));
+        if state.using_item {
+            state.using_time -= 1;
+            if state.using_time <= 0 {
+                state.using_item = false;
+                let potion = state.potion.take().unwrap_or_default();
+                if let Some(mut current) = self.entities.get_comp_mut::<WitchState>(mob_id) {
+                    *current = state;
+                }
+                match potion.as_str() {
+                    "minecraft:water_breathing" => {
+                        self.apply_effect(mob_id, "minecraft:water_breathing", 3600, 0);
+                    }
+                    "minecraft:fire_resistance" => {
+                        self.apply_effect(mob_id, "minecraft:fire_resistance", 3600, 0);
+                    }
+                    "minecraft:swiftness" => {
+                        self.apply_effect(mob_id, "minecraft:speed", 3600, 0);
+                    }
+                    "minecraft:healing" => {
+                        if let Some(living) = self.entities.living_mut(mob_id) {
+                            living.health = (living.health + 4.0).min(living.max_health);
+                        }
+                    }
+                    _ => {}
+                }
+            } else if let Some(mut current) = self.entities.get_comp_mut::<WitchState>(mob_id) {
+                *current = state;
+            }
+            return;
+        }
+        let eye_bp = BlockPos::new(
+            eye.x.floor() as i32,
+            eye.y.floor() as i32,
+            eye.z.floor() as i32,
+        );
+        let in_water = crate::entity::physics::is_water(self.get_world_block_sync(dim, eye_bp));
+        let target = self.mob_target(mob_id).flatten();
+        let target_far = target
+            .and_then(|tid| self.entities.position(tid))
+            .is_some_and(|pos| pos.distance_squared(mob_pos) > 121.0);
+        let mut potion: Option<&'static str> = None;
+        if rng.next_f32() < 0.15
+            && in_water
+            && !self.has_effect(mob_id, "minecraft:water_breathing")
+        {
+            potion = Some("water_breathing");
+        } else if rng.next_f32() < 0.15
+            && (fire_ticks > 0 || state.last_hurt_fire)
+            && !self.has_effect(mob_id, "minecraft:fire_resistance")
+        {
+            potion = Some("fire_resistance");
+        } else if rng.next_f32() < 0.05 && health < max_health {
+            potion = Some("healing");
+        } else if rng.next_f32() < 0.5
+            && target.is_some()
+            && !self.has_effect(mob_id, "minecraft:speed")
+            && target_far
+        {
+            potion = Some("swiftness");
+        }
+        if let Some(potion) = potion {
+            state.using_item = true;
+            state.using_time = 32;
+            state.potion = Some(format!("minecraft:{potion}"));
+        }
+        let _hat_magic = rng.next_f32() < 7.5e-4;
+        if let Some(mut current) = self.entities.get_comp_mut::<WitchState>(mob_id) {
+            *current = state;
+        }
+    }
+
+    fn nearest_witch_healable_raider(
+        &self,
+        mob_id: EntityId,
+        dim: &str,
+        mob_pos: Vec3,
+        origin: Vec3,
+        range: f64,
+        mut eligible: impl FnMut(EntityId, Vec3) -> bool,
+    ) -> Option<(EntityId, Vec3)> {
+        let regs = GameRegistries::global();
+        let raider_ids: Vec<u32> = [
+            "minecraft:pillager",
+            "minecraft:vindicator",
+            "minecraft:evoker",
+            "minecraft:illusioner",
+            "minecraft:ravager",
+        ]
+        .into_iter()
+        .filter_map(|name| {
+            crate::core::Identifier::parse(name)
+                .ok()
+                .and_then(|ident| regs.entity_types.id_of(&ident))
+        })
+        .collect();
+        let range_sq = range * range;
+        let mut best: Option<(f64, EntityId, Vec3)> = None;
+        for (ident, tf, living) in self
+            .entities
+            .query::<(&EntityIdentity, &Transform, &LivingStats)>()
+            .iter()
+        {
+            if ident.dimension != dim
+                || living.dead
+                || ident.id == mob_id
+                || ident.kind != EntityKind::Mob
+                || !raider_ids.contains(&ident.entity_type_id)
+            {
+                continue;
+            }
+            let pos = tf.position;
+            if pos.distance_squared(mob_pos) > range_sq || !eligible(ident.id, pos) {
+                continue;
+            }
+            let d2 = pos.distance_squared(origin);
+            if best
+                .is_none_or(|(d, id, _)| d2.total_cmp(&d).then_with(|| ident.id.cmp(&id)).is_lt())
+            {
+                best = Some((d2, ident.id, pos));
+            }
+        }
+        best.map(|(_, id, pos)| (id, pos))
+    }
+
     fn phantom_cat_near(&self, dim: &str, pos: Vec3, collider: Collider) -> bool {
         let bb = collider.bounding_box(pos);
         let scan = crate::core::Aabb::new(
@@ -11013,7 +11354,7 @@ impl ServerLevel {
         cache: &mut OwnedChunkReadCache,
         sensing: &mut MobSensing,
         rng: &mut LegacyRandomSource,
-        ranged_shots: &mut Vec<(String, EntityId, Vec3, Vec3, ProjectileKind)>,
+        ranged_shots: &mut Vec<RangedShot>,
     ) -> bool {
         let dist_sq = mob_pos.distance_squared(target_pos);
         let has_los = sensing.has_line_of_sight(target_id, || {
@@ -11066,6 +11407,7 @@ impl ServerLevel {
                 origin,
                 vel,
                 ProjectileKind::Trident,
+                None,
             ));
         }
         if stop_nav {

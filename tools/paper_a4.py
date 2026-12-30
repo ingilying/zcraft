@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -22,6 +22,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
             raise RuntimeError("Unloaded A4 probe chunk")
     animals = ["cow", "mooshroom", "sheep", "pig", "chicken"]
     console.command("fill 0 79 -16 47 79 31 dirt")
+    if witch:
+        return witch_scene(console)
     if phantom:
         return phantom_scene(console)
     if cubes:
@@ -529,6 +531,39 @@ def endermite_scene(console):
     return frames
 
 
+def witch_scene(console):
+    console.command("time set midnight", "difficulty normal")
+    # Sealed 1x1 water column; idle Witch should drink water breathing.
+    console.command(
+        "fill 3 80 3 5 82 5 stone",
+        "fill 3 80 3 5 82 5 air",
+        "fill 4 80 4 4 82 4 stone",
+        "setblock 4 80 4 water",
+        "setblock 4 81 4 water",
+        "setblock 4 82 4 water",
+        'summon witch 4.5 80 4.5 {PersistenceRequired:1b,Tags:["w_drink"]}',
+    )
+    console.step(160)
+    effects = console.command(
+        "data get entity @e[tag=w_drink,limit=1] active_effects")
+    drinks_water_breathing = "water_breathing" in effects
+
+    # Witch magic damage resistance (15%) and no self damage source.
+    console.command(
+        'summon witch 16.5 80 4.5 {NoAI:1b,PersistenceRequired:1b,Tags:["w_resist"]}',
+    )
+    console.command("damage @e[tag=w_resist,limit=1] 10 minecraft:magic")
+    hp_out = console.command("data get entity @e[tag=w_resist,limit=1] Health")
+    magic_hp = float(re.search(r"entity data: ([0-9.]+)f", hp_out).group(1))
+    speed_out = console.command(
+        "attribute @e[tag=w_resist,limit=1] minecraft:movement_speed get")
+    return [{
+        "drinks_water_breathing": drinks_water_breathing,
+        "magic_resistance_15pct": abs(magic_hp - 24.5) < 1e-4,
+        "movement_speed_matches": "0.25" in speed_out,
+    }]
+
+
 def phantom_scene(console):
     # NBT anchor/size/burn flag and size-scaled attack damage attribute.
     console.command(
@@ -899,4 +934,5 @@ if __name__ == "__main__":
                 "--cubes" in sys.argv[2:],
                 "--sulfur" in sys.argv[2:],
                 "--phantom" in sys.argv[2:],
+                "--witch" in sys.argv[2:],
             ), indent=2))

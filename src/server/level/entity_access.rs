@@ -889,6 +889,32 @@ impl ServerLevel {
         true
     }
 
+    /// Returns Witch `(using_item, using_time, potion, heal_raiders_cooldown, raid_active)`.
+    pub fn mob_witch_state(&self, id: EntityId) -> Option<(bool, i32, Option<String>, i32, bool)> {
+        self.entities
+            .get_comp::<crate::entity::components::WitchState>(id)
+            .map(|s| {
+                (
+                    s.using_item,
+                    s.using_time,
+                    s.potion.clone(),
+                    s.heal_raiders_cooldown,
+                    s.raid_active,
+                )
+            })
+    }
+
+    /// Toggles the A9 raid hook for `Raider.hasActiveRaid()` on a Witch.
+    pub fn set_mob_witch_raid_active(&mut self, id: EntityId, active: bool) -> bool {
+        self.entities
+            .get_comp_mut::<crate::entity::components::WitchState>(id)
+            .map(|mut s| {
+                s.raid_active = active;
+                true
+            })
+            .unwrap_or(false)
+    }
+
     /// Returns a sulfur cube's `(body_item, fuse, pickup_timer, from_bucket)`.
     pub fn mob_sulfur_state(&self, id: EntityId) -> Option<(ItemStack, i32, i32, bool)> {
         self.entities

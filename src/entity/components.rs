@@ -450,6 +450,17 @@ impl Default for PhantomState {
     }
 }
 
+/// Runtime state for Witch (potion drinking, heal-raider target cooldown and raid flag).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WitchState {
+    pub using_item: bool,
+    pub using_time: i32,
+    pub potion: Option<String>,
+    pub heal_raiders_cooldown: i32,
+    pub raid_active: bool,
+    pub last_hurt_fire: bool,
+}
+
 /// Runtime & persisted state for Enderman (`carriedBlockState`, stare aggro,
 /// freeze/teleport timers, daylight runaway timer).
 #[derive(Debug, Clone, Copy, Default)]
@@ -1330,6 +1341,9 @@ pub fn build_mob_entity(
     }
     if mob_kind == MobKind::Phantom {
         builder.add(PhantomState::default());
+    }
+    if mob_kind == MobKind::Witch {
+        builder.add(WitchState::default());
     }
     if mob_kind == MobKind::ZombieVillager {
         builder.add(ZombieVillagerCuring::default());

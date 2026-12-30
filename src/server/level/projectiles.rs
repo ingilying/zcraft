@@ -701,6 +701,12 @@ impl ServerLevel {
                         Some("minecraft:swiftness") | Some("minecraft:long_swiftness") => {
                             vec![("minecraft:speed".to_owned(), 3600, 0)]
                         }
+                        Some("minecraft:slowness") | Some("minecraft:long_slowness") => {
+                            vec![("minecraft:slowness".to_owned(), 1800, 0)]
+                        }
+                        Some("minecraft:weakness") | Some("minecraft:long_weakness") => {
+                            vec![("minecraft:weakness".to_owned(), 1800, 0)]
+                        }
                         Some("minecraft:slow_falling") => {
                             vec![("minecraft:slow_falling".to_owned(), 1800, 0)]
                         }
@@ -710,6 +716,13 @@ impl ServerLevel {
                         Some("minecraft:poison") | Some("minecraft:long_poison") => {
                             vec![("minecraft:poison".to_owned(), 900, 0)]
                         }
+                        Some("minecraft:water_breathing") => {
+                            vec![("minecraft:water_breathing".to_owned(), 3600, 0)]
+                        }
+                        Some("minecraft:fire_resistance") => {
+                            vec![("minecraft:fire_resistance".to_owned(), 3600, 0)]
+                        }
+                        Some("minecraft:healing" | "minecraft:harming") => Vec::new(),
                         _ => vec![("minecraft:regeneration".to_owned(), 200, 0)],
                     }
                 };
@@ -741,6 +754,41 @@ impl ServerLevel {
                         })
                     {
                         self.hurt(target, data.shooter_id, crate::api::DamageKind::Magic, 1.0);
+                    }
+                    let undead = self.mob_kind(target).is_some_and(|k| {
+                        crate::core::TagRegistry::global().has_entity_tag(
+                            "minecraft:inverted_healing_and_harm",
+                            k.entity_type_name(),
+                        )
+                    });
+                    match data.potion_name.as_deref() {
+                        Some("minecraft:healing") => {
+                            if undead {
+                                self.hurt(
+                                    target,
+                                    data.shooter_id,
+                                    crate::api::DamageKind::Magic,
+                                    4.0,
+                                );
+                            } else if let Some(living) = self.entities.living_mut(target) {
+                                living.health = (living.health + 4.0).min(living.max_health);
+                            }
+                        }
+                        Some("minecraft:harming") => {
+                            if undead {
+                                if let Some(living) = self.entities.living_mut(target) {
+                                    living.health = (living.health + 6.0).min(living.max_health);
+                                }
+                            } else {
+                                self.hurt(
+                                    target,
+                                    data.shooter_id,
+                                    crate::api::DamageKind::Magic,
+                                    6.0,
+                                );
+                            }
+                        }
+                        _ => {}
                     }
                     for (name, duration, amplifier) in &potion_effects {
                         self.apply_effect(target, name, *duration, *amplifier);

@@ -88,6 +88,9 @@ impl ServerLevel {
                     | "minecraft:wither"
                     | "minecraft:hunger"
                     | "minecraft:strength"
+                    | "minecraft:speed"
+                    | "minecraft:water_breathing"
+                    | "minecraft:fire_resistance"
                     | "minecraft:nausea"
             ) {
                 return;
