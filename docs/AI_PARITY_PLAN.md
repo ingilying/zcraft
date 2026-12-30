@@ -93,7 +93,7 @@
 
 ### A0 进度与复现
 
-- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：801 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain` 和无行为物种，状态为 45 通过、229 近似、525 待办、2 缺失。[goal_rows](../tools/check_ai_parity.py#L453) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
+- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：801 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain` 和无行为物种，状态为 46 通过、228 近似、525 待办、2 缺失。[goal_rows](../tools/check_ai_parity.py#L453) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
 - [x] 控制位。生成列 `flags` 记录每个注册目标的 `Goal.Flag` 集合：把注册表达式解析到 Paper 目标类，沿 `extends` 取最近一个在构造器中调用 `setFlags` 的类，并应用同一方法内后续对同一接收者的 `setFlags`，即 Guardian 对闲逛目标的改写。共解析 189 个目标类，41 个不占控制位。类名无法解析、重名或继承链不以 `Goal` 结尾时失败。
 - [x] Rust 侧对照。运行 `cargo test --lib goal_manifest_tracks_rust_registrations`（[测试](../src/entity/ai.rs#L1778)）：每个已建模的 Rust 注册必须有清单行认领，每个认领必须真实存在，`pass` 必须给出测试名，近似和通过行的控制位必须等于该物种在 Rust 中的声明。[mob_goal_flags](../src/entity/ai.rs#L721) 和 [target_goal_flags](../src/entity/ai.rs#L959) 按物种取值，此项查出 14 行控制位与 Paper 不一致并已按 Paper 修正。
 - [ ] 清单仍缺触发与停止条件、其余构造参数、记忆读写和物种实际绑定测试。静态解析不处理字符串和注释中的括号。
@@ -140,22 +140,22 @@
 
 ### A4 第四批　骷髅避光、避狼和幼海龟
 
-- [骷髅](../tests/phase6_smoke.rs#L5743) 白天限制暴晒路径，燃烧且没有目标时寻找阴影，避狼先于弓和近战，换装保留其他注册。避敌使用路径预算。寻找阴影时最多采样十次。[头部装备](../tests/phase6_smoke.rs#L6465)可遮挡日晒，可损耗的装备会消耗耐久。燃烧伤害复用环境计时。
-- [骷髅和僵尸](../tests/phase6_smoke.rs#L5700) 增加陆地幼海龟目标，分别使用优先级 3、5。成年与水中幼体作为负例。
+- [骷髅](../tests/phase6_smoke.rs#L5762) 白天限制暴晒路径，燃烧且没有目标时寻找阴影，避狼先于弓和近战，换装保留其他注册。避敌使用路径预算。寻找阴影时最多采样十次。[头部装备](../tests/phase6_smoke.rs#L6484)可遮挡日晒，可损耗的装备会消耗耐久。燃烧伤害复用环境计时。
+- [骷髅和僵尸](../tests/phase6_smoke.rs#L5719) 增加陆地幼海龟目标，分别使用优先级 3、5。成年与水中幼体作为负例。
 
 ### A4 第五批　僵尸专用目标
 
-- 僵尸在困难难度、`mobGriefing` 和 `CanBreakDoors` 权限同时满足时破门，按 NBT 与实体类型配置难度过滤；[破门进度和广播回归](../tests/phase6_smoke.rs#L5820)覆盖权限、难度和配置列表负例。[寻路和动态移除](../tests/phase6_smoke.rs#L6571)检查路径经过门、破门进度取消和实体碰撞。
-- `ZombieAttackTurtleEggGoal` 在 `mobGriefing` 与 `zombies-target-turtle-eggs` 允许时搜索、接近并踩碎海龟蛋；[海龟蛋规则回归](../tests/phase6_smoke.rs#L5908)覆盖禁用分支和距离要求。
-- `SpearUseGoal` 按长矛物品的蓄力/持续刻数与移速倍率切换近战，目标丢失或换装普通物品立即退出；[长矛切换回归](../tests/phase6_smoke.rs#L5961)。
-- `MoveThroughVillageGoal` 在夜间查找同维度存活村民记忆中的床、[工作站和钟](../tests/phase6_smoke.rs#L6525)，校验方块并记录最近 15 个到访点；[夜间村庄回归](../tests/phase6_smoke.rs#L6002)。清单状态保留 `approx`。
+- 僵尸在困难难度、`mobGriefing` 和 `CanBreakDoors` 权限同时满足时破门，按 NBT 与实体类型配置难度过滤；[破门进度和广播回归](../tests/phase6_smoke.rs#L5839)覆盖权限、难度和配置列表负例。[寻路和动态移除](../tests/phase6_smoke.rs#L6590)检查路径经过门、破门进度取消和实体碰撞。
+- `ZombieAttackTurtleEggGoal` 在 `mobGriefing` 与 `zombies-target-turtle-eggs` 允许时搜索、接近并踩碎海龟蛋；[海龟蛋规则回归](../tests/phase6_smoke.rs#L5927)覆盖禁用分支和距离要求。
+- `SpearUseGoal` 按长矛物品的蓄力/持续刻数与移速倍率切换近战，目标丢失或换装普通物品立即退出；[长矛切换回归](../tests/phase6_smoke.rs#L5980)。
+- `MoveThroughVillageGoal` 在夜间查找同维度存活村民记忆中的床、[工作站和钟](../tests/phase6_smoke.rs#L6544)，校验方块并记录最近 15 个到访点；[夜间村庄回归](../tests/phase6_smoke.rs#L6021)。清单状态保留 `approx`。
 
 ### A4 第六批　导航、转化和专服对照
 
-- 八种生物共 77 条[目标注册](../tests/fixtures/ai/goal_manifest.txt)，每条均关联测试。第九批后，浮水、跟亲、繁殖、引诱、注视、环顾和苦力怕膨胀共 39 条通过固定场景，38 条近似。检查脚本拒绝 A4 的空证据或待办行。
-- [随机漫步](../tests/phase6_smoke.rs#L6427)先申请漫步启动预算，再申请寻路预算。[五种动物](../tests/phase6_smoke.rs#L6349)在没有近距离玩家时也能受惊逃跑，引诱和繁殖通过地面导航移动。[三种敌对生物](../tests/phase6_smoke.rs#L6401)覆盖主动索敌和反击。
-- [苦力怕](../tests/phase6_smoke.rs#L6050)支持打火石和火焰弹，保存点燃和引信配置。关闭生物破坏时仍造成实体伤害。[僵尸](../tests/phase6_smoke.rs#L6117)按眼部浸水累计转化时间，离水取消，读档恢复，转为溺尸时保留幼体状态和装备。
-- [生命周期对照](../tests/phase6_smoke.rs#L6251)默认回放[八帧快照](../tests/fixtures/ai/a4_server.json)。指定 `ZCRAFT_PAPER_SERVER_JAR` 后，[采样脚本](../tools/paper_a4.py)启动临时专服并冻结世界。第 2 刻五只幼体成年、僵尸转化，第 3 刻苦力怕消失且脚下泥土保留，在第 20、40、60 刻等采样点检查骷髅与狼的水平距离是否曾从 2 格增至 3 格以上。
+- 八种生物共 77 条[目标注册](../tests/fixtures/ai/goal_manifest.txt)，每条均关联测试。第十批后，浮水、跟亲、繁殖、引诱、注视、环顾、苦力怕膨胀和羊啃草共 40 条通过固定场景，37 条近似。检查脚本拒绝 A4 的空证据或待办行。
+- [随机漫步](../tests/phase6_smoke.rs#L6446)先申请漫步启动预算，再申请寻路预算。[五种动物](../tests/phase6_smoke.rs#L6368)在没有近距离玩家时也能受惊逃跑，引诱和繁殖通过地面导航移动。[三种敌对生物](../tests/phase6_smoke.rs#L6420)覆盖主动索敌和反击。
+- [苦力怕](../tests/phase6_smoke.rs#L6069)支持打火石和火焰弹，保存点燃和引信配置。关闭生物破坏时仍造成实体伤害。[僵尸](../tests/phase6_smoke.rs#L6136)按眼部浸水累计转化时间，离水取消，读档恢复，转为溺尸时保留幼体状态和装备。
+- [生命周期对照](../tests/phase6_smoke.rs#L6270)默认回放[八帧快照](../tests/fixtures/ai/a4_server.json)。指定 `ZCRAFT_PAPER_SERVER_JAR` 后，[采样脚本](../tools/paper_a4.py)启动临时专服并冻结世界。第 2 刻五只幼体成年、僵尸转化，第 3 刻苦力怕消失且脚下泥土保留，在第 20、40、60 刻等采样点检查骷髅与狼的水平距离是否曾从 2 格增至 3 格以上。
 - 运行 `cargo test --locked --test phase6_smoke` 和 `cargo test --locked --test vanilla_headless_client a4_shearing`。后者需要 Paper 本地类缓存和 JDK，使用[原版协议类](../tools/vanilla-client-test/VanillaHeadlessClient.java)经 TCP 剪羊毛、点燃苦力怕，校验两个实体的元数据和爆炸包。
 - 专服测试需接受 Minecraft EULA。可设置 `ZCRAFT_PAPER_EULA_ACCEPTED=1`，或在本地忽略文件 `.zcraft/paper-test-eula.txt` 写入 `eula=true`。显式环境变量优先，设为 `0` 禁用。仅临时测试世界使用此配置。
 - 尚未逐刻比对全部行为。避敌候选方向、村庄 POI 选点、长矛命中和撤退、光照与装备损耗等细节保留近似标记。无头交互未覆盖图形客户端动画。
@@ -164,21 +164,26 @@
 
 - [避敌回归](../tests/phase6_smoke.rs#L2046)覆盖启动视线、同优先级竞争、预算等待和导航结束。苦力怕与骷髅保留触发避敌的实体和目的地。目标离开视野或距离超过 6 格时继续原路径，距离达到 7 格时撤销冲刺倍率。
 - [方向探针](../tests/fixtures/ai/escape.txt)使用四个种子调用 Paper 的 `RandomPos.generateRandomDirectionWithinRadians`，核对 72 次水平拒绝与三维取整，包括拒绝后不消耗高度随机数的分支。地形筛选、权重和完整随机序列仍需逐场景对照。
-- [长矛探针](../tests/fixtures/ai/spear.txt)向 `SpearUseState` 输入九组时长，包括七种长矛的六种不同总时长，核对蓄力结束和撤退超时。目标按完整选择器更新计时，武器接触逐刻检查。[近距离重新定位](../tests/phase6_smoke.rs#L6619)使用寻路预算，换装后立即停止。多目标穿刺、坐骑和命中碰撞尚未逐刻对照。
+- [长矛探针](../tests/fixtures/ai/spear.txt)向 `SpearUseState` 输入九组时长，包括七种长矛的六种不同总时长，核对蓄力结束和撤退超时。目标按完整选择器更新计时，武器接触逐刻检查。[近距离重新定位](../tests/phase6_smoke.rs#L6638)使用寻路预算，换装后立即停止。多目标穿刺、坐骑和命中碰撞尚未逐刻对照。
 - 运行 `python3 tools/check_ai_parity.py`、`cargo test --lib -- escape_directions_replay_patched_paper spear_counters_replay_patched_paper` 和 `cargo test --test phase6_smoke -- creeper_avoids skeleton_seeks zombie_spear`。
 
 ### A4 第八批　注视、引诱和动物繁殖
 
 - [注视与环顾](../tests/fixtures/ai/looking.txt)在四个种子下核对更新频率、目标坐标、持续次数、存活与距离边界。首次查找用脚部距离判断范围，用眼部位置排序。环顾结束时保留跟亲路径。
-- [引诱](../tests/fixtures/ai/temptation.txt)核对四档移速、2.5 格停步边界和 50 次冷却检查。按 Paper [食物标签](../tests/fixtures/ai/farm_food.json)核对五种动物，哞菇复用牛的标签。[副手引诱](../tests/phase6_smoke.rs#L6714)覆盖 10 格范围和撤下食物后的停步。
+- [引诱](../tests/fixtures/ai/temptation.txt)核对四档移速、2.5 格停步边界和 50 次冷却检查。按 Paper [食物标签](../tests/fixtures/ai/farm_food.json)核对五种动物，哞菇复用牛的标签。[副手引诱](../tests/phase6_smoke.rs#L6733)覆盖 10 格范围和撤下食物后的停步。
 - [繁殖](../tests/fixtures/ai/breeding.txt)在五个距离下检查伴侣存活、求偶与恐慌状态。每次完整更新都请求一格到达范围的路径。第 30 次起距离严格小于 3 格才产仔，第 60 次结束本轮。
-- [专服回放](../tests/phase6_smoke.rs#L6656)在五条独立通道放置固定亲本、幼体和另一对求偶成体。[六帧采样](../tests/fixtures/ai/a4_families.json)记录每种动物数量。幼体初始相距 6 格，第 40 刻水平距离在 4 格内。每种动物第 57 刻仍为 4 只，第 60、80 刻为 5 只。未比较每刻坐标或精确出生刻。
+- [专服回放](../tests/phase6_smoke.rs#L6675)在五条独立通道放置固定亲本、幼体和另一对求偶成体。[六帧采样](../tests/fixtures/ai/a4_families.json)记录每种动物数量。幼体初始相距 6 格，第 40 刻水平距离在 4 格内。每种动物第 57 刻仍为 4 只，第 60、80 刻为 5 只。未比较每刻坐标或精确出生刻。
 - 运行 `python3 tools/check_ai_parity.py` 和 `cargo test --locked --test phase6_smoke dedicated_paper`。提供 `ZCRAFT_PAPER_SERVER_JAR` 时串行启动两个临时专服，未提供时默认回放快照。清单的 `pass` 表示目标通过列出的场景，物种整体验收仍须核对其他目标和并发行为。
 
 ### A4 第九批　苦力怕膨胀与引信时序
 
 - [32 组 JAR 记录](../tests/fixtures/ai/swell.txt)覆盖 3 格启动边界、7 格维持边界、死亡、遮挡和正负膨胀方向。启动时停止导航并保存当时目标。目标改变后仍检查原目标，失去视线时反向。
-- [场景回归](../tests/phase6_smoke.rs#L6763)先在远处索敌，再近距离隔墙启动，撤墙后恢复视线，最后切换创造模式。引信在 AI 前按上一刻方向变化，手动点燃仍覆盖该方向。专服生命周期场景覆盖 NoAI 点燃，未逐刻采样真人玩家切换模式。
+- [场景回归](../tests/phase6_smoke.rs#L6782)先在远处索敌，再近距离隔墙启动，撤墙后恢复视线，最后切换创造模式。引信在 AI 前按上一刻方向变化，手动点燃仍覆盖该方向。专服生命周期场景覆盖 NoAI 点燃，未逐刻采样真人玩家切换模式。
+
+### A4 第十批　羊啃草
+
+- [八组 JAR 记录](../tests/fixtures/ai/grazing.txt)使用四个种子和两种年龄，核对首次命中的检查次数、启动事件 10、20 次完整更新的动画时长，以及第 18 次更新时重新读取方块。探针在启动后撤去草方块，未触发 Bukkit 事件。
+- [羊毛回归](../tests/phase6_smoke.rs#L5636)检查剪毛、啃草事件和方块破坏事件 2001。开启生物破坏时广播一次原方块状态，关闭时保留方块并恢复羊毛。若草已消失，羊毛保持剪去状态，不发送破坏事件。
 
 ### A4–A10　逐族接入
 

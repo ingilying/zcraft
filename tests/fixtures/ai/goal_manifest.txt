@@ -507,7 +507,7 @@ sheep	goal	1	PanicGoal	Sheep.registerGoals:78	MOVE	-	-	approx:Panic	test:a4_farm
 sheep	goal	2	BreedGoal	Sheep.registerGoals:79	MOVE|LOOK	-	-	pass:Breed	test:breeding_preempts_food_and_requires_thirty_full_checks
 sheep	goal	3	TemptGoal	Sheep.registerGoals:80	MOVE|LOOK	-	-	pass:TemptFood	test:a4_farm_animals_path_to_food_and_panic_without_a_nearby_player
 sheep	goal	4	FollowParentGoal	Sheep.registerGoals:81	-	-	-	pass:FollowParent	test:a4_babies_follow_adults_with_budgeted_paths
-sheep	goal	5	eatBlockGoal	Sheep.registerGoals:82	MOVE|LOOK|JUMP	-	-	approx:EatBlock	test:sheep_regrow_wool_with_and_without_griefing
+sheep	goal	5	eatBlockGoal	Sheep.registerGoals:82	MOVE|LOOK|JUMP	-	-	pass:EatBlock	test:sheep_regrow_wool_with_and_without_griefing
 sheep	goal	6	WaterAvoidingRandomStrollGoal	Sheep.registerGoals:83	MOVE	-	-	approx:RandomStroll	test:a4_strolls_request_and_release_ground_paths
 sheep	goal	7	LookAtPlayerGoal	Sheep.registerGoals:84	LOOK	-	-	pass:LookAtPlayer	test:a4_look_goals_track_and_release_players
 sheep	goal	8	RandomLookAroundGoal	Sheep.registerGoals:85	MOVE|LOOK	-	-	pass:RandomLookAround	test:a4_look_goals_track_and_release_players
