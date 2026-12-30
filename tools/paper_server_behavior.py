@@ -169,7 +169,14 @@ def scene(console, case):
 
 @contextmanager
 def paper_server(jar, work, options):
-    if os.environ.get("ZCRAFT_PAPER_EULA_ACCEPTED") != "1":
+    # A local opt-in applies only to disposable Paper test worlds. Explicit
+    # environment settings (including "0") override it.
+    accepted = os.environ.get("ZCRAFT_PAPER_EULA_ACCEPTED")
+    if accepted is None:
+        consent = Path(__file__).resolve().parents[1] / ".zcraft" / "paper-test-eula.txt"
+        if consent.is_file() and consent.read_text(encoding="utf-8").strip() == "eula=true":
+            accepted = "1"
+    if accepted != "1":
         raise SystemExit("Set ZCRAFT_PAPER_EULA_ACCEPTED=1 after accepting the Minecraft EULA.")
     java_home = os.environ.get("JAVA_HOME")
     java = str(Path(java_home) / "bin/java") if java_home else "java"
