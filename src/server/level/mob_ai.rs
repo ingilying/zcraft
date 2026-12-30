@@ -170,7 +170,7 @@ struct ActionGoalInputs<'a> {
     can_swell: bool,
     avoid_ocelot: Option<(EntityId, Vec3)>,
     avoid_cat: Option<(EntityId, Vec3)>,
-    avoid_wolf: Option<Vec3>,
+    avoid_wolf: Option<(EntityId, Vec3)>,
     bright: bool,
     shelter: Option<BlockPos>,
 }
@@ -184,7 +184,7 @@ struct ActionGoalState {
     parent: Option<EntityId>,
     floating: bool,
     creeper_swell: bool,
-    avoid_species: Option<AvoidSpecies>,
+    escape: Option<(EntityId, BlockPos)>,
     combat_goal: Option<MobGoal>,
     idle_goal: Option<MobGoal>,
     idle_target: Option<(EntityId, Vec3)>,
@@ -1322,6 +1322,7 @@ impl ServerLevel {
             let watching = Cell::new(look.look_player);
             let remaining = look.look_ticks;
             let stroll = Cell::new(None);
+            let escape = Cell::new(None);
             let no_action = core.no_action_ticks;
             let baby = age.as_ref().is_some_and(|a| a.is_baby);
             let evaluate = |def: &GoalDefinition<MobGoal>, running: bool| {
@@ -1403,14 +1404,47 @@ impl ServerLevel {
                     MobGoal::AttackTurtleEgg => inputs.zombie.egg.is_some(),
                     MobGoal::RestrictSun => inputs.bright,
                     MobGoal::FleeSun => inputs.shelter.is_some(),
-                    MobGoal::AvoidEntity(AvoidSpecies::Wolf) => inputs.avoid_wolf.is_some(),
+                    MobGoal::AvoidEntity(species) => {
+                        // AvoidEntityGoal checks visibility only on acquisition. Once
+                        // started, the path owns MOVE until navigation is finished.
+                        if running {
+                            return look.escape.is_some() && self.active_block_goal(id).is_some();
+                        }
+                        let Some((target, threat)) = (match species {
+                            AvoidSpecies::Ocelot => inputs.avoid_ocelot,
+                            AvoidSpecies::Cat => inputs.avoid_cat,
+                            AvoidSpecies::Wolf => inputs.avoid_wolf,
+                        }) else {
+                            return false;
+                        };
+                        let Some(collider) = self.entities.get_comp::<Collider>(id) else {
+                            return false;
+                        };
+                        let mut cache =
+                            OwnedChunkReadCache::new(self.chunks_for_dimension(inputs.dim));
+                        let body = NavigationBody {
+                            kind,
+                            collider: *collider,
+                        };
+                        let Some(goal) = escape_ground(
+                            &mut cache,
+                            body,
+                            inputs.pos,
+                            threat,
+                            &mut rng.borrow_mut(),
+                            (0., 16.),
+                            false,
+                        ) else {
+                            return false;
+                        };
+                        escape.set(Some((target, goal)));
+                        true
+                    }
                     MobGoal::Float => inputs.can_float,
                     MobGoal::FollowParent => {
                         parent.is_some() && (!running || previous_parent == parent)
                     }
                     MobGoal::CreeperSwell => inputs.can_swell,
-                    MobGoal::AvoidEntity(AvoidSpecies::Ocelot) => inputs.avoid_ocelot.is_some(),
-                    MobGoal::AvoidEntity(AvoidSpecies::Cat) => inputs.avoid_cat.is_some(),
                     MobGoal::MeleeChase => inputs.has_target && !inputs.is_sitting,
                     MobGoal::RangedBow => {
                         inputs.has_target
@@ -1509,6 +1543,13 @@ impl ServerLevel {
                     }
                 },
             );
+            if changes.stopped.iter().any(|slot| {
+                definitions
+                    .iter()
+                    .any(|d| d.slot == *slot && matches!(d.goal, MobGoal::AvoidEntity(_)))
+            }) {
+                look.escape = None;
+            }
             let rng = rng.into_inner();
             for d in definitions {
                 let started = changes.started.contains(&d.slot);
@@ -1516,6 +1557,7 @@ impl ServerLevel {
                     continue;
                 }
                 match d.goal {
+                    MobGoal::AvoidEntity(_) if started => look.escape = escape.get(),
                     MobGoal::RandomStroll if farm_or_hostile => {
                         look.stroll = if started { stroll.get() } else { None };
                         look.admitted = false;
@@ -1627,9 +1669,7 @@ impl ServerLevel {
                 MobGoal::CreeperSwell if core.goal_selector.should_tick(def, full_ai) => {
                     state.creeper_swell = true;
                 }
-                MobGoal::AvoidEntity(species) if state.avoid_species.is_none() => {
-                    state.avoid_species = Some(species);
-                }
+                MobGoal::AvoidEntity(_) => state.escape = look.escape,
                 MobGoal::SpearUse => state.combat_goal = Some(def.goal),
                 MobGoal::MeleeChase | MobGoal::RangedBow
                     if state.combat_goal.is_none()
@@ -2452,24 +2492,6 @@ impl ServerLevel {
                                     mob_has_line_of_sight_cached(cache, eye, target_eye)
                                 })
                             });
-                        let creeper_defs = mob_goal_definitions(mob_kind);
-                        let (ocelot_running, cat_running) = self
-                            .entities
-                            .query_handle::<&MobCore>(mob_handle)
-                            .get()
-                            .map(|c| {
-                                (
-                                    c.goal_selector.is_running_in(
-                                        creeper_defs,
-                                        MobGoal::AvoidEntity(AvoidSpecies::Ocelot),
-                                    ),
-                                    c.goal_selector.is_running_in(
-                                        creeper_defs,
-                                        MobGoal::AvoidEntity(AvoidSpecies::Cat),
-                                    ),
-                                )
-                            })
-                            .unwrap_or((false, false));
                         let mut feline_visible = |fid: EntityId, fpos: Vec3| {
                             if self.ai_allies(mob_id, fid) {
                                 return false;
@@ -2485,7 +2507,7 @@ impl ServerLevel {
                             &self.entities,
                             &dim_id,
                             mob_pos,
-                            if ocelot_running { 7.0 } else { 6.0 },
+                            6.0,
                             &mut feline_visible,
                         );
                         let avoid_cat = perception.nearest_threat(
@@ -2493,7 +2515,7 @@ impl ServerLevel {
                             &self.entities,
                             &dim_id,
                             mob_pos,
-                            if cat_running { 7.0 } else { 6.0 },
+                            6.0,
                             &mut feline_visible,
                         );
                         (can_swell, avoid_ocelot, avoid_cat)
@@ -2520,18 +2542,14 @@ impl ServerLevel {
                 let bright = daylight && !self.has_sun_protection(mob_id);
                 let (avoid_wolf, shelter) = if mob_kind == MobKind::Skeleton {
                     let cache = dim_cache.for_dim(&dim_id);
-                    let wolf = perception
-                        .nearest_threat(
-                            AvoidSpecies::Wolf,
-                            &self.entities,
-                            &dim_id,
-                            mob_pos,
-                            6.,
-                            |id, p| {
-                                mob_has_line_of_sight_cached(cache, eye, self.target_eye(id, p))
-                            },
-                        )
-                        .map(|(_, p)| p);
+                    let wolf = perception.nearest_threat(
+                        AvoidSpecies::Wolf,
+                        &self.entities,
+                        &dim_id,
+                        mob_pos,
+                        6.,
+                        |id, p| mob_has_line_of_sight_cached(cache, eye, self.target_eye(id, p)),
+                    );
                     let shelter = if full_ai {
                         if self.mob_is_goal_running(mob_id, MobGoal::FleeSun) {
                             self.entities
@@ -2656,61 +2674,23 @@ impl ServerLevel {
                             0,
                         );
                     }
-                } else if let Some(species) = action_state.avoid_species {
-                    let threat = match species {
-                        AvoidSpecies::Ocelot => avoid_ocelot.map(|(_, p)| p),
-                        AvoidSpecies::Cat => avoid_cat.map(|(_, p)| p),
-                        AvoidSpecies::Wolf => avoid_wolf,
-                    };
-                    if let Some(threat) = threat {
-                        nav_speed_modifier = if mob_pos.distance_squared(threat) < 49. {
-                            1.2
-                        } else {
-                            1.
-                        };
-                        let cache = dim_cache.for_dim(&dim_id);
-                        let goal = self.active_block_goal(mob_id).or_else(|| {
-                            if !full_ai {
-                                return None;
-                            }
-                            let dx = mob_pos.x - threat.x;
-                            let dz = mob_pos.z - threat.z;
-                            let len = dx.hypot(dz).max(0.001);
-                            for angle in [0_f64, 0.65, -0.65, 1.2, -1.2] {
-                                let (sin, cos) = angle.sin_cos();
-                                let p = mob_pos.block_pos().offset(
-                                    ((dx * cos - dz * sin) * 6. / len).round() as i32,
-                                    0,
-                                    ((dz * cos + dx * sin) * 6. / len).round() as i32,
-                                );
-                                if p != mob_pos.block_pos()
-                                    && cache.is_loaded(p.chunk_pos())
-                                    && mob_can_occupy_feet_cached(cache, body_spec, p).is_some()
-                                {
-                                    return Some(p);
-                                }
-                            }
-                            random_ground(
-                                cache,
-                                body_spec,
-                                mob_pos,
-                                &mut target_random,
-                                16,
-                                7,
-                                true,
-                            )
-                            .filter(|p| {
-                                Vec3::new(p.x as f64 + 0.5, p.y as f64, p.z as f64 + 0.5)
-                                    .distance_squared(threat)
-                                    > mob_pos.distance_squared(threat)
-                            })
-                        });
-                        if let Some(goal) = goal {
-                            self.tick_block_path(
-                                mob_handle, goal, &dim_id, cache, nav_eval, full_ai, 0,
-                            );
-                        }
+                } else if let Some((target, goal)) = action_state.escape {
+                    if self
+                        .entities
+                        .position(target)
+                        .is_some_and(|p| mob_pos.distance_squared(p) < 49.)
+                    {
+                        nav_speed_modifier = 1.2;
                     }
+                    self.tick_block_path(
+                        mob_handle,
+                        goal,
+                        &dim_id,
+                        dim_cache.for_dim(&dim_id),
+                        nav_eval,
+                        full_ai,
+                        0,
+                    );
                 } else if is_sitting {
                     if let Some((nav, controls)) = self
                         .entities
@@ -5867,6 +5847,24 @@ mod navigation_tests {
     }
 
     #[test]
+    fn escape_directions_replay_patched_paper() {
+        let mut rows = include_str!("../../../tests/fixtures/ai/escape.txt").lines();
+        for seed in [0, 1, 42, 1000] {
+            let mut rng = LegacyRandomSource::new(seed);
+            for _ in 0..18 {
+                let line = rows.next().unwrap();
+                let v: Vec<_> = line.split_whitespace().collect();
+                assert_eq!(v[0].parse::<i64>().unwrap(), seed);
+                let f = |i: usize| v[i].parse::<f64>().unwrap();
+                let result = escape_direction(&mut rng, f(1), f(2), (f(3), f(4)));
+                let expected = (v[5] != "-").then(|| (f(5) as i32, f(6) as i32, f(7) as i32));
+                assert_eq!(result, expected, "{line}");
+            }
+        }
+        assert!(rows.next().is_none());
+    }
+
+    #[test]
     fn idle_goals_replay_patched_paper() {
         let mut rows = include_str!("../../../tests/fixtures/ai/idle.txt").lines();
         for seed in [0, 1, 42, 73, 101, 257, 1000, 65535] {
@@ -6223,11 +6221,71 @@ fn random_ground(
     height: i32,
     land: bool,
 ) -> Option<BlockPos> {
+    sample_ground(cache, body, pos, height, land, || {
+        let mut draw = |r: i32| rng.next_u32_bounded((2 * r + 1) as u32) as i32 - r;
+        Some((draw(radius), draw(height), draw(radius)))
+    })
+}
+
+// RandomPos.generateRandomDirectionWithinRadians rejects the horizontal
+// offset before drawing Y. Drawing Y early shifts every later goal roll.
+fn escape_direction(
+    rng: &mut LegacyRandomSource,
+    dx: f64,
+    dz: f64,
+    (min, max): (f64, f64),
+) -> Option<(i32, i32, i32)> {
+    let half_pi = f64::from(std::f32::consts::FRAC_PI_2);
+    let angle = dz.atan2(dx) - half_pi + f64::from(2. * rng.next_f32() - 1.) * half_pi;
+    let dist = (min + f64::from(rng.next_f64() as f32).sqrt() * (max - min))
+        * f64::from(std::f32::consts::SQRT_2);
+    let x = -dist * angle.sin();
+    let z = dist * angle.cos();
+    if x.abs() > max || z.abs() > max {
+        return None;
+    }
+    Some((
+        x.floor() as i32,
+        rng.next_u32_bounded(15) as i32 - 7,
+        z.floor() as i32,
+    ))
+}
+
+fn escape_ground(
+    cache: &mut OwnedChunkReadCache,
+    body: NavigationBody,
+    pos: Vec3,
+    threat: Vec3,
+    rng: &mut LegacyRandomSource,
+    radius: (f64, f64),
+    land: bool,
+) -> Option<BlockPos> {
+    let (mut dx, mut dz) = (pos.x - threat.x, pos.z - threat.z);
+    if land && pos.distance_squared(threat) == 0. {
+        dx = f64::from(rng.next_f64() as f32) - 0.5;
+        dz = f64::from(rng.next_f64() as f32) - 0.5;
+    }
+    sample_ground(cache, body, pos, 7, land, || {
+        escape_direction(rng, dx, dz, radius)
+    })
+    .filter(|p| {
+        land || Vec3::new(p.x as f64 + 0.5, p.y as f64, p.z as f64 + 0.5).distance_squared(threat)
+            >= pos.distance_squared(threat)
+    })
+}
+
+fn sample_ground(
+    cache: &mut OwnedChunkReadCache,
+    body: NavigationBody,
+    pos: Vec3,
+    height: i32,
+    land: bool,
+    mut draw: impl FnMut() -> Option<(i32, i32, i32)>,
+) -> Option<BlockPos> {
     let mut best = None;
     let mut weight = f64::NEG_INFINITY;
     for _ in 0..10 {
-        let mut draw = |r: i32| rng.next_u32_bounded((2 * r + 1) as u32) as i32 - r;
-        let (dx, dy, dz) = (draw(radius), draw(height), draw(radius));
+        let Some((dx, dy, dz)) = draw() else { continue };
         if dx == 0 && dz == 0 {
             continue;
         }

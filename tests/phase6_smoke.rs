@@ -2066,48 +2066,87 @@ async fn creeper_avoids_ocelot_and_cat_with_equal_priority_and_sight_gate() {
         .unwrap();
     level.set_mob_no_ai(ocelot, true);
 
-    // Ocelot at X=5.5 (3 blocks west) -> AvoidEntity(Ocelot) runs and Creeper flees east (+X).
-    level.tick().await;
-    assert!(level.mob_is_goal_running(creeper, MobGoal::AvoidEntity(AvoidSpecies::Ocelot)));
-    assert!(!level.mob_is_goal_running(creeper, MobGoal::AvoidEntity(AvoidSpecies::Cat)));
-    let after_ocelot = level.entity_position(creeper).unwrap();
-    assert!(after_ocelot.x > 8.5, "creeper must flee away from ocelot");
-
-    // Spawn an even closer Cat at Z=7.0: equal priority 3 must NOT preempt running AvoidEntity(Ocelot).
-    let creeper_x = level.entity_position(creeper).unwrap().x;
+    // There is no guarantee that the first ten samples contain a viable
+    // destination. Hold admission so we can test priority before moving.
+    for x in -1..=1 {
+        for z in -1..=1 {
+            level
+                .chunks
+                .get_or_load_chunk(ChunkPos::new(x, z))
+                .await
+                .unwrap();
+        }
+    }
+    let ocelot_goal = MobGoal::AvoidEntity(AvoidSpecies::Ocelot);
+    let cat_goal = MobGoal::AvoidEntity(AvoidSpecies::Cat);
+    level.remove_mob_goal(creeper, MobGoal::RandomStroll);
+    level.ai_budget.max_path_searches = 0;
+    for _ in 0..120 {
+        level.tick().await;
+        if level.mob_is_goal_running(creeper, ocelot_goal) {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(creeper, ocelot_goal));
+    assert!(level.mob_path(creeper).unwrap().is_empty());
     let cat = level
-        .spawn_mob(MobKind::Cat, Vec3::new(creeper_x, -48.0, 7.0))
+        .spawn_mob(MobKind::Cat, Vec3::new(8.5, -48., 6.5))
         .unwrap();
     level.set_mob_no_ai(cat, true);
-    level.tick().await;
-    level.tick().await;
-    assert!(level.mob_is_goal_running(creeper, MobGoal::AvoidEntity(AvoidSpecies::Ocelot)));
-    assert!(!level.mob_is_goal_running(creeper, MobGoal::AvoidEntity(AvoidSpecies::Cat)));
-
-    // Move Ocelot out of range -> AvoidEntity(Cat) immediately takes over and flees +Z.
-    level.set_entity_position(ocelot, Vec3::new(-40.0, -48.0, 8.5));
-    let before_cat_z = level.entity_position(creeper).unwrap().z;
-    level.tick().await;
-    level.tick().await;
-    assert!(!level.mob_is_goal_running(creeper, MobGoal::AvoidEntity(AvoidSpecies::Ocelot)));
-    assert!(level.mob_is_goal_running(creeper, MobGoal::AvoidEntity(AvoidSpecies::Cat)));
-    assert!(level.entity_position(creeper).unwrap().z > before_cat_z);
-
-    // Block line-of-sight to Cat with stone -> AvoidEntity(Cat) stops on the next full selector pass.
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    assert!(level.mob_is_goal_running(creeper, ocelot_goal));
+    assert!(!level.mob_is_goal_running(creeper, cat_goal));
+    level.ai_budget.max_path_searches = 1;
+    for _ in 0..2 {
+        level.tick().await;
+    }
+    let path = level.mob_path(creeper).unwrap();
+    let end = path.last().expect("deferred escape should receive a path");
+    assert!((end.x - 5).pow(2) + (end.z - 8).pow(2) > 9);
+    // Paper retains the original path after sight or range is lost.
+    level.set_entity_position(ocelot, Vec3::new(-40., -48., 8.5));
+    for _ in 0..2 {
+        level.tick().await;
+    }
+    assert!(level.mob_is_goal_running(creeper, ocelot_goal));
+    assert!(!level.mob_is_goal_running(creeper, cat_goal));
+    for _ in 0..200 {
+        level.tick().await;
+        if !level.mob_is_goal_running(creeper, ocelot_goal) {
+            break;
+        }
+    }
+    assert!(!level.mob_is_goal_running(creeper, ocelot_goal));
+    // Reset the scene to test the sight requirement for a fresh cat path.
+    level.remove_mob_goal(creeper, cat_goal);
+    level.restore_mob_goals(creeper);
+    level.remove_mob_goal(creeper, MobGoal::RandomStroll);
+    level.set_entity_transform(creeper, Vec3::new(8.5, -48., 8.5), None, None, true);
+    level.set_entity_velocity(creeper, Vec3::ZERO);
+    level.set_entity_position(cat, Vec3::new(8.5, -48., 5.5));
     let stone = GameRegistries::global()
         .block_state_id("minecraft:stone")
         .unwrap();
-    let cpos = level.entity_position(creeper).unwrap().block_pos();
-    for dx in -1..=1 {
-        for dy in 0..=2 {
-            level
-                .set_world_block(BlockPos::new(cpos.x + dx, -48 + dy, cpos.z - 1), stone)
-                .await;
+    for y in -48..=-46 {
+        level.set_world_block(BlockPos::new(8, y, 7), stone).await;
+    }
+    for _ in 0..40 {
+        level.tick().await;
+        assert!(!level.mob_is_goal_running(creeper, cat_goal));
+    }
+    for y in -48..=-46 {
+        level.set_world_block(BlockPos::new(8, y, 7), 0).await;
+    }
+    for _ in 0..120 {
+        level.tick().await;
+        if level.mob_is_goal_running(creeper, cat_goal) {
+            break;
         }
     }
-    level.tick().await;
-    level.tick().await;
-    assert!(!level.mob_is_goal_running(creeper, MobGoal::AvoidEntity(AvoidSpecies::Cat)));
+    assert!(level.mob_is_goal_running(creeper, cat_goal));
+    assert!(!level.mob_path(creeper).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -5739,8 +5778,11 @@ async fn skeleton_seeks_shade_and_avoids_wolves() {
         .spawn_mob(MobKind::Wolf, Vec3::new(3.5, -48., 8.5))
         .unwrap();
     level.set_mob_no_ai(wolf, true);
-    for _ in 0..2 {
+    for _ in 0..120 {
         level.tick().await;
+        if level.mob_is_goal_running(id, MobGoal::AvoidEntity(AvoidSpecies::Wolf)) {
+            break;
+        }
     }
     assert!(!level.mob_is_goal_running(id, MobGoal::RestrictSun));
     assert!(level.mob_is_goal_running(id, MobGoal::AvoidEntity(AvoidSpecies::Wolf)));

@@ -969,6 +969,7 @@ pub(crate) struct IdleLook {
     pub(crate) look_player: Option<EntityId>,
     pub(crate) look_ticks: i8,
     pub(crate) look_angle: f64,
+    pub(crate) escape: Option<(EntityId, BlockPos)>,
     pub(crate) stroll: Option<BlockPos>,
     pub(crate) admitted: bool,
 }
