@@ -152,7 +152,7 @@
 
 ### A4 第六批　导航、转化和专服对照
 
-- 八种生物共 77 条[目标注册](../tests/fixtures/ai/goal_manifest.txt)，每条均关联测试。第十二批后，浮水、跟亲、繁殖、引诱、恐慌、漫步、注视、环顾、苦力怕膨胀和羊啃草共 53 条通过固定场景，24 条近似。检查脚本拒绝 A4 的空证据或待办行。
+- 八种生物共 77 条[目标注册](../tests/fixtures/ai/goal_manifest.txt)，每条均关联测试。第十三批后，浮水、跟亲、繁殖、引诱、恐慌、漫步、避敌、注视、环顾、苦力怕膨胀和羊啃草共 56 条通过固定场景，21 条近似。检查脚本拒绝 A4 的空证据或待办行。
 - [随机漫步](../tests/phase6_smoke.rs#L6455)先申请漫步启动预算，再申请寻路预算。[五种动物](../tests/phase6_smoke.rs#L6377)在没有近距离玩家时也能受惊逃跑，引诱和繁殖通过地面导航移动。[三种敌对生物](../tests/phase6_smoke.rs#L6429)覆盖主动索敌和反击。
 - [苦力怕](../tests/phase6_smoke.rs#L6078)支持打火石和火焰弹，保存点燃和引信配置。关闭生物破坏时仍造成实体伤害。[僵尸](../tests/phase6_smoke.rs#L6145)按眼部浸水累计转化时间，离水取消，读档恢复，转为溺尸时保留幼体状态和装备。
 - [生命周期对照](../tests/phase6_smoke.rs#L6279)默认回放[八帧快照](../tests/fixtures/ai/a4_server.json)。指定 `ZCRAFT_PAPER_SERVER_JAR` 后，[采样脚本](../tools/paper_a4.py)启动临时专服并冻结世界。第 2 刻五只幼体成年、僵尸转化，第 3 刻苦力怕消失且脚下泥土保留，在第 20、40、60 刻等采样点检查骷髅与狼的水平距离是否曾从 2 格增至 3 格以上。
@@ -194,6 +194,11 @@
 
 - 八种生物的 [WaterAvoidingRandomStrollGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/WaterAvoidingRandomStrollGoal.java) 按原版 `LandRandomPos` 与 `DefaultRandomPos` 采样：先校验世界高度与脚下方块稳定性，陆地模式从实心块向上抬升并排除水格，再按静态 `PathType` 零罚分筛选。候选权重按 `LevelReader.getPathfindingCostFromLightLevels` 计算：动物偏好草方块、哞菇偏好菌丝（`10.0`），怪物取负光照值偏好暗处。
 - 漫步仅在启动/准入时发起一次 `reach=1` 寻路，不再每刻覆写并发跟亲路径，也不再额外拦截非控制骑手。[被动骑手回归](../tests/phase6_smoke.rs#L6893)验证玩家空手骑猪时允许漫步、换持胡萝卜钓竿后立即禁用 `MOVE` 停步。[27 组 JAR 记录](../tests/fixtures/ai/strolling.txt)覆盖 9 个种子与陆地、水中、空中三种模式，核对选点与后续随机流状态。
+
+### A4 第十三批　避敌筛选与变速节奏
+
+- 苦力怕（豹猫/猫）与骷髅（狼）的 [AvoidEntityGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/AvoidEntityGoal.java) 统一按自身碰撞箱扩展 `(6.0, 3.0, 6.0)` 筛查实体，并经 `TargetingConditions.forCombat().range(6.0)` 校验同队豁免、`Mob.canAttack` 与每刻缓存的 `MobSensing` 视线。
+- 启动时以步速 `1.0` 发起路径，后续仅在完整目标更新刻按 `distanceToSqr < 49.0` 切换冲刺倍率 `1.2` 与步速 `1.0`。[五组 JAR 记录](../tests/fixtures/ai/avoidance.txt)覆盖垂直包络边界（`4.69` / `4.71`）、水平距离边界（`6.0` / `6.01`）、`start`/`tick` 移速切换与无路拒绝；[骷髅避狼回归](../tests/phase6_smoke.rs#L6924)核对同队、垂直包络和视线遮挡。
 
 ### A4–A10　逐族接入
 
