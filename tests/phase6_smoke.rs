@@ -8326,6 +8326,12 @@ async fn a5_endermite_idle() {
         MobGoal::RandomStroll,
     ] {
         for _ in 0..1200 {
+            if goal == MobGoal::LookAtPlayer {
+                // Keep the observer within sight even if RandomStroll starts first.
+                let mut observer = level.entity_position(id).unwrap();
+                observer.x -= 4.0;
+                level.set_entity_transform(1, observer, None, None, true);
+            }
             level.tick().await;
             if level.mob_is_goal_running(id, goal) {
                 break;
@@ -9734,6 +9740,7 @@ async fn a5_spiders_match_dedicated_paper() {
 
     // 1. Poison immunity + cobweb drop.
     let (mut level, mut rx) = a4_scene().await;
+    level.day_time = 18_000;
     for x in 3..=5 {
         for z in 3..=5 {
             level.set_world_block(BlockPos::new(x, 81, z), cobweb).await;
@@ -9787,6 +9794,7 @@ async fn a5_spiders_match_dedicated_paper() {
         .unwrap();
     for (diff, name) in [(1_u8, "easy"), (2, "normal"), (3, "hard")] {
         let (mut level, mut rx) = a4_scene().await;
+        level.day_time = 18_000;
         level.level_data.difficulty = diff;
         let _cave = level
             .spawn_mob(a5_spiders()[1], Vec3::new(8.5, 80., 8.5))
@@ -9821,6 +9829,7 @@ async fn a5_spiders_match_dedicated_paper() {
 
     // 3. Mounted vs unmounted spider + wall climb.
     let (mut level, _rx) = a4_scene().await;
+    level.day_time = 18_000;
     let s_mounted = level
         .spawn_mob(MobKind::Spider, Vec3::new(6.5, 80., 14.5))
         .unwrap();
@@ -11647,6 +11656,7 @@ async fn a5_drowned_matches_dedicated_paper() {
 
     // Part 1 (midnight): trident attack at range, axolotl targeting, ignoring Drowned HurtBy.
     let (mut level, _rx) = a4_scene().await;
+    level.day_time = 18_000;
     let d_tri = level
         .spawn_mob(MobKind::Drowned, Vec3::new(4.5, 80., 4.5))
         .unwrap();
