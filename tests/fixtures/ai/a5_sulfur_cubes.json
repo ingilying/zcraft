@@ -1,0 +1,13 @@
+[
+  {
+    "size_health": true,
+    "nbt_sizes": true,
+    "ate_item": true,
+    "primed": true,
+    "exploded_ok": true,
+    "inert_unprimed": true,
+    "split_ok": true,
+    "buoyant": true,
+    "buoyant_hp": true
+  }
+]

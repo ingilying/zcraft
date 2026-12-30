@@ -11,6 +11,7 @@ use crate::nbt::{NbtCompound, NbtTag};
 
 use super::components::{
     ArmadilloState, BoggedState, CubeMobState, CubeSize, EndermiteState, HeadEquipment,
+    SulfurCubeState,
 };
 use super::{
     Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind, HandEquipment,
@@ -164,6 +165,9 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
         tag.insert("Sheared", NbtTag::Byte(1));
     }
     if let Some(age) = entity.get::<&Ageable>() {
+        if age.age_locked {
+            tag.insert("AgeLocked", NbtTag::Byte(1));
+        }
         if age.love_ticks > 0 {
             tag.insert("InLove", NbtTag::Int(i32::from(age.love_ticks)));
         }
@@ -227,6 +231,16 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
     if let Some(state) = entity.get::<&CubeMobState>() {
         tag.insert("wasOnGround", NbtTag::Byte(i8::from(state.was_on_ground)));
         tag.insert("Paper.canWander", NbtTag::Byte(i8::from(state.can_wander)));
+    }
+    if let Some(sulfur) = entity.get::<&SulfurCubeState>() {
+        if !sulfur.body_item.is_empty() {
+            let mut equipment = tag.get_compound("equipment").cloned().unwrap_or_default();
+            equipment.insert("body", NbtTag::Compound(sulfur.body_item.to_nbt()));
+            tag.insert("equipment", NbtTag::Compound(equipment));
+        }
+        tag.insert("pickup_timer", NbtTag::Int(sulfur.pickup_timer));
+        tag.insert("from_bucket", NbtTag::Byte(i8::from(sulfur.from_bucket)));
+        tag.insert("fuse", NbtTag::Int(sulfur.fuse));
     }
     if let Some(dragon) = entity.get::<&super::DragonState>() {
         tag.insert("DragonPhase", NbtTag::Int(dragon.phase as i32));
@@ -372,19 +386,49 @@ pub fn entity_from_nbt_at(
     }
     if let Some(size) = out.get_mut::<&mut CubeSize>() {
         size.0 = (tag.get_int("Size").unwrap_or_default().clamp(0, 126) + 1) as u8;
-        let scale = f64::from(size.0);
+    }
+    if let Some(size) = out.get::<&CubeSize>().map(|s| s.0)
+        && out.get::<&CubeSize>().is_some()
+    {
+        let scale = f64::from(size);
         if let Some(col) = out.get_mut::<&mut Collider>() {
             col.half_width *= scale;
             col.height *= scale;
         }
         if let Some(living) = out.get_mut::<&mut LivingStats>() {
-            living.max_health = (scale * scale) as f32;
+            living.max_health = mob_kind.cube_max_health(size);
             living.health = living.max_health;
         }
     }
     if let Some(state) = out.get_mut::<&mut CubeMobState>() {
         state.was_on_ground = tag.get_byte("wasOnGround").unwrap_or(0) != 0;
         state.can_wander = tag.get_byte("Paper.canWander") != Some(0);
+    }
+    if let Some(sulfur) = out.get_mut::<&mut SulfurCubeState>() {
+        sulfur.pickup_timer = tag.get_int("pickup_timer").unwrap_or_default();
+        sulfur.from_bucket = tag.get_byte("from_bucket").unwrap_or(0) != 0;
+        let fuse = tag.get_int("fuse").unwrap_or(-1);
+        sulfur.fuse = fuse;
+        sulfur.max_fuse = fuse;
+        if let Some(body) = tag
+            .get_compound("equipment")
+            .and_then(|e| e.get_compound("body"))
+            .and_then(ItemStack::from_nbt)
+        {
+            sulfur.body_item = body;
+        }
+        sulfur.refresh_archetype();
+    }
+    if let Some(nav) = out.get_mut::<&mut MobNavigation>() {
+        let has_body = out_has_sulfur_body_hint(tag);
+        if has_body {
+            let count = crate::entity::ai::goals_for_mob(mob_kind).len().min(15);
+            nav.removed_goal_slots = if count == 16 {
+                u16::MAX
+            } else {
+                (1u16 << count) - 1
+            };
+        }
     }
     if let Some(tf) = out.get_mut::<&mut Transform>() {
         tf.yaw = yaw;
@@ -468,6 +512,7 @@ pub fn entity_from_nbt_at(
         let ticks = tag.get_int("Age");
         let flag = tag.get_byte("IsBaby").map(|b| b != 0);
         // Older ZCraft worlds wrote IsBaby for all species. Prefer the native field.
+        age.age_locked = tag.get_byte("AgeLocked").unwrap_or(0) != 0;
         age.is_baby = if mob_kind.uses_zombie_baby_nbt() {
             flag.or_else(|| ticks.map(|a| a < 0)).unwrap_or(false)
         } else {
@@ -711,6 +756,13 @@ fn nbt_double(tag: &NbtTag) -> f64 {
         NbtTag::Float(v) => f64::from(*v),
         _ => 0.0,
     }
+}
+
+fn out_has_sulfur_body_hint(tag: &NbtCompound) -> bool {
+    tag.get_compound("equipment")
+        .and_then(|e| e.get_compound("body"))
+        .and_then(ItemStack::from_nbt)
+        .is_some_and(|s| !s.is_empty())
 }
 
 fn nbt_float(tag: &NbtTag) -> f32 {

@@ -36,6 +36,7 @@ pub struct LevelData {
     /// Vanilla `universal_anger` game rule (default `false`).
     pub universal_anger: bool,
     pub mob_griefing: bool,
+    pub tnt_explodes: bool,
 }
 
 impl Default for LevelData {
@@ -59,6 +60,7 @@ impl Default for LevelData {
             forgive_dead_players: true,
             universal_anger: false,
             mob_griefing: true,
+            tnt_explodes: true,
         }
     }
 }
@@ -120,6 +122,10 @@ impl LevelData {
         game_rules.insert(
             "mob_griefing",
             NbtTag::String(self.mob_griefing.to_string()),
+        );
+        game_rules.insert(
+            "tnt_explodes",
+            NbtTag::String(self.tnt_explodes.to_string()),
         );
         data.insert("GameRules", NbtTag::Compound(game_rules));
 
@@ -198,6 +204,8 @@ impl LevelData {
             .unwrap_or(defaults.forgive_dead_players),
             mob_griefing: parse_game_rule_bool(data, "mob_griefing", "mobGriefing")
                 .unwrap_or(defaults.mob_griefing),
+            tnt_explodes: parse_game_rule_bool(data, "tnt_explodes", "tntExplodes")
+                .unwrap_or(defaults.tnt_explodes),
             universal_anger: parse_game_rule_bool(data, "universal_anger", "universalAnger")
                 .unwrap_or(defaults.universal_anger),
         })

@@ -7,12 +7,12 @@ use uuid::Uuid;
 
 use crate::core::{BlockPos, Vec3};
 use crate::entity::ai::MobGoal;
-use crate::entity::components::CubeSize;
+use crate::entity::components::{CubeSize, SulfurCubeState};
 use crate::entity::{
     ActivationState, Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind,
-    GuardianState, ItemEntityData, LivingStats, MobCombatTarget, MobCore, MobKind, MobNavigation,
-    PlayerData, PrimedTntData, ProjectileData, SkeletonRangedState, Tameable, Transform,
-    VillagerState, entity_from_nbt_at, entity_to_nbt,
+    GuardianState, ItemEntityData, ItemStack, LivingStats, MobCombatTarget, MobCore, MobKind,
+    MobNavigation, MoveIntent, PlayerData, PrimedTntData, ProjectileData, SkeletonRangedState,
+    Tameable, Transform, VillagerState, entity_from_nbt_at, entity_to_nbt,
 };
 use crate::nbt::NbtCompound;
 
@@ -869,13 +869,142 @@ impl ServerLevel {
             col.height = base.height * scale;
         }
         if let Some(mut living) = self.entities.get_comp_mut::<LivingStats>(id) {
-            living.max_health = MobKind::cube_max_health(actual);
+            living.max_health = kind.cube_max_health(actual);
             if update_health {
                 living.health = living.max_health;
             } else {
                 living.health = living.health.min(living.max_health);
             }
         }
+        if kind.is_sulfur_cube()
+            && update_health
+            && actual == 1
+            && self
+                .entities
+                .get_comp::<Ageable>(id)
+                .is_some_and(|a| !a.is_baby)
+        {
+            self.set_mob_baby(id, true);
+        }
+        true
+    }
+
+    /// Returns a sulfur cube's `(body_item, fuse, pickup_timer, from_bucket)`.
+    pub fn mob_sulfur_state(&self, id: EntityId) -> Option<(ItemStack, i32, i32, bool)> {
+        self.entities
+            .get_comp::<SulfurCubeState>(id)
+            .map(|s| (s.body_item.clone(), s.fuse, s.pickup_timer, s.from_bucket))
+    }
+
+    pub fn mob_sulfur_fuse(&self, id: EntityId) -> Option<i32> {
+        self.entities
+            .get_comp::<SulfurCubeState>(id)
+            .map(|s| s.fuse)
+    }
+
+    pub fn mob_sulfur_body_item(&self, id: EntityId) -> Option<ItemStack> {
+        self.entities
+            .get_comp::<SulfurCubeState>(id)
+            .map(|s| s.body_item.clone())
+    }
+
+    pub fn mob_sulfur_primed(&self, id: EntityId) -> Option<bool> {
+        self.entities
+            .get_comp::<SulfurCubeState>(id)
+            .map(|s| s.is_primed())
+    }
+
+    /// Sets a sulfur cube's fuse directly (`-1` = unprimed).
+    pub fn set_mob_sulfur_fuse(&mut self, id: EntityId, fuse: i32) -> bool {
+        if let Some(mut sulfur) = self.entities.get_comp_mut::<SulfurCubeState>(id) {
+            sulfur.fuse = fuse;
+            sulfur.max_fuse = fuse;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Applies Paper `SulfurCube.collectEquipmentChanges` when the BODY slot changes.
+    pub fn set_mob_sulfur_body_item(&mut self, id: EntityId, stack: ItemStack) -> bool {
+        let Some((dim, old, kind, from_bucket)) = self
+            .entities
+            .query_one::<(&EntityIdentity, &SulfurCubeState, &MobCore)>(id)
+            .get()
+            .ok()
+            .map(|(ident, sulfur, core)| {
+                (
+                    ident.dimension.clone(),
+                    sulfur.body_item.clone(),
+                    core.mob_kind,
+                    sulfur.from_bucket,
+                )
+            })
+        else {
+            return false;
+        };
+        if !kind.is_sulfur_cube() || old == stack {
+            return false;
+        }
+        let mut next = stack;
+        if !next.is_empty() {
+            next.count = 1;
+        }
+        let has_body = !next.is_empty();
+        if let Some(mut sulfur) = self.entities.get_comp_mut::<SulfurCubeState>(id) {
+            sulfur.body_item = next.clone();
+            sulfur.refresh_archetype();
+            if has_body {
+                sulfur.target_item = None;
+            } else {
+                sulfur.pickup_timer = sulfur.pickup_timer.max(0);
+            }
+        }
+        let goals: Vec<MobGoal> = if has_body {
+            crate::entity::ai::goals_for_mob(kind).to_vec()
+        } else {
+            Vec::new()
+        };
+        for goal in goals {
+            self.remove_mob_goal(id, goal);
+        }
+        let goal_count = crate::entity::ai::goals_for_mob(kind).len().min(16);
+        if let Some(mut nav) = self.entities.get_comp_mut::<MobNavigation>(id) {
+            nav.removed_goal_slots = if has_body && goal_count > 0 {
+                if goal_count == 16 {
+                    u16::MAX
+                } else {
+                    (1u16 << goal_count) - 1
+                }
+            } else {
+                0
+            };
+        }
+        if let Some(mut core) = self.entities.get_comp_mut::<MobCore>(id) {
+            if has_body || from_bucket {
+                core.persistence_required = true;
+            }
+        }
+        if let Some(mut cube) = self
+            .entities
+            .get_comp_mut::<crate::entity::components::CubeMobState>(id)
+        {
+            if has_body {
+                cube.move_operation = false;
+                cube.move_speed_modifier = 0.0;
+            }
+        }
+        if let Some(mut intent) = self.entities.get_comp_mut::<MoveIntent>(id) {
+            if has_body {
+                intent.velocity = crate::core::Vec3::ZERO;
+                intent.jump = false;
+            }
+        }
+        let pkt = super::OutboundPacket::new(
+            crate::protocol::packets::ids::PLAY_CB_SET_EQUIPMENT,
+            crate::protocol::entity_data::encode_set_equipment(id, &[(6, next)]),
+        );
+        self.broadcast_to_observers(&dim, id, false, pkt);
         true
     }
 
@@ -902,9 +1031,14 @@ impl ServerLevel {
     /// Sets whether an ageable mob is a baby, keeping its collider and synced entity
     /// metadata in sync with Paper 26.3's baby dimensions.
     pub fn set_mob_baby(&mut self, id: EntityId, is_baby: bool) -> bool {
-        let updated = if let Some((ident, age, core, collider)) =
-            self.entities
-                .query_one_mut::<(&EntityIdentity, &mut Ageable, &MobCore, &mut Collider)>(id)
+        let updated = if let Some((ident, age, core, collider, cube)) =
+            self.entities.query_one_mut::<(
+                &EntityIdentity,
+                &mut Ageable,
+                &MobCore,
+                &mut Collider,
+                Option<&CubeSize>,
+            )>(id)
         {
             if age.is_baby != is_baby {
                 age.age_ticks = if is_baby && !core.mob_kind.uses_zombie_baby_nbt() {
@@ -915,10 +1049,21 @@ impl ServerLevel {
                 age.is_baby = is_baby;
             }
             *collider = Collider::for_mob(core.mob_kind, is_baby);
+            if core.mob_kind.is_cube_mob() {
+                let scale = f64::from(cube.map_or(1, |c| c.0));
+                collider.half_width *= scale;
+                collider.height *= scale;
+            }
             Some((ident.dimension.clone(), core.mob_kind))
         } else {
             None
         };
+        let updated = updated.map(|(dim, kind)| {
+            if kind.is_sulfur_cube() && !is_baby {
+                self.set_mob_cube_size(id, 2, true);
+            }
+            (dim, kind)
+        });
         if let Some((dim, kind)) = updated {
             let data_id = if kind == MobKind::Piglin {
                 crate::protocol::entity_data::DATA_PIGLIN_BABY

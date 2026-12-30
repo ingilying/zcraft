@@ -20,6 +20,9 @@ impl<'a> Bucket<'a> {
             "minecraft:bucket" => Self::Empty,
             "minecraft:water_bucket" => Self::Water,
             "minecraft:lava_bucket" => Self::Lava,
+            "minecraft:sulfur_cube_bucket" => {
+                Self::Mob(MobKind::by_name("minecraft:sulfur_cube")?, stack)
+            }
             _ => Self::Mob(MobKind::from_water_bucket(name)?, stack),
         })
     }
@@ -34,7 +37,11 @@ impl<'a> Bucket<'a> {
     }
 
     fn is_water(self) -> bool {
-        matches!(self, Self::Water | Self::Mob(..))
+        match self {
+            Self::Water => true,
+            Self::Mob(kind, _) => !kind.is_sulfur_cube(),
+            _ => false,
+        }
     }
 }
 
@@ -235,6 +242,17 @@ impl ServerLevel {
             f64::from(target.y),
             f64::from(target.z) + 0.5,
         );
+        if let Bucket::Mob(kind, stack) = bucket
+            && kind.is_sulfur_cube()
+        {
+            if !self.can_spawn_at(dim, spawn) {
+                return None;
+            }
+            self.spawn_mob_initialized(dim, kind, spawn, |builder| {
+                crate::entity::components::release_sulfur_cube_from_bucket(builder, kind, stack)
+            })?;
+            return Some("minecraft:bucket");
+        }
         if matches!(bucket, Bucket::Mob(..)) && !self.can_spawn_at(dim, spawn) {
             return None;
         }

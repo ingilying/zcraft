@@ -1,5 +1,6 @@
 //! Player metadata, pose, equipment and ability synchronization (Phase 5 Steps 3-4).
 
+use crate::core::Vec3;
 use crate::entity::{
     Ageable, EntityId, EntityIdentity, GameMode, ItemStack, Leashable, LivingStats, MobCore,
     OFFHAND_SLOT, PlayerState, SheepState, Tameable, Transform, VehicleData, VehicleKind, Velocity,
@@ -974,7 +975,6 @@ impl ServerLevel {
         to: crate::core::Vec3,
         reported: bool,
     ) {
-        use crate::core::Vec3;
         use crate::entity::physics::CollisionContext;
         let Some((ident, col, player, velocity)) = self.entities.query_one_mut::<(
             &EntityIdentity,
@@ -1446,7 +1446,17 @@ impl ServerLevel {
         };
         let item_name_owned = item_ident.to_string();
         let item_name = item_name_owned.as_str();
-        let Some((target_dim, target_pos, mob_kind, is_baby, sheared)) = self
+        let Some((
+            target_dim,
+            target_pos,
+            mob_kind,
+            is_baby,
+            sheared,
+            age_info,
+            sulfur_state,
+            target_health,
+            target_collider_height,
+        )) = self
             .entities
             .query_one::<(
                 &EntityIdentity,
@@ -1454,16 +1464,23 @@ impl ServerLevel {
                 &MobCore,
                 Option<&Ageable>,
                 Option<&SheepState>,
+                Option<&crate::entity::components::SulfurCubeState>,
+                Option<&crate::entity::LivingStats>,
+                Option<&crate::entity::Collider>,
             )>(target_id)
             .get()
             .ok()
-            .map(|(ident, tf, core, age, sheep)| {
+            .map(|(ident, tf, core, age, sheep, sulfur, living, col)| {
                 (
                     ident.dimension.clone(),
                     tf.position,
                     core.mob_kind,
                     age.is_some_and(|a| a.is_baby),
                     sheep.is_some_and(|s| s.sheared),
+                    age.map(|a| (a.age_ticks, a.age_locked, a.is_baby)),
+                    sulfur.cloned(),
+                    living.map(|l| (l.dead, l.health, l.max_health)),
+                    col.map(|c| c.height).unwrap_or(0.49),
                 )
             })
         else {
@@ -1545,6 +1562,181 @@ impl ServerLevel {
                 self.consume_held_item(entity_id, held_slot);
             }
             return;
+        }
+
+        if mob_kind.is_sulfur_cube() {
+            let Some(sulfur) = sulfur_state else {
+                return;
+            };
+            if !matches!(hand, 0 | 1) {
+                return;
+            }
+            let Some(held_stack) = self
+                .with_player(entity_id, |p| p.inventory.get(held_slot).clone())
+                .filter(|s| !s.is_empty())
+            else {
+                return;
+            };
+            let (dead, health, _max_health) = target_health.unwrap_or((false, 0.0, 0.0));
+            let alive = !dead && health > 0.0;
+            if !self.can_act(entity_id) || !self.in_interaction_range(entity_id, target_id) {
+                return;
+            }
+            let (age_ticks, age_locked, _) = age_info.unwrap_or((0, false, is_baby));
+            if is_baby {
+                if crate::entity::components::SulfurCubeState::is_food(&held_stack)
+                    && !age_locked
+                    && age_ticks < 0
+                {
+                    let ticks_until_adult = -age_ticks;
+                    let seconds = ((ticks_until_adult / 20) as f32 * 0.1_f32) as i32;
+                    let new_age = (age_ticks + seconds * 20).min(0);
+                    let grew = new_age >= 0;
+                    if let Some(age) = self.entities.query_one_mut::<&mut Ageable>(target_id) {
+                        age.age_ticks = new_age;
+                        if grew {
+                            age.is_baby = false;
+                        }
+                    }
+                    if grew {
+                        self.set_mob_cube_size(target_id, 2, true);
+                    }
+                    self.consume_held_item(entity_id, held_slot);
+                    self.sulfur_sound(
+                        &target_dim,
+                        target_pos,
+                        "minecraft:entity.sulfur_cube.small_eat",
+                        1.0,
+                        1.0,
+                    );
+                    return;
+                }
+                return;
+            }
+            if sulfur.is_primed() {
+                return;
+            }
+            let igniter = matches!(
+                item_name,
+                "minecraft:flint_and_steel" | "minecraft:fire_charge"
+            );
+            if !sulfur.can_explode() || !igniter {
+                if item_name == "minecraft:shears" && sulfur.has_body_item() {
+                    if let Some(body) = Some(sulfur.body_item.clone()).filter(|s| !s.is_empty()) {
+                        self.set_mob_sulfur_body_item(target_id, ItemStack::empty());
+                        let drop_pos = Vec3::new(
+                            target_pos.x,
+                            target_pos.y + target_collider_height * 0.5,
+                            target_pos.z,
+                        );
+                        self.spawn_item_entity_in(&target_dim, body, drop_pos, 10);
+                        if let Some(st) = self
+                            .entities
+                            .query_one_mut::<&mut crate::entity::components::SulfurCubeState>(
+                            target_id,
+                        ) {
+                            st.pickup_timer = 100;
+                        }
+                        self.sulfur_sound(
+                            &target_dim,
+                            target_pos,
+                            "minecraft:entity.sulfur_cube.eject",
+                            1.0,
+                            1.0,
+                        );
+                        if self.with_player(entity_id, |p| p.game_mode) != Some(GameMode::Creative)
+                        {
+                            self.damage_inventory_slot(entity_id, Some(held_slot), 1);
+                        }
+                        return;
+                    }
+                } else if crate::entity::components::SulfurCubeState::is_swallowable(&held_stack) {
+                    let same = !sulfur.body_item.is_empty()
+                        && sulfur.body_item.item_id == held_stack.item_id;
+                    if same {
+                        return;
+                    }
+                    if sulfur.has_body_item() {
+                        let drop_pos = Vec3::new(
+                            target_pos.x,
+                            target_pos.y + target_collider_height * 0.5,
+                            target_pos.z,
+                        );
+                        self.spawn_item_entity_in(
+                            &target_dim,
+                            sulfur.body_item.clone(),
+                            drop_pos,
+                            10,
+                        );
+                    }
+                    let mut equipped = held_stack.clone();
+                    equipped.count = 1;
+                    self.set_mob_sulfur_body_item(target_id, equipped);
+                    self.consume_held_item(entity_id, held_slot);
+                    self.sulfur_sound(
+                        &target_dim,
+                        target_pos,
+                        "minecraft:entity.sulfur_cube.absorb",
+                        1.0,
+                        1.0,
+                    );
+                    return;
+                } else if item_name == "minecraft:bucket" && alive {
+                    let Some(mut bucket) = ItemStack::from_name("minecraft:sulfur_cube_bucket", 1)
+                    else {
+                        return;
+                    };
+                    let mut data = crate::nbt::NbtCompound::new();
+                    data.insert("Health", crate::nbt::NbtTag::Float(health));
+                    data.insert("age", crate::nbt::NbtTag::Int(age_ticks));
+                    data.insert("age_locked", crate::nbt::NbtTag::Byte(i8::from(age_locked)));
+                    data.insert("fuse", crate::nbt::NbtTag::Int(sulfur.fuse));
+                    data.insert("pickup_timer", crate::nbt::NbtTag::Int(sulfur.pickup_timer));
+                    let size = self.mob_cube_size(target_id).unwrap_or(2);
+                    data.insert("Size", crate::nbt::NbtTag::Int(i32::from(size) - 1));
+                    if self
+                        .entities
+                        .get_comp::<MobCore>(target_id)
+                        .is_some_and(|c| c.persistence_required)
+                    {
+                        data.insert("PersistenceRequired", crate::nbt::NbtTag::Byte(1));
+                    }
+                    bucket.components_mut().bucket_entity_data = Some(Box::new(data));
+                    if !sulfur.body_item.is_empty() {
+                        bucket.components_mut().sulfur_cube_content =
+                            Some(Box::new(sulfur.body_item.clone()));
+                    }
+                    let consume = self
+                        .with_player(entity_id, |p| p.game_mode != GameMode::Creative)
+                        .unwrap_or(true);
+                    self.sulfur_sound(
+                        &target_dim,
+                        target_pos,
+                        "minecraft:item.bucket.fill_sulfur_cube",
+                        1.0,
+                        1.0,
+                    );
+                    self.entities.despawn(target_id);
+                    self.untrack_and_notify_removed(&target_dim, &[target_id]);
+                    self.exchange_bucket(entity_id, held_slot, bucket, consume);
+                    return;
+                }
+                return;
+            } else if !self.level_data.tnt_explodes {
+                return;
+            } else {
+                if self.prime_sulfur_cube(target_id, false) {
+                    if item_name == "minecraft:flint_and_steel" {
+                        if self.with_player(entity_id, |p| p.game_mode) != Some(GameMode::Creative)
+                        {
+                            self.damage_inventory_slot(entity_id, Some(held_slot), 1);
+                        }
+                    } else {
+                        self.consume_held_item(entity_id, held_slot);
+                    }
+                }
+                return;
+            }
         }
 
         if item_name == "minecraft:water_bucket"
@@ -1865,6 +2057,19 @@ impl ServerLevel {
                 self.spawn_baby_mob(&target_dim, mob_kind, target_pos);
                 self.spawn_experience_orbs(&target_dim, target_pos, 3);
             }
+        }
+    }
+
+    fn sulfur_sound(&self, dim: &str, pos: Vec3, name: &str, volume: f32, pitch: f32) {
+        if let Some(sound) = crate::core::GameplayTables::global().sound_event_id(name) {
+            let body = crate::protocol::packets::encode_sound(sound, 0, pos, volume, pitch, 0);
+            self.broadcast_within_range_in_dimension(
+                dim,
+                pos,
+                -1,
+                16.0 * 16.0,
+                OutboundPacket::new(ids::PLAY_CB_SOUND, body),
+            );
         }
     }
 

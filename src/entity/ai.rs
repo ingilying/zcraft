@@ -319,18 +319,27 @@ impl MobKind {
         self.category() == MobCategory::Monster
     }
 
-    /// Slimes and magma cubes share AbstractCubeMob goals and mechanics.
+    /// SulfurCube extends AbstractCubeMob but overrides health, damage and goals.
+    pub fn is_sulfur_cube(self) -> bool {
+        self.entity_type_name() == "minecraft:sulfur_cube"
+    }
+
+    /// Slimes, magma cubes and sulfur cubes share AbstractCubeMob mechanics.
     pub fn is_cube_mob(self) -> bool {
         matches!(
             self.entity_type_name(),
-            "minecraft:slime" | "minecraft:magma_cube"
+            "minecraft:slime" | "minecraft:magma_cube" | "minecraft:sulfur_cube"
         )
     }
 
-    /// Paper `AbstractCubeMob.setSize`: health attribute `actualSize * actualSize`.
-    pub fn cube_max_health(size: u8) -> f32 {
-        let size = f32::from(size);
-        size * size
+    /// Paper `AbstractCubeMob.setSize` / `SulfurCube.setCubeMobHealth`.
+    pub fn cube_max_health(self, size: u8) -> f32 {
+        if self.is_sulfur_cube() {
+            4.0 * f32::from(size)
+        } else {
+            let size = f32::from(size);
+            size * size
+        }
     }
 
     /// Paper `AbstractCubeMob.setSize`: movement speed `0.2 + 0.1 * actualSize`.
@@ -842,6 +851,8 @@ pub enum MobGoal {
     CubeMobFloat,
     CubeMobRandomDirection,
     CubeMobKeepOnJumping,
+    SulfurCubeTempt,
+    SulfurCubeSearchForItems,
     ClimbPowderSnow,
     SilverfishWakeUpFriends,
     SilverfishMergeWithStone,
@@ -871,7 +882,7 @@ impl MobGoal {
     pub(crate) fn tempt_slot(self) -> Option<usize> {
         match self {
             Self::TemptStick => Some(0),
-            Self::TemptFood => Some(1),
+            Self::TemptFood | Self::SulfurCubeTempt => Some(1),
             _ => None,
         }
     }
@@ -938,6 +949,7 @@ pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
         MobGoal::Float | MobGoal::ClimbPowderSnow => GOAL_JUMP,
         MobGoal::CubeMobAttack | MobGoal::CubeMobRandomDirection => GOAL_LOOK,
         MobGoal::CubeMobFloat | MobGoal::CubeMobKeepOnJumping => GOAL_MOVE | GOAL_JUMP,
+        MobGoal::SulfurCubeTempt | MobGoal::SulfurCubeSearchForItems => GOAL_LOOK,
         MobGoal::SilverfishWakeUpFriends => 0,
         MobGoal::SilverfishMergeWithStone => GOAL_MOVE,
         MobGoal::DrownedGoToWater => GOAL_MOVE,
@@ -1007,6 +1019,8 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
         MobGoal::Float => 0,
         MobGoal::CubeMobFloat => 1,
         MobGoal::CubeMobAttack => 2,
+        MobGoal::SulfurCubeTempt => 2,
+        MobGoal::SulfurCubeSearchForItems => 3,
         MobGoal::CubeMobRandomDirection => 4,
         MobGoal::CubeMobKeepOnJumping => 5,
         MobGoal::ClimbPowderSnow => 1,
@@ -1803,6 +1817,13 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
         MobKind::Generic(_) if kind.entity_type_name() == "minecraft:slime" => &[
             MobGoal::CubeMobFloat,
             MobGoal::CubeMobAttack,
+            MobGoal::CubeMobRandomDirection,
+            MobGoal::CubeMobKeepOnJumping,
+        ],
+        MobKind::Generic(_) if kind.is_sulfur_cube() => &[
+            MobGoal::CubeMobFloat,
+            MobGoal::SulfurCubeTempt,
+            MobGoal::SulfurCubeSearchForItems,
             MobGoal::CubeMobRandomDirection,
             MobGoal::CubeMobKeepOnJumping,
         ],
@@ -3519,6 +3540,8 @@ mod tests {
             MobGoal::CubeMobFloat => "CubeMobFloat",
             MobGoal::CubeMobRandomDirection => "CubeMobRandomDirection",
             MobGoal::CubeMobKeepOnJumping => "CubeMobKeepOnJumping",
+            MobGoal::SulfurCubeTempt => "SulfurCubeTempt",
+            MobGoal::SulfurCubeSearchForItems => "SulfurCubeSearchForItems",
             MobGoal::ClimbPowderSnow => "ClimbPowderSnow",
             MobGoal::SilverfishWakeUpFriends => "SilverfishWakeUpFriends",
             MobGoal::SilverfishMergeWithStone => "SilverfishMergeWithStone",
@@ -3565,6 +3588,8 @@ mod tests {
             MobGoal::CubeMobFloat,
             MobGoal::CubeMobRandomDirection,
             MobGoal::CubeMobKeepOnJumping,
+            MobGoal::SulfurCubeTempt,
+            MobGoal::SulfurCubeSearchForItems,
             MobGoal::ClimbPowderSnow,
             MobGoal::SilverfishWakeUpFriends,
             MobGoal::SilverfishMergeWithStone,

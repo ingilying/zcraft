@@ -17,7 +17,7 @@ use crate::entity::ai::{
 };
 use crate::entity::components::{
     CubeMobState, CubeSize, DrownedState, EndermanState, EndermiteState, Retaliation,
-    SilverfishState,
+    SilverfishState, SulfurCubeState,
 };
 use crate::entity::physics::{Fluid, body_fluid};
 use crate::entity::{
@@ -1041,7 +1041,21 @@ impl ServerLevel {
                     z.can_break_doors = hard && uuid.as_u128().is_multiple_of(10);
                 }
             }
-            if mob_kind.is_cube_mob() {
+            if mob_kind.is_sulfur_cube() {
+                let size = 2u8;
+                if let Some(cube) = builder.get_mut::<&mut CubeSize>() {
+                    cube.0 = size;
+                }
+                let base = Collider::for_mob(mob_kind, false);
+                if let Some(col) = builder.get_mut::<&mut Collider>() {
+                    col.half_width = base.half_width * f64::from(size);
+                    col.height = base.height * f64::from(size);
+                }
+                if let Some(living) = builder.get_mut::<&mut LivingStats>() {
+                    living.max_health = mob_kind.cube_max_health(size);
+                    living.health = living.max_health;
+                }
+            } else if mob_kind.is_cube_mob() {
                 let seed = uuid.map_or(0, |u| u.as_u128() as i64)
                     ^ position.x.to_bits() as i64
                     ^ (position.z.to_bits() as i64).rotate_left(17);
@@ -1061,7 +1075,7 @@ impl ServerLevel {
                     col.height = base.height * scale;
                 }
                 if let Some(living) = builder.get_mut::<&mut LivingStats>() {
-                    living.max_health = MobKind::cube_max_health(size);
+                    living.max_health = mob_kind.cube_max_health(size);
                     living.health = living.max_health;
                 }
             }
@@ -1751,6 +1765,7 @@ impl ServerLevel {
             .map(Cell::new);
         let checks = age.as_ref().map_or(0, |age| age.breed_checks);
         let targets = [Cell::new(None), Cell::new(None)];
+        let sulfur_items = Cell::new(None);
 
         if full_ai {
             let disengaged = Cell::new(false);
@@ -1782,15 +1797,46 @@ impl ServerLevel {
                         cooldown[slot].set(cooldown[slot].get() - 1);
                         return false;
                     }
+                    let range = if goal == MobGoal::SulfurCubeTempt {
+                        8.0
+                    } else {
+                        10.0
+                    };
                     let target = inputs.perception.players.get(inputs.dim).and_then(|grid| {
-                        grid.nearest_matching(kind, inputs.pos, inputs.pos, 10.0, |player, _| {
-                            self.player_holds_tempt_item(player, kind, goal)
+                        grid.nearest_matching(kind, inputs.pos, inputs.pos, range, |player, _| {
+                            if goal == MobGoal::SulfurCubeTempt {
+                                self.player_holds_sulfur_tempt(player, kind, baby)
+                            } else {
+                                self.player_holds_tempt_item(player, kind, goal)
+                            }
                         })
                     });
                     targets[slot].set(target);
                     return target.is_some();
                 }
                 match goal {
+                    MobGoal::SulfurCubeSearchForItems => {
+                        if inputs.has_target || baby {
+                            sulfur_items.set(None);
+                            return false;
+                        }
+                        let Some(sulfur) = self.entities.get_comp::<SulfurCubeState>(id) else {
+                            sulfur_items.set(None);
+                            return false;
+                        };
+                        if sulfur.pickup_timer > 0 || sulfur.has_body_item() {
+                            sulfur_items.set(None);
+                            return false;
+                        }
+                        let collider = self
+                            .entities
+                            .get_comp::<Collider>(id)
+                            .map(|c| *c)
+                            .unwrap_or_else(|| Collider::for_mob(kind, baby));
+                        let found = self.nearest_sulfur_item(id, inputs.dim, inputs.pos, collider);
+                        sulfur_items.set(found);
+                        found.is_some()
+                    }
                     MobGoal::LookAtPlayer if running => watching.get().is_some_and(|pid| {
                         let mut q = self
                             .entities
@@ -2447,7 +2493,9 @@ impl ServerLevel {
                             && (!running || kind != MobKind::Witch || !inputs.has_target)
                     }
                     MobGoal::EndermanAnger | MobGoal::NetherMob => false,
-                    MobGoal::TemptStick | MobGoal::TemptFood => unreachable!(),
+                    MobGoal::TemptStick | MobGoal::TemptFood | MobGoal::SulfurCubeTempt => {
+                        unreachable!()
+                    }
                 }
             };
             let all_defs = mob_goal_definitions(kind);
@@ -2948,6 +2996,8 @@ impl ServerLevel {
                 | MobGoal::Breed
                 | MobGoal::TemptStick
                 | MobGoal::TemptFood
+                | MobGoal::SulfurCubeTempt
+                | MobGoal::SulfurCubeSearchForItems
                 | MobGoal::FollowOwner
                 | MobGoal::RandomStroll
                     if state.idle_goal.is_none() =>
@@ -2960,6 +3010,8 @@ impl ServerLevel {
         if let Some(idle_goal) = state.idle_goal {
             state.idle_target = if idle_goal == MobGoal::Breed {
                 partner
+            } else if idle_goal == MobGoal::SulfurCubeSearchForItems {
+                sulfur_items.get()
             } else {
                 idle_goal.tempt_slot().and_then(|slot| targets[slot].get())
             };
@@ -3112,6 +3164,402 @@ impl ServerLevel {
         }
     }
 
+    fn player_holds_sulfur_tempt(
+        &self,
+        player_id: EntityId,
+        _kind: MobKind,
+        is_baby: bool,
+    ) -> bool {
+        self.with_player(player_id, |player| {
+            let regs = GameRegistries::global();
+            let tag = if is_baby {
+                "minecraft:sulfur_cube_food"
+            } else {
+                "minecraft:sulfur_cube_swallowable"
+            };
+            [
+                player.inventory.held_item(),
+                player.inventory.get(crate::entity::OFFHAND_SLOT),
+            ]
+            .into_iter()
+            .any(|held| {
+                !held.is_empty()
+                    && regs.items.get_key_by_id(held.item_id).is_some_and(|name| {
+                        crate::core::TagRegistry::global().has_item_tag(tag, &name.to_string())
+                    })
+            })
+        })
+        .unwrap_or(false)
+    }
+
+    fn nearest_sulfur_item(
+        &self,
+        mob_id: EntityId,
+        dim: &str,
+        pos: Vec3,
+        collider: Collider,
+    ) -> Option<(EntityId, Vec3)> {
+        let mut area = collider.bounding_box(pos);
+        area.min_x -= 8.0;
+        area.min_y -= 8.0;
+        area.min_z -= 8.0;
+        area.max_x += 8.0;
+        area.max_y += 8.0;
+        area.max_z += 8.0;
+        let mut best: Option<(f64, EntityId, Vec3)> = None;
+        for (ident, tf, col, item) in self
+            .entities
+            .query::<(
+                &EntityIdentity,
+                &Transform,
+                &Collider,
+                &crate::entity::ItemEntityData,
+            )>()
+            .iter()
+        {
+            if ident.id == mob_id
+                || ident.dimension != dim
+                || item.pickup_delay_ticks != 0
+                || item.stack.is_empty()
+                || !SulfurCubeState::is_swallowable(&item.stack)
+            {
+                continue;
+            }
+            if !col.bounding_box(tf.position).intersects(&area) {
+                continue;
+            }
+            let d2 = tf.position.distance_squared(pos);
+            if best.is_none_or(|(old, _, _)| d2 < old) {
+                best = Some((d2, ident.id, tf.position));
+            }
+        }
+        best.map(|(_, id, p)| (id, p))
+    }
+
+    /// Paper `SulfurCube.tick`: fuse countdown/explosion, powered priming, and AI timers.
+    fn tick_sulfur_pre(
+        &mut self,
+        id: EntityId,
+        dim: &str,
+        pos: Vec3,
+        explosions: &mut Vec<(String, EntityId, Vec3, f32)>,
+    ) -> bool {
+        let Some(mut state) = self.entities.get_comp_mut::<SulfurCubeState>(id) else {
+            return false;
+        };
+        if state.pickup_timer > 0 {
+            state.pickup_timer -= 1;
+        }
+        if state.push_sound_cooldown > 0 {
+            state.push_sound_cooldown -= 1;
+        }
+        if state.fuse > 0 {
+            state.fuse -= 1;
+        }
+        let can_explode_now = state.explosion.is_some() && state.fuse < 0;
+        let (explode_now, power) = if state.explosion.is_some() && state.fuse == 0 {
+            (true, state.explosion.map_or(0, |e| e.0))
+        } else {
+            (false, 0)
+        };
+        drop(state);
+        if explode_now {
+            self.entities.despawn(id);
+            self.untrack_and_notify_removed(dim, &[id]);
+            if self.level_data.tnt_explodes {
+                explosions.push((
+                    dim.to_owned(),
+                    id,
+                    Vec3::new(pos.x, pos.y + 0.0625, pos.z),
+                    f32::from(power),
+                ));
+            }
+            return true;
+        }
+        if can_explode_now && self.level_data.tnt_explodes {
+            let here = pos.block_pos();
+            let mut powered = self.redstone_power_at_sync(dim, here) > 0;
+            if !powered {
+                for side in [
+                    BlockPos::new(1, 0, 0),
+                    BlockPos::new(-1, 0, 0),
+                    BlockPos::new(0, 1, 0),
+                    BlockPos::new(0, -1, 0),
+                    BlockPos::new(0, 0, 1),
+                    BlockPos::new(0, 0, -1),
+                ] {
+                    let np = here.offset(side.x, side.y, side.z);
+                    if let Some(name) = GameRegistries::global()
+                        .block_name_static_from_state(self.get_world_block_sync(dim, np))
+                        && matches!(
+                            name,
+                            "minecraft:redstone_block"
+                                | "minecraft:lever"
+                                | "minecraft:redstone_torch"
+                                | "minecraft:redstone_wall_torch"
+                        )
+                    {
+                        powered = true;
+                        break;
+                    }
+                }
+            }
+            if powered {
+                self.prime_sulfur_cube(id, false);
+            }
+        }
+        false
+    }
+
+    /// Paper `Mob.aiStep` looting + `SulfurCube.pickUpItem`.
+    fn tick_sulfur_pickup(
+        &mut self,
+        id: EntityId,
+        dim: &str,
+        pos: Vec3,
+        collider: Collider,
+        is_baby: bool,
+    ) {
+        if is_baby || !self.level_data.mob_griefing {
+            return;
+        }
+        let Some((body_empty, pickup_timer)) = self
+            .entities
+            .get_comp::<SulfurCubeState>(id)
+            .map(|s| (s.body_item.is_empty(), s.pickup_timer))
+        else {
+            return;
+        };
+        if !body_empty || pickup_timer > 0 {
+            return;
+        }
+        let mut area = collider.bounding_box(pos);
+        area.min_x -= 1.0;
+        area.min_z -= 1.0;
+        area.max_x += 1.0;
+        area.max_z += 1.0;
+        let mut found: Option<(f64, EntityId)> = None;
+        for (ident, tf, col, item) in self
+            .entities
+            .query::<(
+                &EntityIdentity,
+                &Transform,
+                &Collider,
+                &crate::entity::ItemEntityData,
+            )>()
+            .iter()
+        {
+            if ident.id == id
+                || ident.dimension != dim
+                || item.pickup_delay_ticks != 0
+                || item.stack.is_empty()
+                || !SulfurCubeState::is_swallowable(&item.stack)
+                || !col.bounding_box(tf.position).intersects(&area)
+            {
+                continue;
+            }
+            let d2 = tf.position.distance_squared(pos);
+            if found.is_none_or(|(old, _)| d2 < old) {
+                found = Some((d2, ident.id));
+            }
+        }
+        let Some((_, item_id)) = found else {
+            return;
+        };
+        let Some(taken) = self
+            .entities
+            .get_comp_mut::<crate::entity::ItemEntityData>(item_id)
+            .map(|mut item| item.stack.split(1))
+        else {
+            return;
+        };
+        if taken.is_empty() {
+            return;
+        }
+        let item_empty = self
+            .entities
+            .get_comp::<crate::entity::ItemEntityData>(item_id)
+            .is_some_and(|item| item.stack.is_empty());
+        if item_empty {
+            self.entities.despawn(item_id);
+            self.untrack_and_notify_removed(dim, &[item_id]);
+        }
+        self.set_mob_sulfur_body_item(id, taken);
+        if let Some(sound) =
+            GameplayTables::global().sound_event_id("minecraft:entity.sulfur_cube.absorb")
+        {
+            let body = crate::protocol::packets::encode_sound(
+                sound,
+                0,
+                pos,
+                1.0,
+                1.0,
+                self.current_tick as i64,
+            );
+            self.broadcast_within_range_in_dimension(
+                dim,
+                pos,
+                -1,
+                16.0 * 16.0,
+                OutboundPacket::new(ids::PLAY_CB_SOUND, body),
+            );
+        }
+    }
+
+    /// Paper `SulfurCube.playerTouch`/`doPush`: body cubes absorb player pushes and
+    /// apply contact damage for `hot` archetypes.
+    fn tick_sulfur_post_physics(&mut self) {
+        struct SulfurRow {
+            id: EntityId,
+            dim: String,
+            pos: Vec3,
+            box_: crate::core::Aabb,
+            body: bool,
+            hot: bool,
+            on_ground: bool,
+            threshold: f32,
+        }
+        let mut rows = Vec::new();
+        for (ident, tf, col, state) in self
+            .entities
+            .query::<(&EntityIdentity, &Transform, &Collider, &SulfurCubeState)>()
+            .iter()
+        {
+            rows.push(SulfurRow {
+                id: ident.id,
+                dim: ident.dimension.clone(),
+                pos: tf.position,
+                box_: col.bounding_box(tf.position),
+                body: state.has_body_item(),
+                hot: state.contact_hot,
+                on_ground: tf.on_ground,
+                threshold: state.push_sound_threshold,
+            });
+        }
+        if rows.is_empty() {
+            return;
+        }
+        let mut players = Vec::new();
+        for (ident, tf, col, velocity, player, living) in self
+            .entities
+            .query::<(
+                &EntityIdentity,
+                &Transform,
+                &Collider,
+                Option<&Velocity>,
+                &PlayerState,
+                &LivingStats,
+            )>()
+            .iter()
+        {
+            if living.dead
+                || living.health <= 0.0
+                || !matches!(player.game_mode, GameMode::Survival | GameMode::Adventure)
+            {
+                continue;
+            }
+            players.push((
+                ident.id,
+                ident.dimension.clone(),
+                tf.position,
+                col.bounding_box(tf.position),
+                velocity.map_or(0.0, |v| v.0.length_squared().sqrt()),
+                col.height,
+            ));
+        }
+        let mut hot_targets = Vec::new();
+        for row in rows {
+            if !row.body {
+                continue;
+            }
+            let mut push_velocity = Vec3::ZERO;
+            for (pid, pdim, ppos, pbox, pspeed, pheight) in &players {
+                if *pdim != row.dim {
+                    continue;
+                }
+                if row.hot && row.box_.intersects(pbox) {
+                    hot_targets.push((row.id, *pid));
+                }
+                let dx = row.pos.x - ppos.x;
+                let dz = row.pos.z - ppos.z;
+                let horiz = dx.hypot(dz);
+                let feet = ppos.y;
+                let cube_bottom = row.pos.y;
+                let cube_top = row.pos.y + (row.box_.max_y - row.box_.min_y);
+                let pusher_top = feet + pheight;
+                if horiz < 1.3 && feet <= cube_top && pusher_top > cube_bottom {
+                    let knockback = 1.0;
+                    let speed = (*pspeed * 2.0 * 0.3_f64).clamp(0.0, 0.5);
+                    let dir = if horiz > 1e-5 {
+                        Vec3::new(dx / horiz, 0.0, dz / horiz)
+                    } else {
+                        Vec3::ZERO
+                    };
+                    let vel = Vec3::new(
+                        dir.x * knockback * speed,
+                        if row.on_ground {
+                            knockback * 0.3 * speed
+                        } else {
+                            0.0
+                        },
+                        dir.z * knockback * speed,
+                    );
+                    if vel.length_squared() > push_velocity.length_squared() {
+                        push_velocity = vel;
+                    }
+                }
+            }
+            if push_velocity.length_squared() > 0.0 {
+                let sound_now = self
+                    .entities
+                    .get_comp::<SulfurCubeState>(row.id)
+                    .is_some_and(|s| {
+                        push_velocity.length_squared() > f64::from(row.threshold * row.threshold)
+                            && s.push_sound_cooldown <= 0
+                    });
+                if let Some(mut v) = self.entities.get_comp_mut::<Velocity>(row.id) {
+                    v.0.x += push_velocity.x;
+                    v.0.y += push_velocity.y;
+                    v.0.z += push_velocity.z;
+                }
+                if sound_now {
+                    if let Some(mut state) = self.entities.get_comp_mut::<SulfurCubeState>(row.id) {
+                        state.push_sound_cooldown =
+                            (state.push_sound_cooldown_seconds * 20.0) as i32;
+                    }
+                    if let Some(sound) = GameplayTables::global()
+                        .sound_event_id("minecraft:entity.sulfur_cube.regular.push")
+                    {
+                        let body = crate::protocol::packets::encode_sound(
+                            sound,
+                            0,
+                            row.pos,
+                            1.0,
+                            1.0,
+                            self.current_tick as i64,
+                        );
+                        self.broadcast_within_range_in_dimension(
+                            &row.dim,
+                            row.pos,
+                            -1,
+                            16.0 * 16.0,
+                            OutboundPacket::new(ids::PLAY_CB_SOUND, body),
+                        );
+                    }
+                }
+            }
+        }
+        for (_, target) in hot_targets {
+            if self
+                .entities
+                .living(target)
+                .is_some_and(|l| !l.dead && l.health > 0.0)
+            {
+                self.hurt(target, None, DamageKind::HotFloor, 1.0);
+            }
+        }
+    }
+
     /// Paper `AbstractCubeMob.tick` squash/squish animation plus `playerTouch` / `push`
     /// contact damage after this tick's physics movement.
     fn tick_cube_post_physics(&mut self, attacks: &mut Vec<(EntityId, EntityId, f32)>) {
@@ -3218,6 +3666,7 @@ impl ServerLevel {
             }
             let _ = state;
             let can_damage = !core.no_ai
+                && !core.mob_kind.is_sulfur_cube()
                 && (core.mob_kind.entity_type_name() == "minecraft:magma_cube" || size.0 > 1);
             if !can_damage {
                 continue;
@@ -3412,7 +3861,10 @@ impl ServerLevel {
                 if let Some(age) = age {
                     age.panic_ticks = age.panic_ticks.saturating_sub(1);
                     age.love_ticks = age.love_ticks.saturating_sub(1);
-                    if goals_for_mob(core.mob_kind).contains(&MobGoal::Breed) && age.age_ticks != 0
+                    if (goals_for_mob(core.mob_kind).contains(&MobGoal::Breed)
+                        || core.mob_kind.is_sulfur_cube())
+                        && !age.age_locked
+                        && age.age_ticks != 0
                     {
                         age.age_ticks -= age.age_ticks.signum();
                         if age.is_baby && age.age_ticks == 0 {
@@ -3492,6 +3944,16 @@ impl ServerLevel {
                     .await;
             }
 
+            if mob_kind.is_sulfur_cube() {
+                if self.tick_sulfur_pre(mob_id, &dim_id, mob_pos, &mut explosions) {
+                    continue;
+                }
+                let is_baby = self
+                    .entities
+                    .get_comp::<Ageable>(mob_id)
+                    .is_some_and(|a| a.is_baby);
+                self.tick_sulfur_pickup(mob_id, &dim_id, mob_pos, collider, is_baby);
+            }
             // Creeper.tick consumes the previous direction before super.tick runs AI.
             // Forced ignition overrides it even on unaware and NoAI creepers.
             if mob_kind == MobKind::Creeper
@@ -5257,60 +5719,83 @@ impl ServerLevel {
                         } else if let Some((target, ppos)) = idle_target {
                             let target_eye = self.target_eye(target, ppos);
                             let dist = mob_pos.distance_squared(ppos);
-                            if breeding && let Some(other) = self.entities.handle(target) {
-                                let mut parents = self.entities.view_mut::<&mut Ageable>();
-                                if let [Some(age), Some(mate)] =
-                                    parents.get_disjoint_mut([mob_handle, other])
+                            if matches!(
+                                active_goal,
+                                Some(MobGoal::SulfurCubeTempt | MobGoal::SulfurCubeSearchForItems)
+                            ) {
+                                let dx = ppos.x - mob_pos.x;
+                                let dz = ppos.z - mob_pos.z;
+                                let yaw = (dz.atan2(dx).to_degrees() as f32) - 90.0;
+                                if let Some((controls, cube)) =
+                                    self.entities
+                                        .query_handle_mut::<(&mut MobControls, &mut CubeMobState)>(
+                                            mob_handle,
+                                        )
                                 {
-                                    if breeding_tick(&mut age.breed_checks, dist)
-                                        && mate.love_ticks > 0
-                                    {
-                                        for parent in [age, mate] {
-                                            parent.age_ticks = 6000;
-                                            parent.love_ticks = 0;
-                                        }
-                                        births.push((dim_id.clone(), mob_kind, mob_pos));
+                                    controls.look_control.set_look_at(target_eye, 10.0, 10.0);
+                                    cube.move_y_rot = yaw;
+                                    cube.move_aggressive = true;
+                                    if active_goal == Some(MobGoal::SulfurCubeTempt) && dist < 1.0 {
+                                        cube.move_speed_modifier = 0.0;
+                                        cube.move_operation = true;
                                     }
                                 }
-                            }
-                            let (y_rot_speed, x_rot_max) = if breeding {
-                                (
-                                    LookControl::DEFAULT_HEAD_ROT_SPEED,
-                                    LookControl::DEFAULT_MAX_HEAD_X_ROT,
-                                )
                             } else {
-                                // Paper TemptGoal: `getMaxHeadYRot() + 20`, `getMaxHeadXRot()`.
-                                (
-                                    LookControl::DEFAULT_MAX_HEAD_Y_ROT + 20.0,
-                                    LookControl::DEFAULT_MAX_HEAD_X_ROT,
-                                )
-                            };
-                            let approach = breeding || tempt_approaches(dist);
-                            if approach {
-                                self.tick_block_path(
-                                    mob_handle,
-                                    ppos.block_pos(),
-                                    &dim_id,
-                                    dim_cache.for_dim(&dim_id),
-                                    nav_eval,
-                                    true,
-                                    1,
-                                );
-                            }
-                            if let Some((nav, controls)) =
-                                self.entities
-                                    .query_handle_mut::<(&mut MobNavigation, &mut MobControls)>(
-                                        mob_handle,
+                                if breeding && let Some(other) = self.entities.handle(target) {
+                                    let mut parents = self.entities.view_mut::<&mut Ageable>();
+                                    if let [Some(age), Some(mate)] =
+                                        parents.get_disjoint_mut([mob_handle, other])
+                                    {
+                                        if breeding_tick(&mut age.breed_checks, dist)
+                                            && mate.love_ticks > 0
+                                        {
+                                            for parent in [age, mate] {
+                                                parent.age_ticks = 6000;
+                                                parent.love_ticks = 0;
+                                            }
+                                            births.push((dim_id.clone(), mob_kind, mob_pos));
+                                        }
+                                    }
+                                }
+                                let (y_rot_speed, x_rot_max) = if breeding {
+                                    (
+                                        LookControl::DEFAULT_HEAD_ROT_SPEED,
+                                        LookControl::DEFAULT_MAX_HEAD_X_ROT,
                                     )
-                            {
-                                controls.look_control.set_look_at(
-                                    target_eye,
-                                    y_rot_speed,
-                                    x_rot_max,
-                                );
-                                if !approach {
-                                    nav.stop();
-                                    controls.move_control.set_wait();
+                                } else {
+                                    // Paper TemptGoal: `getMaxHeadYRot() + 20`, `getMaxHeadXRot()`.
+                                    (
+                                        LookControl::DEFAULT_MAX_HEAD_Y_ROT + 20.0,
+                                        LookControl::DEFAULT_MAX_HEAD_X_ROT,
+                                    )
+                                };
+                                let approach = breeding || tempt_approaches(dist);
+                                if approach {
+                                    self.tick_block_path(
+                                        mob_handle,
+                                        ppos.block_pos(),
+                                        &dim_id,
+                                        dim_cache.for_dim(&dim_id),
+                                        nav_eval,
+                                        true,
+                                        1,
+                                    );
+                                }
+                                if let Some((nav, controls)) =
+                                    self.entities
+                                        .query_handle_mut::<(&mut MobNavigation, &mut MobControls)>(
+                                            mob_handle,
+                                        )
+                                {
+                                    controls.look_control.set_look_at(
+                                        target_eye,
+                                        y_rot_speed,
+                                        x_rot_max,
+                                    );
+                                    if !approach {
+                                        nav.stop();
+                                        controls.move_control.set_wait();
+                                    }
                                 }
                             }
                         } else if let Some(nav) = self
@@ -5825,7 +6310,7 @@ impl ServerLevel {
                 .boxes(feet_state)
                 .iter()
                 .any(|b| mob_pos.y < f64::from(feet_bp.y) + b[4]);
-            if let Some((tf, nav, controls, intent, ent_vel, cube_opt, size_opt)) =
+            if let Some((tf, nav, controls, intent, ent_vel, cube_opt, size_opt, sulfur_opt)) =
                 self.entities.query_handle_mut::<(
                     &mut Transform,
                     &MobNavigation,
@@ -5834,6 +6319,7 @@ impl ServerLevel {
                     &mut Velocity,
                     Option<&mut CubeMobState>,
                     Option<&CubeSize>,
+                    Option<&SulfurCubeState>,
                 )>(mob_handle)
             {
                 let old_yaw = tf.yaw;
@@ -5843,41 +6329,59 @@ impl ServerLevel {
                 let bb_width = collider.half_width * 2.0;
                 let cube_size = size_opt.map(|s| s.0);
                 let velocity = if let (Some(cube), Some(size)) = (cube_opt, cube_size) {
-                    let yaw = crate::entity::ai::rotlerp(tf.yaw, cube.move_y_rot, 90.0);
-                    tf.yaw = yaw;
-                    controls.head_yaw = yaw;
-                    controls.body_yaw = yaw;
-                    let mut vel = Vec3::ZERO;
-                    if cube.move_operation {
-                        cube.move_operation = false;
-                        let speed = cube.move_speed_modifier * MobKind::cube_movement_speed(size);
-                        if on_ground {
-                            if cube.jump_delay <= 0 {
-                                cube.jump_delay = target_random.next_u32_bounded(20) as i32 + 10;
-                                if mob_kind.entity_type_name() == "minecraft:magma_cube" {
-                                    cube.jump_delay *= 4;
-                                }
-                                if cube.move_aggressive {
-                                    cube.jump_delay /= 3;
-                                }
-                                controls.jump_control.jump();
-                                let ground_input =
-                                    speed * speed / super::mob_physics::input_scale(true, 0.6);
-                                let rad = f64::from(yaw).to_radians();
-                                vel = Vec3::new(
-                                    -rad.sin() * ground_input,
-                                    0.0,
-                                    rad.cos() * ground_input,
-                                );
-                            } else {
-                                cube.jump_delay -= 1;
-                            }
-                        } else {
-                            let rad = f64::from(yaw).to_radians();
-                            vel = Vec3::new(-rad.sin() * speed, 0.0, rad.cos() * speed);
+                    if sulfur_opt.is_some_and(|s| s.has_body_item()) {
+                        let mut wrapped = tf.yaw % 90.0;
+                        if wrapped >= 45.0 {
+                            wrapped -= 90.0;
                         }
+                        if wrapped < -45.0 {
+                            wrapped += 90.0;
+                        }
+                        let yaw = tf.yaw - wrapped;
+                        tf.yaw = yaw;
+                        controls.head_yaw = yaw;
+                        controls.body_yaw = yaw;
+                        cube.move_operation = false;
+                        Vec3::ZERO
+                    } else {
+                        let yaw = crate::entity::ai::rotlerp(tf.yaw, cube.move_y_rot, 90.0);
+                        tf.yaw = yaw;
+                        controls.head_yaw = yaw;
+                        controls.body_yaw = yaw;
+                        let mut vel = Vec3::ZERO;
+                        if cube.move_operation {
+                            cube.move_operation = false;
+                            let speed =
+                                cube.move_speed_modifier * MobKind::cube_movement_speed(size);
+                            if on_ground {
+                                if cube.jump_delay <= 0 {
+                                    cube.jump_delay =
+                                        target_random.next_u32_bounded(20) as i32 + 10;
+                                    if mob_kind.entity_type_name() == "minecraft:magma_cube" {
+                                        cube.jump_delay *= 4;
+                                    }
+                                    if cube.move_aggressive {
+                                        cube.jump_delay /= 3;
+                                    }
+                                    controls.jump_control.jump();
+                                    let ground_input =
+                                        speed * speed / super::mob_physics::input_scale(true, 0.6);
+                                    let rad = f64::from(yaw).to_radians();
+                                    vel = Vec3::new(
+                                        -rad.sin() * ground_input,
+                                        0.0,
+                                        rad.cos() * ground_input,
+                                    );
+                                } else {
+                                    cube.jump_delay -= 1;
+                                }
+                            } else {
+                                let rad = f64::from(yaw).to_radians();
+                                vel = Vec3::new(-rad.sin() * speed, 0.0, rad.cos() * speed);
+                            }
+                        }
+                        vel
                     }
-                    vel
                 } else if let Some((max_turn, hovers_in_place)) = flying_control_params(mob_kind) {
                     let vel = controls.move_control.tick_flying(
                         mob_pos,
@@ -6013,6 +6517,7 @@ impl ServerLevel {
 
         fall_damage.extend(self.tick_mob_physics());
         self.tick_cube_post_physics(&mut cube_attacks);
+        self.tick_sulfur_post_physics();
 
         (
             self.ai_work.path_searches,
@@ -6032,7 +6537,11 @@ impl ServerLevel {
             self.spawn_experience_orbs(&dim, pos, 3);
         }
         for id in grown_babies {
+            let sulfur = self.mob_kind(id).is_some_and(MobKind::is_sulfur_cube);
             self.set_mob_baby(id, false);
+            if sulfur {
+                self.set_mob_cube_size(id, 2, true);
+            }
         }
 
         for id in tadpoles {

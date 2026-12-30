@@ -11820,3 +11820,763 @@ async fn a5_cubes_match_dedicated_paper() {
         level.entity_health(m_float) == Some(1.0)
     );
 }
+
+fn sulfur_kind() -> MobKind {
+    cube_kind("minecraft:sulfur_cube")
+}
+
+#[tokio::test]
+async fn a5_sulfur_cube_goals_and_mechanics() {
+    let sulfur = sulfur_kind();
+    assert!(sulfur.is_sulfur_cube());
+    assert!(sulfur.is_cube_mob());
+
+    // Size/health, goals, and item search/pickup/body-equipment interruption.
+    let (mut level, _rx) = a4_scene().await;
+    let id = level.spawn_mob(sulfur, Vec3::new(4.5, 80., 4.5)).unwrap();
+    assert!(level.set_mob_cube_size(id, 2, true));
+    assert_eq!(level.mob_cube_size(id), Some(2));
+    assert_eq!(level.entity_health(id), Some(8.0));
+    let mut saw_keep_jumping = false;
+    let mut saw_random_direction = false;
+    for _ in 0..12 {
+        level.tick().await;
+        saw_keep_jumping |= level.mob_is_goal_running(id, MobGoal::CubeMobKeepOnJumping);
+        saw_random_direction |= level.mob_is_goal_running(id, MobGoal::CubeMobRandomDirection);
+    }
+    assert!(saw_keep_jumping, "keep-on-jumping should run");
+    assert!(saw_random_direction, "random direction should run");
+
+    // Adult tempt sees swallowable dirt; baby tempt sees sulfur_cube_food.
+    level.set_entity_transform(1, Vec3::new(8.5, 80., 4.5), None, None, true);
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:dirt", 1).unwrap())
+        })
+        .unwrap();
+    for _ in 0..6 {
+        if level.mob_is_goal_running(id, MobGoal::SulfurCubeTempt) {
+            break;
+        }
+        level.tick().await;
+    }
+    assert!(
+        level.mob_is_goal_running(id, MobGoal::SulfurCubeTempt),
+        "adult sulfur cube tempt goal"
+    );
+    let baby = level.spawn_mob(sulfur, Vec3::new(2.5, 80., 4.5)).unwrap();
+    assert!(level.set_mob_cube_size(baby, 1, true));
+    assert_eq!(level.mob_is_baby(baby), Some(true));
+    assert_eq!(level.entity_health(baby), Some(4.0));
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:slime_ball", 1).unwrap())
+        })
+        .unwrap();
+    for _ in 0..6 {
+        if level.mob_is_goal_running(baby, MobGoal::SulfurCubeTempt) {
+            break;
+        }
+        level.tick().await;
+    }
+    assert!(
+        level.mob_is_goal_running(baby, MobGoal::SulfurCubeTempt),
+        "baby sulfur cube tempt goal"
+    );
+    level.remove_entity(baby);
+    level
+        .with_player_mut(1, |p| {
+            p.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:air", 0).unwrap_or_default(),
+            )
+        })
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(14., 80., 10.), None, None, true);
+
+    // SearchForItems finds dropped swallowable items within 8 blocks and pickup equips BODY.
+    level.level_data.mob_griefing = true;
+    let dirt = GameRegistries::global().item_id("minecraft:dirt").unwrap();
+    let item = level
+        .spawn_item_entity_in(
+            zcraft::world::DIM_OVERWORLD,
+            ItemStack::from_name("minecraft:dirt", 2).unwrap(),
+            Vec3::new(7.5, 80., 4.5),
+            0,
+        )
+        .unwrap();
+    for _ in 0..6 {
+        if level.mob_is_goal_running(id, MobGoal::SulfurCubeSearchForItems) {
+            break;
+        }
+        level.tick().await;
+    }
+    assert!(
+        level.mob_is_goal_running(id, MobGoal::SulfurCubeSearchForItems),
+        "search-for-items goal"
+    );
+    assert!(level.mob_sulfur_body_item(id).unwrap().is_empty());
+    level.set_entity_transform(item, Vec3::new(4.8, 80., 4.5), None, None, true);
+    for _ in 0..3 {
+        level.tick().await;
+    }
+    let body = level.mob_sulfur_body_item(id).unwrap();
+    assert_eq!(body.item_id, dirt);
+    assert_eq!(body.count, 1);
+    assert_eq!(
+        level.count_item_entities(|i| i.stack.item_id == dirt && i.stack.count == 1),
+        1
+    );
+    let tag = level.entity_to_nbt(id).unwrap();
+    assert_eq!(
+        tag.get_compound("equipment")
+            .and_then(|e| e.get_compound("body"))
+            .and_then(|b| b.get_string("id")),
+        Some("minecraft:dirt")
+    );
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    assert!(
+        !level.mob_is_goal_running(id, MobGoal::CubeMobKeepOnJumping),
+        "body item removes all goals"
+    );
+    assert!(
+        !level.mob_is_goal_running(id, MobGoal::SulfurCubeSearchForItems),
+        "body item removes search goal"
+    );
+
+    // Split on death: exactly 2 baby size-1 children with 4 health.
+    let (mut level, _rx) = a4_scene().await;
+    let parent = level.spawn_mob(sulfur, Vec3::new(20.5, 80., 14.5)).unwrap();
+    assert!(level.set_mob_cube_size(parent, 2, true));
+    assert!(level.hurt(parent, None, DamageKind::Generic, 100.0));
+    assert!(!level.has_entity(parent));
+    let children = level.find_mobs_by_kind(sulfur);
+    assert_eq!(children.len(), 2, "sulfur splits into exactly 2");
+    for child in children {
+        assert_eq!(level.mob_cube_size(child), Some(1));
+        assert_eq!(level.entity_health(child), Some(4.0));
+        assert_eq!(level.mob_is_baby(child), Some(true));
+        let tag = level.entity_to_nbt(child).unwrap();
+        assert_eq!(tag.get_int("Size"), Some(0));
+        assert_eq!(tag.get_int("Age"), Some(-24000));
+    }
+
+    // NBT round-trip preserves size, health, fuse, timers, bucket flag and body equipment.
+    let (mut level, _rx) = a4_scene().await;
+    let tnt = ItemStack::from_name("minecraft:tnt", 1).unwrap();
+    let cube = level.spawn_mob(sulfur, Vec3::new(4.5, 80., 4.5)).unwrap();
+    assert!(level.set_mob_cube_size(cube, 2, true));
+    assert!(level.set_mob_sulfur_body_item(cube, tnt));
+    assert!(level.set_mob_sulfur_fuse(cube, 47));
+    if let Some(mut sulfur_state) = level
+        .entities
+        .get_comp_mut::<zcraft::entity::components::SulfurCubeState>(cube)
+    {
+        sulfur_state.pickup_timer = 13;
+        sulfur_state.from_bucket = true;
+    }
+    let saved = level.entity_to_nbt(cube).unwrap();
+    assert_eq!(saved.get_int("fuse"), Some(47));
+    assert_eq!(saved.get_int("Size"), Some(1));
+    assert!(level.spawn_entity_from_nbt(900, &saved));
+    assert_eq!(level.mob_cube_size(900), Some(2));
+    assert_eq!(level.entity_health(900), Some(8.0));
+    let restored = level.mob_sulfur_state(900).unwrap();
+    assert_eq!(
+        restored.0.item_id,
+        ItemStack::from_name("minecraft:tnt", 1).unwrap().item_id
+    );
+    assert_eq!(restored.1, 47);
+    assert_eq!(restored.2, 13);
+    assert!(restored.3);
+    let restored_state = level.entity_to_nbt(900).unwrap();
+    assert_eq!(restored_state.get_int("fuse"), Some(47));
+    assert_eq!(restored_state.get_int("Size"), Some(1));
+}
+
+async fn a4_scene_handle() -> (
+    ServerLevel,
+    zcraft::server::level::LevelHandle,
+    OutboundReceiver,
+) {
+    let (mut level, h) = make_level();
+    let rx = join(&mut level, &h, 1, "Observer").await;
+    level.level_data.mob_griefing = false;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(14., 80., 10.), None, None, true);
+    let regs = GameRegistries::global();
+    let dirt = regs.block_state_id("minecraft:dirt").unwrap();
+    for cx in 0..=2 {
+        for cz in -1..=1 {
+            let chunk = level
+                .chunks
+                .get_or_load_chunk(ChunkPos::new(cx, cz))
+                .await
+                .unwrap();
+            let mut floor = chunk.write().unwrap();
+            for x in 0..16 {
+                for z in 0..16 {
+                    floor.set_block(x, 79, z, dirt);
+                }
+            }
+        }
+    }
+    (level, h, rx)
+}
+
+#[tokio::test]
+async fn a5_sulfur_cube_interactions_fuse_bucket_and_fluid() {
+    let sulfur = sulfur_kind();
+    let regs = GameRegistries::global();
+    let dirt_block = regs.block_state_id("minecraft:dirt").unwrap();
+    let water = regs.block_state_id("minecraft:water").unwrap();
+    let air = 0u32;
+
+    // Nearest-player targeting (zcust custom row) for hostile sulfur cube.
+    let (mut level, _handle, _rx) = a4_scene_handle().await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, 80., 4.5), None, None, true);
+    let mob = level.spawn_mob(sulfur, Vec3::new(4.5, 80., 4.5)).unwrap();
+    assert!(level.set_mob_cube_size(mob, 2, true));
+    tick_until_target(&mut level, mob, 1).await;
+
+    // Body item immunity to melee and hot archetype contact damage.
+    let (mut level, _handle, _rx) = a4_scene_handle().await;
+    let tnt_id = regs.item_id("minecraft:tnt").unwrap();
+    let magma_id = regs.item_id("minecraft:magma_block").unwrap();
+    let dirt_id = regs.item_id("minecraft:dirt").unwrap();
+    let stone_id = regs.item_id("minecraft:cobblestone").unwrap_or(dirt_id);
+    let cube = level.spawn_mob(sulfur, Vec3::new(4.5, 80., 4.5)).unwrap();
+    assert!(level.set_mob_cube_size(cube, 2, true));
+    assert!(level.set_mob_sulfur_body_item(cube, ItemStack::new(dirt_id, 1)));
+    assert!(!level.hurt(cube, Some(1), DamageKind::Melee, 5.0));
+    assert_eq!(level.entity_health(cube), Some(8.0));
+    assert!(level.hurt(cube, Some(1), DamageKind::Generic, 8.0));
+    assert!(!level.has_entity(cube));
+    assert_eq!(
+        level.count_item_entities(|i| i.stack.item_id == dirt_id),
+        1,
+        "death drops guaranteed body item"
+    );
+
+    let (mut level, _handle, _rx) = a4_scene_handle().await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(4.5, 80., 4.5), None, None, true);
+    let hot = level.spawn_mob(sulfur, Vec3::new(4.5, 80., 4.5)).unwrap();
+    assert!(level.set_mob_cube_size(hot, 2, true));
+    assert!(level.set_mob_sulfur_body_item(hot, ItemStack::new(magma_id, 1)));
+    for _ in 0..4 {
+        level.tick().await;
+    }
+    assert!(
+        level.entity_health(1).unwrap() < 20.0,
+        "hot sulfur cube contact damages player"
+    );
+    assert_eq!(level.entity_health(hot), Some(8.0));
+
+    // Primed fuse: flint and steel interaction, inert tnt_explodes=false, redstone priming.
+    let (mut level, handle, _rx) = a4_scene_handle().await;
+    level.level_data.mob_griefing = true;
+    level
+        .set_world_block(BlockPos::new(5, 80, 4), dirt_block)
+        .await;
+    level.set_entity_transform(1, Vec3::new(5.5, 80., 4.5), None, None, true);
+    level
+        .with_player_mut(1, |p| {
+            p.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:flint_and_steel", 1).unwrap(),
+            )
+        })
+        .unwrap();
+    let tnt_cube = level.spawn_mob(sulfur, Vec3::new(4.5, 80., 4.5)).unwrap();
+    assert!(level.set_mob_cube_size(tnt_cube, 2, true));
+    assert!(level.set_mob_sulfur_body_item(tnt_cube, ItemStack::new(tnt_id, 1)));
+    handle.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: tnt_cube,
+        hand: 0,
+    });
+    level.tick().await;
+    let fuse = level.mob_sulfur_fuse(tnt_cube).unwrap();
+    assert!(
+        (118..=120).contains(&fuse),
+        "flint primes 120-tick fuse: {fuse}"
+    );
+    assert_eq!(level.entity_health(tnt_cube), Some(8.0));
+    assert!(!level.hurt(tnt_cube, Some(1), DamageKind::Melee, 5.0));
+    // Move player away from blast then wait out fuse.
+    level.set_entity_transform(1, Vec3::new(14., 80., 10.), None, None, true);
+    let mut exploded = false;
+    for _ in 0..140 {
+        level.tick().await;
+        if !level.has_entity(tnt_cube) {
+            exploded = true;
+            break;
+        }
+    }
+    assert!(exploded, "sulfur cube explodes when fuse reaches 0");
+    assert_eq!(
+        level.get_world_block(BlockPos::new(5, 80, 4)).await,
+        air,
+        "TNT explosion breaks nearby block with mob_griefing"
+    );
+
+    let (mut level, handle, _rx) = a4_scene_handle().await;
+    level.level_data.tnt_explodes = false;
+    level.set_entity_transform(1, Vec3::new(5.5, 80., 4.5), None, None, true);
+    level
+        .with_player_mut(1, |p| {
+            p.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:flint_and_steel", 1).unwrap(),
+            )
+        })
+        .unwrap();
+    let inert = level.spawn_mob(sulfur, Vec3::new(4.5, 80., 4.5)).unwrap();
+    assert!(level.set_mob_cube_size(inert, 2, true));
+    assert!(level.set_mob_sulfur_body_item(inert, ItemStack::new(tnt_id, 1)));
+    handle.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: inert,
+        hand: 0,
+    });
+    level.tick().await;
+    assert_eq!(level.mob_sulfur_fuse(inert), Some(-1));
+    assert!(level.has_entity(inert));
+
+    let (mut level, _rx) = a4_scene().await;
+    let redstone = regs.block_state_id("minecraft:redstone_block").unwrap();
+    level
+        .set_world_block(BlockPos::new(4, 80, 4), redstone)
+        .await;
+    let powered = level.spawn_mob(sulfur, Vec3::new(4.5, 80., 4.5)).unwrap();
+    assert!(level.set_mob_cube_size(powered, 2, true));
+    assert!(level.set_mob_sulfur_body_item(powered, ItemStack::new(tnt_id, 1)));
+    level.tick().await;
+    assert!(
+        level.mob_sulfur_primed(powered) == Some(true),
+        "powered position primes sulfur cube"
+    );
+
+    // Swallow, shear, 100-tick pickup timer, and bucket capture/release preservation.
+    let (mut level, handle, _rx) = a4_scene_handle().await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(5.5, 80., 4.5), None, None, true);
+    let cube = level.spawn_mob(sulfur, Vec3::new(4.5, 80., 4.5)).unwrap();
+    assert!(level.set_mob_cube_size(cube, 2, true));
+    assert!(level.set_mob_sulfur_body_item(cube, ItemStack::new(dirt_id, 1)));
+    level
+        .with_player_mut(1, |p| p.inventory.set(36, ItemStack::new(stone_id, 1)))
+        .unwrap();
+    handle.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: cube,
+        hand: 0,
+    });
+    level.tick().await;
+    assert_eq!(level.mob_sulfur_body_item(cube).unwrap().item_id, stone_id);
+    assert_eq!(
+        level.count_item_entities(|i| i.stack.item_id == dirt_id),
+        1,
+        "swallow ejects old body item"
+    );
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:shears", 1).unwrap())
+        })
+        .unwrap();
+    handle.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: cube,
+        hand: 0,
+    });
+    level.tick().await;
+    let state = level.mob_sulfur_state(cube).unwrap();
+    assert!(state.0.is_empty(), "shears eject body item");
+    assert!(
+        (99..=100).contains(&state.2),
+        "shear sets pickup timer: {}",
+        state.2
+    );
+    assert_eq!(
+        level.count_item_entities(|i| i.stack.item_id == stone_id),
+        1,
+        "shear drops body item"
+    );
+    level.set_mob_no_ai(cube, true);
+    level.level_data.mob_griefing = true;
+    assert!(level.set_entity_transform(cube, Vec3::new(4.5, 80., 4.5), None, None, true));
+    assert!(level.set_entity_velocity(cube, Vec3::ZERO));
+    level.set_entity_transform(1, Vec3::new(14., 80., 10.), None, None, true);
+    for stale in level.find_entities_by_kind(EntityKind::Item) {
+        level.remove_entity(stale);
+    }
+    let dropped = level
+        .spawn_item_entity_in(
+            zcraft::world::DIM_OVERWORLD,
+            ItemStack::new(stone_id, 1),
+            Vec3::new(4.5, 80., 4.5),
+            0,
+        )
+        .unwrap();
+    for _ in 0..90 {
+        level.tick().await;
+    }
+    assert!(
+        level.mob_sulfur_body_item(cube).unwrap().is_empty(),
+        "pickup timer blocks looting before 100 ticks"
+    );
+    for _ in 0..15 {
+        level.tick().await;
+    }
+    assert_eq!(level.mob_sulfur_body_item(cube).unwrap().item_id, stone_id);
+    assert!(!level.has_entity(dropped));
+
+    let (mut level, handle, _rx) = a4_scene_handle().await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(5.5, 80., 4.5), None, None, true);
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:bucket", 1).unwrap())
+        })
+        .unwrap();
+    let bucket_cube = level.spawn_mob(sulfur, Vec3::new(4.5, 80., 4.5)).unwrap();
+    assert!(level.set_mob_cube_size(bucket_cube, 2, true));
+    assert!(level.set_mob_sulfur_body_item(bucket_cube, ItemStack::new(tnt_id, 1)));
+    if let Some(mut st) = level
+        .entities
+        .get_comp_mut::<zcraft::entity::components::SulfurCubeState>(bucket_cube)
+    {
+        st.pickup_timer = 5;
+    }
+    handle.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: bucket_cube,
+        hand: 0,
+    });
+    level.tick().await;
+    assert!(!level.has_entity(bucket_cube));
+    let bucket_stack = level
+        .with_player(1, |p| p.inventory.held_item().clone())
+        .unwrap();
+    let regs = GameRegistries::global();
+    assert_eq!(
+        regs.items
+            .get_key_by_id(bucket_stack.item_id)
+            .map(|k| k.to_string()),
+        Some("minecraft:sulfur_cube_bucket".to_owned())
+    );
+    let data = bucket_stack
+        .components()
+        .bucket_entity_data
+        .as_deref()
+        .expect("bucket entity data");
+    assert_eq!(data.get_int("fuse"), Some(-1));
+    assert_eq!(data.get_int("Size"), Some(1));
+    assert_eq!(data.get_int("pickup_timer"), Some(5));
+    assert_eq!(
+        bucket_stack
+            .components()
+            .sulfur_cube_content
+            .as_deref()
+            .map(|s| s.item_id),
+        Some(tnt_id)
+    );
+    // Release bucket down onto the floor and verify preserved state.
+    level.set_entity_transform(1, Vec3::new(8.5, 81., 4.5), None, None, true);
+    handle.send(LevelAction::PlayerUseItem {
+        entity_id: 1,
+        hand: 0,
+        sequence: 1,
+        y_rot: 0.0,
+        x_rot: 90.0,
+    });
+    level.tick().await;
+    let released = level.find_mobs_by_kind(sulfur);
+    assert_eq!(released.len(), 1, "bucket releases sulfur cube");
+    let rid = released[0];
+    let restored = level.mob_sulfur_state(rid).unwrap();
+    assert_eq!(restored.0.item_id, tnt_id);
+    assert_eq!(restored.1, -1);
+    assert!((4..=5).contains(&restored.2), "pickup timer {}", restored.2);
+    assert!(restored.3, "released cube is fromBucket");
+    assert_eq!(level.mob_cube_size(rid), Some(2));
+    assert_eq!(
+        level
+            .with_player(1, |p| p.inventory.held_item().clone())
+            .and_then(|s| regs.items.get_key_by_id(s.item_id).map(|k| k.to_string())),
+        Some("minecraft:bucket".to_owned())
+    );
+    // A crafted bucket carrying fuse/size NBT releases with those values preserved.
+    level.remove_entity(rid);
+    let mut crafted = ItemStack::from_name("minecraft:sulfur_cube_bucket", 1).unwrap();
+    let mut crafted_data = zcraft::nbt::NbtCompound::new();
+    crafted_data.insert("Health", zcraft::nbt::NbtTag::Float(6.0));
+    crafted_data.insert("age", zcraft::nbt::NbtTag::Int(0));
+    crafted_data.insert("age_locked", zcraft::nbt::NbtTag::Byte(0));
+    crafted_data.insert("fuse", zcraft::nbt::NbtTag::Int(47));
+    crafted_data.insert("pickup_timer", zcraft::nbt::NbtTag::Int(0));
+    crafted_data.insert("Size", zcraft::nbt::NbtTag::Int(1));
+    crafted.components_mut().bucket_entity_data = Some(Box::new(crafted_data));
+    crafted.components_mut().sulfur_cube_content = Some(Box::new(ItemStack::new(tnt_id, 1)));
+    level
+        .with_player_mut(1, |p| p.inventory.set(36, crafted))
+        .unwrap();
+    handle.send(LevelAction::PlayerUseItem {
+        entity_id: 1,
+        hand: 0,
+        sequence: 2,
+        y_rot: 0.0,
+        x_rot: 90.0,
+    });
+    level.tick().await;
+    let released = level.find_mobs_by_kind(sulfur);
+    assert_eq!(released.len(), 1);
+    let restored = level.mob_sulfur_state(released[0]).unwrap();
+    assert!(
+        (46..=47).contains(&restored.1),
+        "released fuse {}",
+        restored.1
+    );
+    assert_eq!(level.entity_health(released[0]), Some(6.0));
+    level.remove_entity(released[0]);
+
+    // Baby feeding advances age by 10% of remaining growth; age boundary sets adult size 2.
+    let (mut level, handle, _rx) = a4_scene_handle().await;
+    level.set_entity_transform(1, Vec3::new(5.5, 80., 4.5), None, None, true);
+    let baby = level.spawn_mob(sulfur, Vec3::new(4.5, 80., 4.5)).unwrap();
+    assert!(level.set_mob_cube_size(baby, 1, true));
+    assert_eq!(level.mob_is_baby(baby), Some(true));
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:slime_ball", 1).unwrap())
+        })
+        .unwrap();
+    handle.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: baby,
+        hand: 0,
+    });
+    level.tick().await;
+    let age = level
+        .entity_to_nbt(baby)
+        .unwrap()
+        .get_int("Age")
+        .unwrap_or(0);
+    assert!(
+        (-21600..=-21599).contains(&age),
+        "feeding advances 2400 ticks: {age}"
+    );
+    assert!(level.mob_is_baby(baby) == Some(true));
+    if let Some(mut ageable) = level.entities.get_comp_mut::<zcraft::entity::Ageable>(baby) {
+        ageable.age_ticks = -1;
+    }
+    level.tick().await;
+    assert_eq!(level.mob_is_baby(baby), Some(false));
+    assert_eq!(level.mob_cube_size(baby), Some(2));
+    assert_eq!(level.entity_health(baby), Some(8.0));
+
+    // Buoyant body item rises in liquid; non-buoyant item stays below.
+    let (mut level, _rx) = a4_scene().await;
+    for x in 20..=24 {
+        for y in 80..=84 {
+            for z in 24..=28 {
+                level.set_world_block(BlockPos::new(x, y, z), water).await;
+            }
+        }
+    }
+    let buoyant = level.spawn_mob(sulfur, Vec3::new(22.5, 80., 26.5)).unwrap();
+    assert!(level.set_mob_cube_size(buoyant, 2, true));
+    assert!(level.set_mob_sulfur_body_item(buoyant, ItemStack::new(dirt_id, 1)));
+    let sinker = level.spawn_mob(sulfur, Vec3::new(25.5, 80., 26.5)).unwrap();
+    assert!(level.set_mob_cube_size(sinker, 2, true));
+    assert!(
+        level.set_mob_sulfur_body_item(sinker, ItemStack::from_name("minecraft:stone", 1).unwrap())
+    );
+    let mut max_buoyant = 80.0_f64;
+    let mut max_sinker = 80.0_f64;
+    for _ in 0..80 {
+        level.tick().await;
+        max_buoyant = max_buoyant.max(level.entity_position(buoyant).unwrap().y);
+        max_sinker = max_sinker.max(level.entity_position(sinker).unwrap().y);
+    }
+    assert!(
+        max_buoyant > 80.05,
+        "buoyant sulfur cube rises: {max_buoyant}"
+    );
+    assert!(
+        max_buoyant > max_sinker + 0.02,
+        "buoyant {max_buoyant} vs non-buoyant {max_sinker}"
+    );
+    assert_eq!(level.entity_health(buoyant), Some(8.0));
+}
+
+#[tokio::test]
+async fn a5_sulfur_cubes_match_dedicated_paper() {
+    let frames = paper_ai_frames(
+        include_str!("fixtures/ai/a5_sulfur_cubes.json"),
+        &["--sulfur"],
+    );
+    let expected = &frames[0];
+    let sulfur = sulfur_kind();
+    let regs = GameRegistries::global();
+    let dirt = regs.block_state_id("minecraft:dirt").unwrap();
+    let redstone = regs.block_state_id("minecraft:redstone_block").unwrap();
+    let water = regs.block_state_id("minecraft:water").unwrap();
+    let dirt_item = ItemStack::from_name("minecraft:dirt", 1).unwrap();
+    let tnt = ItemStack::from_name("minecraft:tnt", 1).unwrap();
+
+    // Part 1: size/health and baby state.
+    let (mut level, _rx) = a4_scene().await;
+    let su2 = level.spawn_mob(sulfur, Vec3::new(4.5, 80., 4.5)).unwrap();
+    level.set_mob_no_ai(su2, true);
+    assert!(level.set_mob_cube_size(su2, 2, false));
+    let su1 = level.spawn_mob(sulfur, Vec3::new(8.5, 80., 4.5)).unwrap();
+    level.set_mob_no_ai(su1, true);
+    assert!(level.set_mob_cube_size(su1, 1, true));
+    level.tick().await;
+    assert_eq!(
+        expected["size_health"],
+        level.entity_health(su2) == Some(8.0) && level.entity_health(su1) == Some(4.0)
+    );
+    assert_eq!(
+        expected["nbt_sizes"],
+        level.entity_to_nbt(su2).unwrap().get_int("Size") == Some(1)
+            && level.entity_to_nbt(su1).unwrap().get_int("Size") == Some(0)
+    );
+
+    // Part 2: dropped item search/looting sets BODY equipment and removes the stack.
+    let (mut level, _rx) = a4_scene().await;
+    level.level_data.mob_griefing = true;
+    let eater = level.spawn_mob(sulfur, Vec3::new(12.5, 80., 4.5)).unwrap();
+    assert!(level.set_mob_cube_size(eater, 2, true));
+    let item = level
+        .spawn_item_entity_in(
+            zcraft::world::DIM_OVERWORLD,
+            dirt_item.clone(),
+            Vec3::new(12.5, 80., 4.9),
+            0,
+        )
+        .unwrap();
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    let equipment = level
+        .entity_to_nbt(eater)
+        .unwrap()
+        .get_compound("equipment")
+        .cloned();
+    let ate = equipment
+        .as_ref()
+        .and_then(|e| e.get_compound("body"))
+        .and_then(|b| b.get_string("id"))
+        == Some("minecraft:dirt");
+    assert_eq!(expected["ate_item"], ate && !level.has_entity(item));
+
+    // Part 3: redstone primes explosive TNT body, then explodes and breaks blocks.
+    let (mut level, _rx) = a4_scene().await;
+    level.level_data.mob_griefing = true;
+    level
+        .set_world_block(BlockPos::new(19, 80, 4), redstone)
+        .await;
+    level.set_world_block(BlockPos::new(21, 80, 4), dirt).await;
+    let tnt_cube = level.spawn_mob(sulfur, Vec3::new(20.5, 80., 4.5)).unwrap();
+    assert!(level.set_mob_cube_size(tnt_cube, 2, true));
+    assert!(level.set_mob_sulfur_body_item(tnt_cube, tnt.clone()));
+    for _ in 0..20 {
+        level.tick().await;
+    }
+    let fuse = level.mob_sulfur_fuse(tnt_cube);
+    let primed =
+        fuse.is_some_and(|f| (1..=120).contains(&f)) && level.entity_health(tnt_cube) == Some(8.0);
+    assert_eq!(expected["primed"], primed);
+    for _ in 0..130 {
+        level.tick().await;
+    }
+    let gone = !level.has_entity(tnt_cube);
+    let broken = level.get_world_block(BlockPos::new(21, 80, 4)).await == 0;
+    assert_eq!(expected["exploded_ok"], gone && broken);
+
+    // Part 4: tnt_explodes=false blocks priming.
+    let (mut level, _rx) = a4_scene().await;
+    level.level_data.tnt_explodes = false;
+    level
+        .set_world_block(BlockPos::new(28, 80, 4), redstone)
+        .await;
+    let inert = level.spawn_mob(sulfur, Vec3::new(28.5, 80., 4.5)).unwrap();
+    assert!(level.set_mob_cube_size(inert, 2, true));
+    assert!(level.set_mob_sulfur_body_item(inert, tnt.clone()));
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    assert_eq!(
+        expected["inert_unprimed"],
+        level.mob_sulfur_fuse(inert) == Some(-1)
+    );
+
+    // Part 5: death splits into exactly two baby size-1 cubes with 4 health.
+    let (mut level, _rx) = a4_scene().await;
+    let parent = level.spawn_mob(sulfur, Vec3::new(34.5, 80., 12.5)).unwrap();
+    assert!(level.set_mob_cube_size(parent, 2, true));
+    level.set_mob_no_ai(parent, true);
+    assert!(level.hurt(parent, None, DamageKind::Generic, 100.0));
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    let children = level.find_mobs_by_kind(sulfur);
+    let child = children.first().copied();
+    let child_size = child.and_then(|id| level.mob_cube_size(id));
+    let child_age = child.and_then(|id| level.entity_to_nbt(id).unwrap().get_int("Age"));
+    let child_hp = child.and_then(|id| level.entity_health(id));
+    assert_eq!(
+        expected["split_ok"],
+        children.len() == 2
+            && child_size == Some(1)
+            && child_age.is_some_and(|a| a < 0)
+            && child_hp == Some(4.0)
+            && child.and_then(|id| level.entity_to_nbt(id).unwrap().get_int("Size")) == Some(0)
+    );
+
+    // Part 6: buoyant regular body item floats in water without damage.
+    let (mut level, _rx) = a4_scene().await;
+    for x in 40..=44 {
+        for y in 80..=83 {
+            for z in 20..=24 {
+                level.set_world_block(BlockPos::new(x, y, z), water).await;
+            }
+        }
+    }
+    let buoy = level.spawn_mob(sulfur, Vec3::new(42.5, 80., 22.5)).unwrap();
+    assert!(level.set_mob_cube_size(buoy, 2, true));
+    assert!(level.set_mob_sulfur_body_item(buoy, dirt_item));
+    let mut max_y = 80.0_f64;
+    for _ in 0..6 {
+        for _ in 0..10 {
+            level.tick().await;
+        }
+        max_y = max_y.max(level.entity_position(buoy).unwrap().y);
+    }
+    assert_eq!(expected["buoyant"], max_y > 80.15);
+    assert_eq!(
+        expected["buoyant_hp"],
+        level.entity_health(buoy) == Some(8.0)
+    );
+}

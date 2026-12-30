@@ -60,6 +60,7 @@ impl ServerLevel {
                             mount,
                             controls,
                             nav,
+                            sulfur_state,
                         )) = self.entities.query_one_mut::<(
                             &Collider,
                             &mut Transform,
@@ -71,6 +72,7 @@ impl ServerLevel {
                             Option<&crate::entity::MobMount>,
                             Option<&mut crate::entity::MobControls>,
                             Option<&mut crate::entity::MobNavigation>,
+                            Option<&crate::entity::components::SulfurCubeState>,
                         )>(id)
                         else {
                             continue;
@@ -127,6 +129,7 @@ impl ServerLevel {
                         } else if !core.no_ai
                             && core.mob_kind.entity_type_name() != "minecraft:ender_dragon"
                         {
+                            let sulfur_body = sulfur_state.is_some_and(|s| s.has_body_item());
                             let horiz = step_mob_inner(
                                 cache,
                                 id,
@@ -139,7 +142,26 @@ impl ServerLevel {
                                 Some(living),
                                 air_hovers,
                                 &mut fall_damage,
+                                sulfur_body,
                             );
+                            if let Some(sulfur) = sulfur_state
+                                && sulfur.has_body_item()
+                                && sulfur.floats_in_liquids
+                            {
+                                let post_fluid = crate::entity::physics::body_fluid(
+                                    col.bounding_box(tf.position),
+                                    |p| cache.get_block(p),
+                                );
+                                if let crate::entity::physics::Fluid::Water(depth)
+                                | crate::entity::physics::Fluid::Lava(depth) = post_fluid
+                                {
+                                    let vibe = 0.2 * ((self.current_tick as f32) * 0.4).sin();
+                                    let immersion = depth - col.height * 0.2 + f64::from(vibe);
+                                    if immersion > 0.0 {
+                                        velocity.0.y += immersion.min(1.0) * 0.04;
+                                    }
+                                }
+                            }
                             if let Some(nav) = nav {
                                 if core.mob_kind.is_spider() && nav.horizontal_collision != horiz {
                                     climbing_changes.push((dim.clone(), id, horiz));
@@ -313,6 +335,7 @@ fn step_mob(
         living,
         true,
         fall_damage,
+        false,
     );
 }
 
@@ -329,6 +352,7 @@ fn step_mob_inner(
     mut living: Option<&mut LivingStats>,
     air_no_gravity: bool,
     fall_damage: &mut Vec<(EntityId, f32)>,
+    no_step_up: bool,
 ) -> bool {
     let old_pos = tf.position;
     let feet_bp = old_pos.block_pos();
@@ -494,7 +518,9 @@ fn step_mob_inner(
     };
 
     let aabb = collider.bounding_box(old_pos);
-    let step = if matches!(
+    let step = if no_step_up {
+        0.
+    } else if matches!(
         nav,
         NavigationKind::Ground | NavigationKind::Amphibious | NavigationKind::Climber
     ) && fluid == Fluid::Dry

@@ -2000,6 +2000,13 @@ impl ServerLevel {
         {
             equipment.push((5, head.0.clone()));
         }
+        if let Some(sulfur) = self
+            .entities
+            .get_comp::<crate::entity::components::SulfurCubeState>(target_id)
+            && !sulfur.body_item.is_empty()
+        {
+            equipment.push((6, sulfur.body_item.clone()));
+        }
         if !equipment.is_empty() {
             pkts.push(OutboundPacket::new(
                 ids::PLAY_CB_SET_EQUIPMENT,

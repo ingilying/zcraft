@@ -109,6 +109,8 @@ pub struct ItemComponents {
     pub custom_data: Option<NbtCompound>,
     /// Data carried by a captured mob, separate from generic item custom data.
     pub bucket_entity_data: Option<Box<NbtCompound>>,
+    /// `minecraft:sulfur_cube_content` swallowed item on a sulfur cube bucket.
+    pub sulfur_cube_content: Option<Box<ItemStack>>,
     pub aquatic_variants: AquaticVariants,
     /// Overridden max stack size (`minecraft:max_stack_size`, 1..=99).
     pub max_stack_size: Option<i32>,
@@ -140,6 +142,7 @@ impl ItemComponents {
             banner_patterns: Vec::new(),
             custom_data: None,
             bucket_entity_data: None,
+            sulfur_cube_content: None,
             aquatic_variants: AquaticVariants::EMPTY,
             max_stack_size: None,
             repair_cost: None,
@@ -162,6 +165,7 @@ impl ItemComponents {
             && self.banner_patterns.is_empty()
             && self.custom_data.is_none()
             && self.bucket_entity_data.is_none()
+            && self.sulfur_cube_content.is_none()
             && self.aquatic_variants == AquaticVariants::EMPTY
             && self.max_stack_size.is_none()
             && self.repair_cost.is_none()
@@ -265,6 +269,12 @@ impl ItemComponents {
             tag.insert(
                 "minecraft:bucket_entity_data",
                 NbtTag::Compound((**data).clone()),
+            );
+        }
+        if let Some(content) = &self.sulfur_cube_content {
+            tag.insert(
+                "minecraft:sulfur_cube_content",
+                NbtTag::Compound(content.to_nbt()),
             );
         }
         if let Some(custom) = &self.custom_data {
@@ -388,6 +398,10 @@ impl ItemComponents {
             bucket_entity_data: tag
                 .get_compound("minecraft:bucket_entity_data")
                 .cloned()
+                .map(Box::new),
+            sulfur_cube_content: tag
+                .get_compound("minecraft:sulfur_cube_content")
+                .and_then(ItemStack::from_nbt)
                 .map(Box::new),
             max_stack_size,
             repair_cost,

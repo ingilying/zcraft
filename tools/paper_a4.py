@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -24,6 +24,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
     console.command("fill 0 79 -16 47 79 31 dirt")
     if cubes:
         return cube_scene(console)
+    if sulfur:
+        return sulfur_scene(console)
     if enderman:
         return enderman_scene(console)
     if drowned:
@@ -642,6 +644,154 @@ def cube_scene(console):
     }]
 
 
+def sulfur_scene(console):
+    def read_health(tag):
+        out = console.command(f"data get entity @e[tag={tag},limit=1] Health")
+        m = re.search(r"entity data: ([0-9.]+)f", out)
+        return float(m.group(1)) if m else None
+
+    def read_entity_int(tag, field):
+        out = console.command(f"data get entity @e[tag={tag},limit=1] {field}")
+        m = re.search(r"entity data: (-?\d+)", out)
+        return int(m.group(1)) if m else None
+
+    def read_health_any():
+        out = console.command("data get entity @e[type=sulfur_cube,limit=1] Health")
+        m = re.search(r"entity data: ([0-9.]+)f", out)
+        return float(m.group(1)) if m else None
+
+    def read_int_any(field):
+        out = console.command(f"data get entity @e[type=sulfur_cube,limit=1] {field}")
+        m = re.search(r"entity data: (-?\d+)", out)
+        return int(m.group(1)) if m else None
+
+    def clear_sulfur():
+        console.command(
+            "kill @e[type=sulfur_cube]",
+            "kill @e[type=item]",
+            "kill @e[type=item]",
+        )
+        console.step(10)
+        console.command("kill @e[type=sulfur_cube]", "kill @e[type=item]")
+
+    console.command("gamerule minecraft:mob_griefing true")
+
+    # Part 1: size/health and baby state.
+    console.command(
+        'summon sulfur_cube 4.5 80 4.5 {NoAI:1b,PersistenceRequired:1b,Size:1,Tags:["su2"]}',
+        'summon sulfur_cube 8.5 80 4.5 {NoAI:1b,PersistenceRequired:1b,Size:0,Age:-24000,Tags:["su1"]}',
+    )
+    console.step(1)
+    su2_hp = read_health("su2")
+    su1_hp = read_health("su1")
+    size_health = su2_hp == 8.0 and su1_hp == 4.0
+    nbt_sizes = (
+        read_entity_int("su2", "Size") == 1
+        and read_entity_int("su1", "Size") == 0
+    )
+    clear_sulfur()
+
+    # Part 2: dropped item search/looting sets BODY equipment and removes the stack.
+    console.command(
+        'summon sulfur_cube 12.5 80 4.5 {PersistenceRequired:1b,Size:1,Tags:["su_eat"]}',
+        'summon item 12.5 80 4.9 {Item:{id:"minecraft:dirt",count:1},PickupDelay:0s,Tags:["su_item"]}',
+    )
+    console.step(10)
+    equipment = console.command("data get entity @e[tag=su_eat,limit=1] equipment")
+    item_left = "su_item" in console.command("execute if entity @e[tag=su_item,limit=1] run say LEFT")
+    ate_item = "minecraft:dirt" in equipment and not item_left
+    clear_sulfur()
+
+    # Part 3: redstone primes explosive TNT body, then explodes and breaks blocks.
+    console.command(
+        "setblock 19 80 4 redstone_block",
+        "setblock 21 80 4 dirt",
+        'summon sulfur_cube 20.5 80 4.5 {PersistenceRequired:1b,Size:1,'
+        'equipment:{body:{id:"minecraft:tnt",count:1}},Tags:["su_tnt"]}',
+    )
+    console.step(20)
+    fuse = read_entity_int("su_tnt", "fuse")
+    tnt_hp = read_health("su_tnt")
+    primed = fuse is not None and 1 <= fuse <= 120 and tnt_hp == 8.0
+    console.step(130)
+    gone = "No entity was found" in console.command("data get entity @e[tag=su_tnt,limit=1] Health")
+    broken = "AIR_MARKER" in console.command("execute if block 21 80 4 minecraft:air run say AIR_MARKER")
+    exploded_ok = gone and broken
+    clear_sulfur()
+    console.command("setblock 19 80 4 air", "setblock 21 80 4 air")
+
+    # Part 4: tnt_explodes=false blocks priming.
+    console.command(
+        "gamerule minecraft:tnt_explodes false",
+        "setblock 28 80 4 redstone_block",
+        'summon sulfur_cube 28.5 80 4.5 {PersistenceRequired:1b,Size:1,'
+        'equipment:{body:{id:"minecraft:tnt",count:1}},Tags:["su_inert"]}',
+    )
+    console.step(10)
+    inert_fuse = read_entity_int("su_inert", "fuse")
+    inert_unprimed = inert_fuse == -1
+    console.command(
+        "gamerule minecraft:tnt_explodes true",
+        "kill @e[tag=su_inert]",
+        "setblock 28 80 4 air",
+    )
+
+    # Part 5: death splits into exactly two baby size-1 cubes with 4 health.
+    clear_sulfur()
+    console.command(
+        'summon sulfur_cube 34.5 80 12.5 {NoAI:1b,PersistenceRequired:1b,Size:1,Tags:["su_split"]}'
+    )
+    console.step(1)
+    console.command("damage @e[tag=su_split,limit=1] 100 minecraft:generic")
+    console.step(10)
+    count_out = console.command(
+        "data modify storage zcraft:a5 sulfur set value {n:0}",
+        "execute store result storage zcraft:a5 sulfur.n int 1 run execute if entity @e[type=sulfur_cube]",
+        "data get storage zcraft:a5 sulfur",
+    )
+    m = re.search(r"\bn: (-?\d+)", count_out)
+    child_count = int(m.group(1)) if m else 0
+    child_size = read_int_any("Size")
+    child_age = read_int_any("Age")
+    child_hp = read_health_any()
+    split_ok = (
+        child_count == 2
+        and child_size == 0
+        and child_age is not None
+        and child_age < 0
+        and child_hp == 4.0
+    )
+    clear_sulfur()
+
+    # Part 6: buoyant regular body item floats in water without damage.
+    console.command("fill 40 80 20 44 83 24 water")
+    console.command(
+        'summon sulfur_cube 42.5 80 22.5 {PersistenceRequired:1b,Size:1,'
+        'equipment:{body:{id:"minecraft:dirt",count:1}},Tags:["su_buoy"]}',
+    )
+    max_y = 80.0
+    for _ in range(6):
+        console.step(10)
+        _, y, _ = probe_position(console, "su_buoy")
+        max_y = max(max_y, y)
+    buoyant = max_y > 80.15
+    buoyant_hp = read_health("su_buoy") == 8.0
+    clear_sulfur()
+    console.command("fill 40 80 20 44 83 24 air")
+
+    return [{
+        "size_health": size_health,
+        "nbt_sizes": nbt_sizes,
+        "ate_item": ate_item,
+        "primed": primed,
+        "exploded_ok": exploded_ok,
+        "inert_unprimed": inert_unprimed,
+        "split_ok": split_ok,
+        "buoyant": buoyant,
+        "buoyant_hp": buoyant_hp,
+    }]
+
+
 def family_scene(console, animals):
     # Separate lanes keep all breeding pairs outside the parent search box.
     for i, kind in enumerate(animals):
@@ -690,4 +840,5 @@ if __name__ == "__main__":
                 "--drowned" in sys.argv[2:],
                 "--enderman" in sys.argv[2:],
                 "--cubes" in sys.argv[2:],
+                "--sulfur" in sys.argv[2:],
             ), indent=2))

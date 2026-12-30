@@ -3,7 +3,7 @@
 use crate::api::{DamageKind, EntityDamageEvent, PlayerDeathEvent, PlayerRespawnEvent};
 use crate::core::{GameRegistries, Identifier, Vec3};
 use crate::entity::ai::TargetGoal;
-use crate::entity::components::Retaliation;
+use crate::entity::components::{Retaliation, SulfurCubeState};
 use crate::entity::{
     Ageable, Collider, EntityId, EntityIdentity, GameMode, ItemStack, LivingStats, MobCombatTarget,
     MobCore, MobKind, MobNavigation, PlayerState, ProjectileData, Transform, Velocity,
@@ -420,6 +420,64 @@ impl ServerLevel {
 
     /// Applies Paper `LivingEntity.knockback` velocity (including the victim's
     /// Knockback Resistance attribute) and broadcasts the entity motion packet.
+    /// Paper `SulfurCube.primeTime`: starts the fuse and plays the TNT primed cue.
+    pub(crate) fn prime_sulfur_cube(&mut self, id: EntityId, imminent: bool) -> bool {
+        let Some((dim, pos, explosion)) = self
+            .entities
+            .query_one::<(&EntityIdentity, &Transform, &SulfurCubeState, &LivingStats)>(id)
+            .get()
+            .ok()
+            .and_then(|(ident, tf, sulfur, living)| {
+                (!living.dead && living.health > 0.0 && !sulfur.is_primed()).then_some((
+                    ident.dimension.clone(),
+                    tf.position,
+                    sulfur.explosion,
+                ))
+            })
+        else {
+            return false;
+        };
+        let Some((_power, _fire, base_fuse)) = explosion else {
+            return false;
+        };
+        if !self.level_data.tnt_explodes {
+            return false;
+        }
+        let fuse_time = if imminent {
+            let mut rng = crate::world::noise::LegacyRandomSource::new(
+                self.level_data.seed ^ self.current_tick as i64 ^ i64::from(id),
+            );
+            let span = (base_fuse / 4).max(1) as u32;
+            base_fuse / 8 + rng.next_u32_bounded(span) as i32
+        } else {
+            base_fuse
+        };
+        if let Some(mut sulfur) = self.entities.get_comp_mut::<SulfurCubeState>(id) {
+            sulfur.fuse = fuse_time;
+            sulfur.max_fuse = fuse_time;
+        }
+        if let Some(sound) =
+            crate::core::GameplayTables::global().sound_event_id("minecraft:entity.tnt.primed")
+        {
+            let body = crate::protocol::packets::encode_sound(
+                sound,
+                0,
+                pos,
+                1.0,
+                1.0,
+                self.current_tick as i64,
+            );
+            self.broadcast_within_range_in_dimension(
+                &dim,
+                pos,
+                -1,
+                16.0 * 16.0,
+                OutboundPacket::new(ids::PLAY_CB_SOUND, body),
+            );
+        }
+        true
+    }
+
     fn apply_knockback_to(&mut self, victim_id: EntityId, away: Vec3, power: f64) {
         let resistance = self
             .entities
@@ -566,6 +624,71 @@ impl ServerLevel {
         }
         if ev.amount <= 0.0 {
             return DamageOutcome::Ignored;
+        }
+        let projectile_burning = projectile.is_some_and(|(_, pid)| {
+            self.entities
+                .get_comp::<crate::entity::ProjectileData>(pid)
+                .is_some_and(|p| p.arrow.burning)
+        });
+        if self
+            .mob_kind(victim_id)
+            .is_some_and(crate::entity::ai::MobKind::is_sulfur_cube)
+            && let Some(sulfur) = self
+                .entities
+                .get_comp::<SulfurCubeState>(victim_id)
+                .map(|s| (*s).clone())
+        {
+            if sulfur.is_primed() {
+                return DamageOutcome::Ignored;
+            }
+            if sulfur.has_body_item() {
+                let fire_source = matches!(
+                    kind,
+                    DamageKind::Lava
+                        | DamageKind::InFire
+                        | DamageKind::OnFire
+                        | DamageKind::HotFloor
+                ) || (kind == DamageKind::Arrow && projectile_burning);
+                if sulfur.can_explode() {
+                    if kind == DamageKind::Explosion {
+                        self.prime_sulfur_cube(victim_id, true);
+                    } else if fire_source {
+                        self.prime_sulfur_cube(victim_id, false);
+                    }
+                }
+                let immune = matches!(
+                    kind,
+                    DamageKind::Arrow
+                        | DamageKind::Cactus
+                        | DamageKind::Fall
+                        | DamageKind::Freeze
+                        | DamageKind::HotFloor
+                        | DamageKind::Melee
+                        | DamageKind::Explosion
+                        | DamageKind::SweetBerryBush
+                        | DamageKind::Trident
+                        | DamageKind::WindCharge
+                );
+                if immune {
+                    if !matches!(
+                        kind,
+                        DamageKind::Arrow
+                            | DamageKind::Cactus
+                            | DamageKind::Fall
+                            | DamageKind::Freeze
+                            | DamageKind::HotFloor
+                            | DamageKind::Explosion
+                            | DamageKind::SweetBerryBush
+                            | DamageKind::WindCharge
+                    ) && let Some(away) = attacker_id
+                        .and_then(|aid| self.entities.position(aid))
+                        .map(|p| Vec3::new(victim_pos.x - p.x, 0., victim_pos.z - p.z))
+                    {
+                        self.apply_knockback_to(victim_id, away, 0.4);
+                    }
+                    return DamageOutcome::Ignored;
+                }
+            }
         }
         let mut ev_amount = ev.amount;
         let knockback_direction = projectile.map(|(direction, _)| direction);
@@ -1202,9 +1325,24 @@ impl ServerLevel {
                             .get_comp::<crate::entity::components::CubeSize>(victim_id)
                             .map(|size| (kind, size.0))
                     })
-                    .filter(|(_, size)| *size > 1);
+                    .filter(|(kind, size)| {
+                        *size > 1
+                            && !(kind.is_sulfur_cube()
+                                && self
+                                    .entities
+                                    .get_comp::<SulfurCubeState>(victim_id)
+                                    .is_some_and(|s| s.is_primed()))
+                    });
+                let sulfur_body = self
+                    .entities
+                    .get_comp::<SulfurCubeState>(victim_id)
+                    .map(|s| s.body_item.clone())
+                    .filter(|stack| !stack.is_empty());
                 self.entities.despawn(victim_id);
                 self.untrack_and_notify_removed(&victim_dim, &[victim_id]);
+                if let Some(stack) = sulfur_body {
+                    self.spawn_item_entity_in(&victim_dim, stack, victim_pos, 10);
+                }
                 if let Some((kind, size)) = cube_split {
                     self.spawn_cube_splits(&victim_dim, kind, size, victim_pos, victim_id);
                 }
@@ -1300,7 +1438,11 @@ impl ServerLevel {
             ^ parent_pos.x.to_bits() as i64
             ^ parent_pos.z.to_bits() as i64;
         let mut rng = crate::world::noise::LegacyRandomSource::new(seed);
-        let count = 2 + rng.next_u32_bounded(3);
+        let count = if kind.is_sulfur_cube() {
+            2
+        } else {
+            2 + rng.next_u32_bounded(3)
+        };
         let base = Collider::for_mob(kind, false);
         let offset = base.half_width * f64::from(size);
         for i in 0..count {
@@ -1313,10 +1455,16 @@ impl ServerLevel {
             );
             let yaw = rng.next_f32() * 360.0;
             let scale = f64::from(half);
-            let max_health = MobKind::cube_max_health(half);
+            let max_health = kind.cube_max_health(half);
             self.insert_mob(dim, kind, pos, |builder| {
                 if let Some(cube) = builder.get_mut::<&mut crate::entity::components::CubeSize>() {
                     cube.0 = half;
+                }
+                if kind.is_sulfur_cube()
+                    && let Some(age) = builder.get_mut::<&mut crate::entity::Ageable>()
+                {
+                    age.is_baby = true;
+                    age.age_ticks = -24_000;
                 }
                 if let Some(col) = builder.get_mut::<&mut Collider>() {
                     col.half_width = base.half_width * scale;

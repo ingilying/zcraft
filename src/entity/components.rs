@@ -10,7 +10,7 @@ use std::ops::{Deref, DerefMut};
 
 use uuid::Uuid;
 
-use crate::core::{Aabb, BlockPos, GameRegistries, Identifier, ProfileProperty, Vec3};
+use crate::core::{Aabb, BlockPos, GameRegistries, Identifier, ProfileProperty, TagRegistry, Vec3};
 use crate::world::noise::LegacyRandomSource;
 
 use super::ai::{DoorVisit, GoalSelector, MobControls, TargetReachCache, TargetSelector};
@@ -467,6 +467,204 @@ impl Default for CubeMobState {
     }
 }
 
+/// Runtime state for Paper `SulfurCube`: swallowed body item, fuse, pickup
+/// timers, bucket origin and the active archetype-derived modifiers.
+#[derive(Debug, Clone)]
+pub struct SulfurCubeState {
+    pub body_item: ItemStack,
+    pub pickup_timer: i32,
+    pub push_sound_cooldown: i32,
+    pub from_bucket: bool,
+    /// Current fuse (`-1` = unprimed).
+    pub fuse: i32,
+    pub max_fuse: i32,
+    pub floats_in_liquids: bool,
+    /// `(power, causes_fire, fuse)` from the active `explosive` archetype.
+    pub explosion: Option<(u8, bool, i32)>,
+    pub contact_hot: bool,
+    pub knockback_horizontal: f32,
+    pub knockback_vertical: f32,
+    pub push_sound_threshold: f32,
+    pub push_sound_cooldown_seconds: f32,
+    pub target_item: Option<EntityId>,
+    pub tempt_calm_down: i32,
+}
+
+impl Default for SulfurCubeState {
+    fn default() -> Self {
+        Self {
+            body_item: ItemStack::empty(),
+            pickup_timer: 0,
+            push_sound_cooldown: 0,
+            from_bucket: false,
+            fuse: -1,
+            max_fuse: -1,
+            floats_in_liquids: false,
+            explosion: None,
+            contact_hot: false,
+            knockback_horizontal: 0.33,
+            knockback_vertical: 0.06,
+            push_sound_threshold: 0.2,
+            push_sound_cooldown_seconds: 0.5,
+            target_item: None,
+            tempt_calm_down: 0,
+        }
+    }
+}
+
+impl SulfurCubeState {
+    pub fn has_body_item(&self) -> bool {
+        !self.body_item.is_empty()
+    }
+
+    pub fn is_primed(&self) -> bool {
+        self.fuse >= 0
+    }
+
+    pub fn can_explode(&self) -> bool {
+        self.explosion.is_some() && !self.is_primed()
+    }
+
+    pub fn is_swallowable(stack: &ItemStack) -> bool {
+        stack_item_name(stack).is_some_and(|name| {
+            TagRegistry::global().has_item_tag("minecraft:sulfur_cube_swallowable", name.as_str())
+        })
+    }
+
+    pub fn is_food(stack: &ItemStack) -> bool {
+        stack_item_name(stack).is_some_and(|name| {
+            TagRegistry::global().has_item_tag("minecraft:sulfur_cube_food", name.as_str())
+        })
+    }
+
+    /// Recomputes archetype-derived fields after the BODY slot changes.
+    pub fn refresh_archetype(&mut self) {
+        self.floats_in_liquids = false;
+        self.explosion = None;
+        self.contact_hot = false;
+        self.knockback_horizontal = 0.33;
+        self.knockback_vertical = 0.06;
+        self.push_sound_threshold = 0.2;
+        self.push_sound_cooldown_seconds = 0.5;
+        let Some(name) = stack_item_name(&self.body_item) else {
+            return;
+        };
+        let tags = TagRegistry::global();
+        let mut matched = false;
+        let mut apply = |tag: &str, f: &mut dyn FnMut(&mut Self)| {
+            if tags.has_item_tag(tag, name.as_str()) {
+                matched = true;
+                f(self);
+            }
+        };
+        apply("minecraft:sulfur_cube_archetype/bouncy", &mut |s| {
+            s.floats_in_liquids = true;
+            s.knockback_horizontal = 0.4125;
+            s.knockback_vertical = 0.105;
+            s.push_sound_threshold = 0.3;
+            s.push_sound_cooldown_seconds = 0.7;
+        });
+        apply("minecraft:sulfur_cube_archetype/explosive", &mut |s| {
+            s.floats_in_liquids = true;
+            s.explosion = Some((3, false, 120));
+            s.knockback_horizontal = 0.4125;
+            s.knockback_vertical = 0.09;
+            s.push_sound_threshold = 0.1;
+            s.push_sound_cooldown_seconds = 0.7;
+        });
+        apply("minecraft:sulfur_cube_archetype/fast_flat", &mut |s| {
+            s.knockback_horizontal = 0.9125;
+            s.knockback_vertical = 0.09;
+            s.push_sound_threshold = 0.03;
+            s.push_sound_cooldown_seconds = 0.9;
+        });
+        apply("minecraft:sulfur_cube_archetype/fast_sliding", &mut |s| {
+            s.knockback_horizontal = 0.6625;
+            s.knockback_vertical = 0.09;
+            s.push_sound_threshold = 0.05;
+            s.push_sound_cooldown_seconds = 1.0;
+        });
+        apply(
+            "minecraft:sulfur_cube_archetype/high_resistance",
+            &mut |s| {
+                s.knockback_horizontal = 0.4125;
+                s.knockback_vertical = 0.09;
+                s.push_sound_threshold = 0.03;
+                s.push_sound_cooldown_seconds = 0.7;
+            },
+        );
+        apply("minecraft:sulfur_cube_archetype/hot", &mut |s| {
+            s.floats_in_liquids = true;
+            s.contact_hot = true;
+            s.knockback_horizontal = 0.4125;
+            s.knockback_vertical = 0.09;
+            s.push_sound_threshold = 0.2;
+            s.push_sound_cooldown_seconds = 0.7;
+        });
+        apply("minecraft:sulfur_cube_archetype/light", &mut |s| {
+            s.floats_in_liquids = true;
+            s.knockback_horizontal = 0.4125;
+            s.knockback_vertical = 0.18;
+            s.push_sound_threshold = 0.2;
+            s.push_sound_cooldown_seconds = 0.7;
+        });
+        apply("minecraft:sulfur_cube_archetype/regular", &mut |s| {
+            s.floats_in_liquids = true;
+            s.knockback_horizontal = 0.4125;
+            s.knockback_vertical = 0.09;
+            s.push_sound_threshold = 0.2;
+            s.push_sound_cooldown_seconds = 0.5;
+        });
+        apply("minecraft:sulfur_cube_archetype/slow_bouncy", &mut |s| {
+            s.knockback_horizontal = 0.4125;
+            s.knockback_vertical = 0.24;
+            s.push_sound_threshold = 0.05;
+            s.push_sound_cooldown_seconds = 0.5;
+        });
+        apply("minecraft:sulfur_cube_archetype/slow_flat", &mut |s| {
+            s.knockback_horizontal = 0.4125;
+            s.knockback_vertical = 0.105;
+            s.push_sound_threshold = 0.03;
+            s.push_sound_cooldown_seconds = 0.9;
+        });
+        apply("minecraft:sulfur_cube_archetype/slow_sliding", &mut |s| {
+            s.knockback_horizontal = 0.4125;
+            s.knockback_vertical = 0.09;
+            s.push_sound_threshold = 0.02;
+            s.push_sound_cooldown_seconds = 1.0;
+        });
+        apply("minecraft:sulfur_cube_archetype/sticky", &mut |s| {
+            s.knockback_horizontal = 0.4125;
+            s.knockback_vertical = 0.09;
+            s.push_sound_threshold = 0.05;
+            s.push_sound_cooldown_seconds = 0.5;
+        });
+        if !matched {
+            self.refresh_archetype_defaults();
+        }
+    }
+
+    fn refresh_archetype_defaults(&mut self) {
+        self.floats_in_liquids = false;
+        self.explosion = None;
+        self.contact_hot = false;
+        self.knockback_horizontal = 0.33;
+        self.knockback_vertical = 0.06;
+        self.push_sound_threshold = 0.2;
+        self.push_sound_cooldown_seconds = 0.5;
+    }
+}
+
+fn stack_item_name(stack: &ItemStack) -> Option<String> {
+    if stack.is_empty() {
+        return None;
+    }
+    GameRegistries::global()
+        .items
+        .get_key_by_id(stack.item_id)
+        .map(ToString::to_string)
+}
+
 /// Layer 2 core mob AI state present on every mob entity.
 #[derive(Debug, Clone)]
 pub struct MobCore {
@@ -792,6 +990,7 @@ pub struct Ageable {
     pub is_baby: bool,
     /// Signed vanilla Age: negative for juveniles, positive during breeding cooldown.
     pub age_ticks: i32,
+    pub age_locked: bool,
     pub love_ticks: u16,
     /// Transient FollowParentGoal target and full selector passes until the next path request.
     pub(crate) follow_parent: Option<(EntityId, u8)>,
@@ -973,7 +1172,7 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
             | MobKind::Piglin
     ) || matches!(
         kind.entity_type_name(),
-        "minecraft:axolotl" | "minecraft:turtle"
+        "minecraft:axolotl" | "minecraft:turtle" | "minecraft:sulfur_cube"
     )
 }
 
@@ -1062,10 +1261,14 @@ pub fn build_mob_entity(
     });
     if matches!(
         mob_kind.entity_type_name(),
-        "minecraft:slime" | "minecraft:magma_cube"
+        "minecraft:slime" | "minecraft:magma_cube" | "minecraft:sulfur_cube"
     ) {
         builder.add(CubeSize(1));
         builder.add(CubeMobState::default());
+    }
+    if mob_kind.entity_type_name() == "minecraft:sulfur_cube" {
+        builder.add(SulfurCubeState::default());
+        builder.add(Leashable::default());
     }
     builder.add(MobCore::new(mob_kind));
     if mob_kind.is_zombie_family() {
@@ -1159,6 +1362,81 @@ pub fn build_mob_entity(
     }
 
     entity_type_id
+}
+
+/// Applies `SulfurCube.loadFromBucketTag` + `SulfurCubeContent` to a newly spawned entity builder.
+pub(crate) fn release_sulfur_cube_from_bucket(
+    builder: &mut hecs::EntityBuilder,
+    kind: MobKind,
+    stack: &ItemStack,
+) {
+    let data = stack.components().bucket_entity_data.as_deref().cloned();
+    let age = data.as_ref().and_then(|d| d.get_int("age")).unwrap_or(0);
+    let age_locked = data
+        .as_ref()
+        .and_then(|d| d.get_byte("age_locked"))
+        .unwrap_or(0)
+        != 0;
+    let is_baby = age < 0;
+    let size = data
+        .as_ref()
+        .and_then(|d| d.get_int("Size"))
+        .map(|v| (v.clamp(0, 126) + 1) as u8)
+        .unwrap_or(if is_baby { 1 } else { 2 });
+    let scale = f64::from(size);
+    let base = Collider::for_mob(kind, false);
+    if let Some(cube) = builder.get_mut::<&mut CubeSize>() {
+        cube.0 = size;
+    }
+    if let Some(col) = builder.get_mut::<&mut Collider>() {
+        col.half_width = base.half_width * scale;
+        col.height = base.height * scale;
+    }
+    let max_health = kind.cube_max_health(size);
+    if let Some(living) = builder.get_mut::<&mut LivingStats>() {
+        living.max_health = max_health;
+        living.health = data
+            .as_ref()
+            .and_then(|d| d.get_float("Health"))
+            .unwrap_or(max_health)
+            .clamp(0.0, max_health);
+    }
+    if let Some(ageable) = builder.get_mut::<&mut Ageable>() {
+        ageable.is_baby = is_baby;
+        ageable.age_ticks = age;
+        ageable.age_locked = age_locked;
+    }
+    if let Some(core) = builder.get_mut::<&mut MobCore>() {
+        core.persistence_required = true;
+    }
+    if let Some(sulfur) = builder.get_mut::<&mut SulfurCubeState>() {
+        sulfur.from_bucket = true;
+        sulfur.pickup_timer = data
+            .as_ref()
+            .and_then(|d| d.get_int("pickup_timer"))
+            .unwrap_or(0);
+        let fuse = data.as_ref().and_then(|d| d.get_int("fuse")).unwrap_or(-1);
+        sulfur.fuse = fuse;
+        sulfur.max_fuse = fuse;
+        if let Some(body) = stack.components().sulfur_cube_content.as_deref() {
+            sulfur.body_item = body.clone();
+            sulfur.body_item.count = 1;
+        }
+        sulfur.refresh_archetype();
+    }
+    if let Some(nav) = builder.get_mut::<&mut MobNavigation>() {
+        let has_body = stack.components().sulfur_cube_content.is_some();
+        let count = super::ai::goals_for_mob(kind).len().min(16);
+        nav.removed_goal_slots = if has_body && count > 0 {
+            if count == 16 {
+                u16::MAX
+            } else {
+                (1u16 << count) - 1
+            }
+        } else {
+            0
+        };
+    }
 }
 
 #[cfg(test)]
