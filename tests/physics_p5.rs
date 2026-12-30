@@ -252,7 +252,8 @@ async fn old_minecart_follows_curves_slopes_derails_and_collides() {
     let pig = level
         .spawn_mob(MobKind::Pig, Vec3::new(19.0, -48., 10.5))
         .unwrap();
-    level.set_entity_active(pig, false);
+    // Isolate the collision impulse from the pig’s own movement.
+    level.set_mob_no_ai(pig, true);
     level.set_entity_velocity(pig, Vec3::ZERO);
     level.tick().await;
     assert!(level.entity_velocity(pig).unwrap().x > 0.0);
