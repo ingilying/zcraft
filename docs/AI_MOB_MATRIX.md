@@ -57,7 +57,7 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 | `panda` | [Panda](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/panda/Panda.java) | 通用 | 性格、竹子条件、翻滚与喷嚏 | 待核 |
 | `polar_bear` | [PolarBear](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/polarbear/PolarBear.java) | 通用 | 护幼、警告站立与攻击距离 | 待核 |
 | `bee` | [Bee](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/bee/Bee.java) | 通用 | 花源、授粉、返巢受阻、蜇刺后状态 | 待核 |
-| `bat` | [Bat](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ambient/Bat.java) | 枚举 | 倒挂、惊醒与飞行避障 | 待核 |
+| `bat` | [Bat](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ambient/Bat.java) | 枚举 | 倒挂、惊醒与飞行避障 | [专服对照](../tests/phase6_smoke.rs#L13201)、[视线与读档](../tests/phase6_smoke.rs#L13250)、[碰撞与压力板](../tests/phase6_smoke.rs#L13291)、[重新倒挂与迟加入](../tests/phase6_smoke.rs#L13329) |
 | `horse` | [Horse](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/Horse.java) | 通用 | 驯服、甩下骑手与亲子跟随 | 待核 |
 | `donkey` | [Donkey](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/Donkey.java) | 通用 | 驯服、负箱后移动与杂交 | 待核 |
 | `mule` | [Mule](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/Mule.java) | 通用 | 骑乘、跟随与繁殖限制 | 待核 |
