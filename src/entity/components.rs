@@ -580,6 +580,15 @@ pub(crate) enum Retaliation {
     Alert,
 }
 
+/// Paper `MeleeAttackGoal` / `ZombieAttackGoal` per-instance runtime state.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct MeleeGoalState {
+    pub pathed_target: Option<Vec3>,
+    pub repath_ticks: u16,
+    pub last_can_use_check: Option<u64>,
+    pub path_initialized: bool,
+}
+
 /// Layer 2 combat target, retaliation memory, and anger timer present on every mob entity.
 #[derive(Debug, Clone, Default)]
 pub struct MobCombatTarget {
@@ -593,6 +602,7 @@ pub struct MobCombatTarget {
     pub(crate) retaliation_must_reach: bool,
     /// PhantomAttackPlayerTargetGoal.nextScanTick, initialized on first canUse.
     pub(crate) phantom_scan_delay: Option<u8>,
+    pub(crate) melee: MeleeGoalState,
     pub target_entity: Option<EntityId>,
     /// HurtByTargetGoal's attacker memory, ahead of nearest-target goals.
     pub hurt_by_target: Option<EntityId>,

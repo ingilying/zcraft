@@ -1,0 +1,35 @@
+reach 1.42 0.0 0.6 true
+reach 1.428 0.0 0.6 true
+reach 1.429 0.0 0.6 false
+reach 1.828 0.0 1.4 true
+reach 1.829 0.0 1.4 false
+reach 0.5 1.94 0.6 true
+reach 0.5 1.96 0.6 false
+cooldown true false true
+tick 1 false 1 1
+tick 2 false 1 1
+tick 3 false 1 1
+tick 4 false 1 1
+tick 5 false 1 1
+tick 6 false 1 1
+tick 7 false 1 1
+tick 8 false 1 1
+tick 9 false 1 1
+tick 10 false 1 1
+tick 11 false 1 1
+tick 12 true 1 1
+tick 13 true 1 1
+tick 14 true 1 1
+tick 15 true 1 1
+tick 16 true 1 1
+tick 17 true 1 1
+tick 18 true 1 1
+tick 19 true 1 1
+tick 20 true 1 1
+tick 21 false 2 2
+tick 22 false 2 2
+stop false
+repath 10 true 4 1.2
+repath 17 true 9 1.2
+repath 33 true 14 1.2
+repath 10 false 19 1.2

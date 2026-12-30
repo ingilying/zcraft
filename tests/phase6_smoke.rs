@@ -91,6 +91,16 @@ async fn tick_until_target(level: &mut ServerLevel, mob: i32, target: i32) {
     );
 }
 
+async fn tick_until_goal(level: &mut ServerLevel, mob: i32, goal: MobGoal) {
+    for _ in 0..24 {
+        if level.mob_is_goal_running(mob, goal) {
+            return;
+        }
+        level.tick().await;
+    }
+    panic!("mob {mob} never started goal {goal:?}");
+}
+
 async fn tick_until_no_target(level: &mut ServerLevel, mob: i32) {
     for _ in 0..ACQUIRE_TICK_BOUND {
         if level.mob_target(mob) == Some(None) {
@@ -227,6 +237,7 @@ async fn zombie_routes_around_glass_collision() {
         Some(Some(1)),
         "retaliation ignores sight"
     );
+    tick_until_goal(&mut level, zombie, MobGoal::MeleeChase).await;
     let path = level.mob_path(zombie).unwrap();
     assert!(!path.is_empty());
     assert!(
@@ -692,6 +703,7 @@ async fn target_selector_retains_equal_priority_and_invalidates_before_attacking
     level.set_entity_active(villager, false);
     level.tick().await;
     assert_eq!(level.mob_target(zombie), Some(Some(golem)));
+    tick_until_goal(&mut level, zombie, MobGoal::MeleeChase).await;
     assert!(level.mob_is_goal_running(zombie, MobGoal::MeleeChase));
     level.remove_entity(golem);
     tick_until_target_dropped(&mut level, zombie, golem).await;
@@ -1477,10 +1489,11 @@ async fn path_budget_spreads_bursts_without_stopping_combat_or_active_paths() {
         })
         .collect();
     // Acquire the player first (the Paper randomInterval gate delays acquisition),
-    // without spending the per-tick path search budget.
+    // and let MeleeAttackGoal's 20-tick canUse cooldown expire so all three queue paths.
     level.ai_budget.max_path_searches = 0;
     for &zombie in &zombies {
         tick_until_target(&mut level, zombie, 1).await;
+        tick_until_goal(&mut level, zombie, MobGoal::MeleeChase).await;
     }
     level.ai_budget.max_path_searches = 1;
     for started in 1..=3 {
@@ -1502,6 +1515,9 @@ async fn path_budget_spreads_bursts_without_stopping_combat_or_active_paths() {
             started
         );
     }
+    // Move the target >= 1 block so Paper's MeleeAttackGoal repath gate triggers
+    // for all three chasing zombies while the path budget is exhausted.
+    level.set_entity_transform(1, Vec3::new(14.0, -48.0, 8.5), None, None, true);
     level.ai_budget.max_path_searches = 0;
     let creeper = level
         .spawn_mob(MobKind::Creeper, Vec3::new(13.5, -48.0, 8.5))
@@ -1772,6 +1788,7 @@ async fn zombie_tracks_across_cells_and_uses_full_range_after_acquisition() {
     assert_eq!(level.mob_target(zombie), Some(None));
     level.with_player_mut(1, |p| p.sneaking = false).unwrap();
     tick_until_target(&mut level, zombie, 1).await;
+    tick_until_goal(&mut level, zombie, MobGoal::MeleeChase).await;
     // Paper `PathFinder.findPath` checks `neighbor.walkedDistance < maxPathLength` (35.0):
     // from x=31 to x=66 (exact distance 35.0), the initial partial path reaches x=65 (34 blocks)
     // and completes to x=66 once the zombie closes inside 35 blocks.
@@ -2987,12 +3004,7 @@ async fn dynamic_goal_removal_stops_once_and_clears_residual_inputs() {
         assert!(!level.mob_is_goal_running(zombie, MobGoal::MeleeChase));
     }
     assert!(level.restore_mob_goals(zombie));
-    for _ in 0..4 {
-        level.tick().await;
-        if level.mob_is_goal_running(zombie, MobGoal::MeleeChase) {
-            break;
-        }
-    }
+    tick_until_goal(&mut level, zombie, MobGoal::MeleeChase).await;
     assert!(level.mob_is_goal_running(zombie, MobGoal::MeleeChase));
     level.remove_entity(zombie);
 
@@ -4997,6 +5009,8 @@ async fn ai_budget_drops_stale_queued_requests_on_target_invalidation_and_switch
     level.ai_budget.max_path_searches = 0;
     tick_until_target(&mut level, z_invalidated, 1).await;
     tick_until_target(&mut level, z_switched, 1).await;
+    tick_until_goal(&mut level, z_invalidated, MobGoal::MeleeChase).await;
+    tick_until_goal(&mut level, z_switched, MobGoal::MeleeChase).await;
     level.tick().await;
     assert_eq!(level.ai_work().paths_deferred, 2);
 
@@ -5022,9 +5036,7 @@ async fn ai_budget_drops_stale_queued_requests_on_target_invalidation_and_switch
     // Open budget to 1 and confirm `z_switched` cleanly paths to the new villager target.
     level.ai_budget.max_path_searches = 1;
     tick_until_target(&mut level, z_switched, villager).await;
-    for _ in 0..4 {
-        level.tick().await;
-    }
+    tick_until_goal(&mut level, z_switched, MobGoal::MeleeChase).await;
     let path = level.mob_path(z_switched).unwrap();
     assert!(
         !path.is_empty() && path.last().unwrap().z >= 9,
@@ -5121,8 +5133,10 @@ async fn ai_budget_prevents_cross_dimension_starvation_between_overworld_and_net
     level.ai_budget.max_path_searches = 0;
     for &z in &ow_zombies {
         tick_until_target(&mut level, z, 1).await;
+        tick_until_goal(&mut level, z, MobGoal::MeleeChase).await;
     }
     tick_until_target(&mut level, nether_zombie, 2).await;
+    tick_until_goal(&mut level, nether_zombie, MobGoal::MeleeChase).await;
     level.tick().await;
     assert_eq!(level.ai_work().paths_deferred, 13);
 
@@ -7067,4 +7081,74 @@ async fn a4_flee_sun_and_restrict_sun_respect_light_helmet_and_thunder() {
     }
     assert!(level.mob_is_goal_running(skeleton, MobGoal::FleeSun));
     assert!(!level.mob_path(skeleton).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a4_melee_attack_enforces_aabb_reach_cooldown_and_zombie_arm_raising() {
+    let (mut level, mut rx) = zombie_scene("Fighter").await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.ai_budget.max_path_searches = 0;
+
+    // 1. Wide hitbox reach: zombie at x=5.0 reaches iron golem (width 1.4) at x=6.75 (dx=1.75 <= 1.828),
+    // even though center-to-center distance > 1.5 blocks.
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(12.5, -48.0, 8.5), None, None, true);
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(5.0, -48.0, 8.5))
+        .unwrap();
+    let golem = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(6.75, -48.0, 8.5))
+        .unwrap();
+    level.set_mob_no_ai(golem, true);
+    let start_hp = level.entity_health(golem).unwrap();
+    for _ in 0..40 {
+        level.tick().await;
+        if level.entity_health(golem).unwrap() < start_hp {
+            break;
+        }
+    }
+    assert!(
+        level.entity_health(golem).unwrap() < start_hp,
+        "zombie should hit wide iron golem via AABB attack reach"
+    );
+    // Right after hitting, ticksUntilNextAttack=20 >= 10 -> ZombieAttackGoal lowers arms.
+    assert_eq!(level.mob_is_aggressive(zombie), Some(false));
+    level.remove_entity(golem);
+    level.remove_entity(zombie);
+
+    // 2. Vertical separation: player 2.0 blocks above zombie is outside attack bounding box (no vertical inflation).
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(8.5, -46.0, 8.5), None, None, true);
+    let under = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(8.5, -48.0, 8.5))
+        .unwrap();
+    let hp_before = level.entity_health(1).unwrap();
+    for _ in 0..30 {
+        level.tick().await;
+    }
+    assert_eq!(level.entity_health(1).unwrap(), hp_before);
+    level.remove_entity(under);
+
+    // 3. Creeper MeleeAttackGoal sets aggressive without dealing direct melee damage.
+    level.set_entity_transform(1, Vec3::new(10.5, -48.0, 8.5), None, None, true);
+    let creeper = level
+        .spawn_mob(MobKind::Creeper, Vec3::new(6.5, -48.0, 8.5))
+        .unwrap();
+    level.remove_mob_goal(creeper, MobGoal::CreeperSwell);
+    for _ in 0..30 {
+        level.tick().await;
+        if level.mob_is_goal_running(creeper, MobGoal::MeleeChase) {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(creeper, MobGoal::MeleeChase));
+    assert_eq!(level.mob_is_aggressive(creeper), Some(true));
+    assert_eq!(level.entity_health(1).unwrap(), hp_before);
+    let _ = rx.try_recv();
 }

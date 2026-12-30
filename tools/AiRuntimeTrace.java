@@ -16,7 +16,9 @@ import net.minecraft.world.entity.ai.control.LookControl;
 import net.minecraft.world.entity.ai.goal.AvoidEntityGoal;
 import net.minecraft.world.entity.ai.goal.FleeSunGoal;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
+import net.minecraft.world.entity.ai.goal.MeleeAttackGoal;
 import net.minecraft.world.entity.ai.goal.RestrictSunGoal;
+import net.minecraft.world.entity.ai.goal.ZombieAttackGoal;
 import net.minecraft.world.entity.ai.goal.BreedGoal;
 import net.minecraft.world.entity.ai.goal.TemptGoal;
 import net.minecraft.world.entity.ai.goal.SpearUseGoal;
@@ -645,6 +647,123 @@ public class AiRuntimeTrace {
         return lines.toString();
     }
 
+    static class MeleeLevel extends Meadow {
+        long gameTime;
+        public long getGameTime() { return gameTime; }
+    }
+
+    static class MeleeNavigation extends AvoidNavigation {
+        boolean moveOk = true;
+        int moveCalls;
+        public boolean moveTo(Entity target, int accuracy, double speed) {
+            moveCalls++;
+            this.speed = speed;
+            this.done = !moveOk;
+            return moveOk;
+        }
+        public Path createPath(Entity target, int accuracy) {
+            return createPath(target.blockPosition(), accuracy);
+        }
+    }
+
+    static class MeleeZombie extends Zombie {
+        MeleeZombie() { super(null); }
+        MeleeNavigation nav;
+        LookControl looks;
+        Sensing sight;
+        RandomSource rng;
+        LivingEntity foe;
+        boolean aggro;
+        int swings;
+        int hits;
+        public GroundPathNavigation getNavigation() { return nav; }
+        public LookControl getLookControl() { return looks; }
+        public Sensing getSensing() { return sight; }
+        public RandomSource getRandom() { return rng; }
+        public LivingEntity getTarget() { return foe; }
+        public void setAggressive(boolean value) { aggro = value; }
+        public net.minecraft.world.item.ItemStack getActiveItem() { return net.minecraft.world.item.ItemStack.EMPTY; }
+        public void swingForAttack(net.minecraft.world.InteractionHand hand) { swings++; }
+        public boolean doHurtTarget(ServerLevel level, Entity target) { hits++; return true; }
+    }
+
+    static String melee() throws Exception {
+        var level = fixture(MeleeLevel.class);
+        var zombie = fixture(MeleeZombie.class);
+        var target = fixture(Threat.class);
+        target.alive = true;
+        var nav = fixture(MeleeNavigation.class);
+        nav.allowPath = true;
+        nav.moveOk = true;
+        zombie.nav = nav;
+        zombie.looks = new LookControl(zombie);
+        zombie.sight = new Sensing(zombie) {
+            public boolean hasLineOfSight(Entity e) { return true; }
+        };
+        set(PathNavigation.class, nav, "level", level);
+        set(Entity.class, zombie, "level", level);
+        set(Entity.class, target, "level", level);
+        var origin = new Vec3(0.5, 0, 0.5);
+        set(Entity.class, zombie, "position", origin);
+        set(Entity.class, zombie, "bb", EntityDimensions.scalable(0.6f, 1.95f).makeBoundingBox(origin));
+        var lines = new StringBuilder();
+        // 1. Mob.isWithinMeleeAttackRange boundary checks (0.6 player & 1.4 iron golem & vertical).
+        for (double[] c : new double[][]{
+            {1.42, 0, 0.6, 1.8},
+            {1.428, 0, 0.6, 1.8},
+            {1.429, 0, 0.6, 1.8},
+            {1.828, 0, 1.4, 2.7},
+            {1.829, 0, 1.4, 2.7},
+            {0.5, 1.94, 0.6, 1.8},
+            {0.5, 1.96, 0.6, 1.8},
+        }) {
+            var tp = new Vec3(0.5 + c[0], c[1], 0.5);
+            set(Entity.class, target, "position", tp);
+            set(Entity.class, target, "bb", EntityDimensions.scalable((float) c[2], (float) c[3]).makeBoundingBox(tp));
+            lines.append("reach " + c[0] + " " + c[1] + " " + c[2] + " " + zombie.isWithinMeleeAttackRange(target) + "\n");
+        }
+        // 2. MeleeAttackGoal 20-tick canUse cooldown & repath delay tiers.
+        var tpClose = new Vec3(1.5, 0, 0.5);
+        set(Entity.class, target, "position", tpClose);
+        set(Entity.class, target, "blockPosition", BlockPos.containing(tpClose));
+        set(Entity.class, target, "bb", EntityDimensions.scalable(0.6f, 1.8f).makeBoundingBox(tpClose));
+        zombie.foe = target;
+        var goal = new ZombieAttackGoal(zombie, 1.0, false);
+        level.gameTime = 20;
+        boolean u20 = goal.canUse();
+        level.gameTime = 39;
+        boolean u39 = goal.canUse();
+        level.gameTime = 40;
+        boolean u40 = goal.canUse();
+        lines.append("cooldown " + u20 + " " + u39 + " " + u40 + "\n");
+        // 3. ZombieAttackGoal raiseArmTicks & attack cooldown over 22 ticks.
+        zombie.rng = RandomSource.create(42);
+        zombie.swings = 0;
+        zombie.hits = 0;
+        goal.start();
+        for (int t = 1; t <= 22; t++) {
+            goal.tick();
+            lines.append("tick " + t + " " + zombie.aggro + " " + zombie.swings + " " + zombie.hits + "\n");
+        }
+        goal.stop();
+        lines.append("stop " + zombie.aggro + "\n");
+        // 4. Repath delay calculation across distance tiers & failed path.
+        var repathField = MeleeAttackGoal.class.getDeclaredField("ticksUntilNextPathRecalculation");
+        repathField.setAccessible(true);
+        for (double[] tier : new double[][]{{10, 1}, {17, 1}, {33, 1}, {10, 0}}) {
+            var g = new MeleeAttackGoal(zombie, 1.2, false);
+            var tp = new Vec3(0.5 + tier[0], 0, 0.5);
+            set(Entity.class, target, "position", tp);
+            set(Entity.class, target, "bb", EntityDimensions.scalable(0.6f, 1.8f).makeBoundingBox(tp));
+            zombie.rng = RandomSource.create(73);
+            nav.moveOk = tier[1] > 0;
+            g.start();
+            g.tick();
+            lines.append("repath " + (int) tier[0] + " " + nav.moveOk + " " + repathField.getInt(g) + " " + nav.speed + "\n");
+        }
+        return lines.toString();
+    }
+
     static String grazing() throws Exception {
         var pasture = fixture(Pasture.class);
         var mob = fixture(Grazer.class);
@@ -912,6 +1031,7 @@ public class AiRuntimeTrace {
         Files.writeString(dir.resolve("strolling.txt"), strolling());
         Files.writeString(dir.resolve("avoidance.txt"), avoidance());
         Files.writeString(dir.resolve("sunlight.txt"), sunlight());
+        Files.writeString(dir.resolve("melee.txt"), melee());
         Files.writeString(dir.resolve("terrain.txt"), lines);
     }
 }

@@ -1242,6 +1242,19 @@ impl ServerLevel {
         })
     }
 
+    fn mob_vehicle_box(&self, mob_id: EntityId) -> Option<crate::core::Aabb> {
+        for (ident, mount, tf, collider) in self
+            .entities
+            .query::<(&EntityIdentity, &MobMount, &Transform, &Collider)>()
+            .iter()
+        {
+            if mount.passenger_id == Some(mob_id) && ident.id != mob_id {
+                return Some(collider.bounding_box(tf.position));
+            }
+        }
+        None
+    }
+
     fn has_sun_protection(&self, id: EntityId) -> bool {
         self.entities
             .get_comp::<crate::entity::components::HeadEquipment>(id)
@@ -1631,6 +1644,35 @@ impl ServerLevel {
                         parent.is_some() && (!running || previous_parent == parent)
                     }
                     MobGoal::CreeperSwell => inputs.can_swell,
+                    MobGoal::MeleeChase if is_a4_melee(kind) => {
+                        if running {
+                            if !inputs.has_target || inputs.is_sitting {
+                                return false;
+                            }
+                            let path_initialized = self
+                                .entities
+                                .get_comp::<MobCombatTarget>(id)
+                                .is_some_and(|c| c.melee.path_initialized);
+                            if !path_initialized {
+                                return true;
+                            }
+                            return self
+                                .entities
+                                .get_comp::<MobNavigation>(id)
+                                .is_some_and(|nav| !nav.is_done() || nav.delayed_recompute);
+                        }
+                        if let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(id)
+                        {
+                            if !melee_can_use_cooldown_ready(
+                                self.current_tick,
+                                combat.melee.last_can_use_check,
+                            ) {
+                                return false;
+                            }
+                            combat.melee.last_can_use_check = Some(self.current_tick);
+                        }
+                        inputs.has_target && !inputs.is_sitting
+                    }
                     MobGoal::MeleeChase => inputs.has_target && !inputs.is_sitting,
                     MobGoal::RangedBow => {
                         inputs.has_target
@@ -1757,6 +1799,8 @@ impl ServerLevel {
             let mut stopped_breed = false;
             let mut started_breed = false;
             let mut stopped_ranged = false;
+            let mut started_melee = false;
+            let mut stopped_melee = false;
             let changes = core.goal_selector.update_traced(
                 definitions,
                 |d| evaluate(d, false),
@@ -1773,13 +1817,30 @@ impl ServerLevel {
                         match goal {
                             MobGoal::Breed => stopped_breed = true,
                             MobGoal::RangedBow => stopped_ranged = true,
+                            MobGoal::MeleeChase => stopped_melee = true,
                             _ => {}
                         }
                     } else if goal == MobGoal::Breed {
                         started_breed = true;
+                    } else if goal == MobGoal::MeleeChase {
+                        started_melee = true;
                     }
                 },
             );
+            if started_melee && is_a4_melee(kind) {
+                core.attack_cooldown = 0;
+                core.attack_goal_ticks = 0;
+                if let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(id) {
+                    combat.melee.repath_ticks = 0;
+                    combat.melee.path_initialized = false;
+                }
+            }
+            if stopped_melee && is_a4_melee(kind) {
+                core.attack_goal_ticks = 0;
+                if let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(id) {
+                    combat.melee.path_initialized = false;
+                }
+            }
             if changes.stopped.iter().any(|slot| {
                 definitions
                     .iter()
@@ -2103,6 +2164,7 @@ impl ServerLevel {
         );
 
         let mut melee_attacks = Vec::new();
+        let mut melee_swings: Vec<(String, EntityId)> = Vec::new();
         let mut beam_attacks = Vec::new();
         let mut explosions: Vec<(String, EntityId, Vec3, f32)> = Vec::new();
         let mut ranged_shots: Vec<(String, EntityId, Vec3, Vec3, ProjectileKind)> = Vec::new();
@@ -2181,7 +2243,13 @@ impl ServerLevel {
                     continue;
                 };
                 nav.repath_cooldown = nav.repath_cooldown.saturating_sub(1);
-                core.attack_cooldown = core.attack_cooldown.saturating_sub(1);
+                if !is_a4_melee(core.mob_kind)
+                    || !core
+                        .goal_selector
+                        .is_running_in(mob_goal_definitions(core.mob_kind), MobGoal::MeleeChase)
+                {
+                    core.attack_cooldown = core.attack_cooldown.saturating_sub(1);
+                }
                 if let Some(ranged) = ranged {
                     ranged.ranged_cooldown = ranged.ranged_cooldown.saturating_sub(1);
                 }
@@ -3053,6 +3121,190 @@ impl ServerLevel {
                     } else if handled_ranged {
                         skip_navigation = true;
                     } else if !using_spear
+                        && combat_goal == Some(MobGoal::MeleeChase)
+                        && is_a4_melee(mob_kind)
+                    {
+                        nav_speed_modifier = melee_speed(mob_kind);
+                        let has_los = sensing.has_line_of_sight(target_id, || {
+                            mob_has_line_of_sight_cached(
+                                dim_cache.for_dim(&dim_id),
+                                eye,
+                                target_eye,
+                            )
+                        });
+                        let (initial_path, tick_repath) = if let Some(combat) =
+                            self.entities
+                                .query_handle_mut::<&mut MobCombatTarget>(mob_handle)
+                        {
+                            combat.melee.repath_ticks = combat.melee.repath_ticks.saturating_sub(1);
+                            let tick_repath = has_los
+                                && combat.melee.repath_ticks == 0
+                                && (combat.melee.pathed_target.is_none()
+                                    || combat
+                                        .melee
+                                        .pathed_target
+                                        .is_some_and(|p| target_pos.distance_squared(p) >= 1.0)
+                                    || target_random.next_f32() < 0.05);
+                            (!combat.melee.path_initialized, tick_repath)
+                        } else {
+                            (false, false)
+                        };
+                        let delayed_due = self
+                            .entities
+                            .query_handle::<&MobNavigation>(mob_handle)
+                            .get()
+                            .ok()
+                            .is_some_and(|nav| {
+                                nav.delayed_recompute
+                                    && self.current_tick
+                                        >= nav.last_recompute_tick.saturating_add(20)
+                            });
+                        if initial_path || tick_repath || delayed_due {
+                            if !nav_eval.path_queue.admit(
+                                mob_handle,
+                                &dim_id,
+                                RequestKey::Chase(target_id),
+                            ) {
+                                if let Some(nav) = self
+                                    .entities
+                                    .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                                {
+                                    nav.delayed_recompute = true;
+                                }
+                            } else {
+                                let goal_block = navigation_node(target_pos, nav_kind);
+                                let max_fall = self
+                                    .entities
+                                    .query_handle::<&LivingStats>(mob_handle)
+                                    .get()
+                                    .ok()
+                                    .map(|living| {
+                                        max_mob_fall_distance(
+                                            mob_kind,
+                                            living.health,
+                                            living.max_health,
+                                            self.level_data.difficulty,
+                                            true,
+                                        )
+                                    })
+                                    .unwrap_or(3);
+                                let sea_level =
+                                    self.dimensions.get(&dim_id).map_or(63, |d| d.sea_level);
+                                let avoid_sun = if mob_kind == MobKind::Skeleton {
+                                    action_state.restrict_sun
+                                } else {
+                                    mob_avoids_sun(mob_kind) && bright
+                                };
+                                let cache = dim_cache.for_dim(&dim_id);
+                                let in_water = crate::entity::physics::body_fluid(
+                                    collider.bounding_box(mob_pos),
+                                    |p| cache.get_block(p),
+                                )
+                                .water();
+                                let mut eval_cfg = PathEvalConfig::new(
+                                    mob_kind,
+                                    collider,
+                                    mob_pos,
+                                    on_ground,
+                                    in_water,
+                                    follow_range,
+                                    max_fall,
+                                    sea_level,
+                                    avoid_sun,
+                                    0,
+                                );
+                                if mob_kind == MobKind::Zombie {
+                                    eval_cfg.can_open_doors =
+                                        self.zombie_can_plan_doors(mob_id, &dim_id);
+                                }
+                                let path_start = self.profile.start_path();
+                                let path = create_mob_path(cache, eval_cfg, goal_block, nav_eval);
+                                self.profile.end_path(path_start);
+                                let path_ok = path.is_some();
+                                if let Some(paper_path) = path
+                                    && let Some(nav) = self
+                                        .entities
+                                        .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                                {
+                                    let skip_first = usize::from(
+                                        paper_path.nodes.len() > 1
+                                            || paper_path.nodes.first().is_some_and(|n| {
+                                                n.pos == navigation_node(mob_pos, nav_kind)
+                                                    || n.pos == mob_pos.block_pos()
+                                            }),
+                                    );
+                                    nav.path.clear();
+                                    nav.path_types.clear();
+                                    for node in paper_path.nodes.iter().skip(skip_first) {
+                                        nav.path.push(node.pos);
+                                        nav.path_types.push(node.path_type);
+                                    }
+                                    nav.path_index = 0;
+                                    nav.target_pos = Some(paper_path.target);
+                                    nav.path_reached = paper_path.reached;
+                                    nav.delayed_recompute = false;
+                                    nav.last_recompute_tick = self.current_tick;
+                                    nav.pathfind_failures = 0;
+                                    nav.last_failure_tick = 0;
+                                } else if let Some(nav) = self
+                                    .entities
+                                    .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                                {
+                                    nav.path.clear();
+                                    nav.path_types.clear();
+                                    nav.path_index = 0;
+                                    nav.path_reached = false;
+                                    nav.delayed_recompute = false;
+                                    nav.last_recompute_tick = self.current_tick;
+                                    nav.pathfind_failures = nav.pathfind_failures.saturating_add(1);
+                                    nav.last_failure_tick = self.current_tick;
+                                    nav.reset_navigation_progress();
+                                }
+                                if let Some(combat) = self
+                                    .entities
+                                    .query_handle_mut::<&mut MobCombatTarget>(mob_handle)
+                                {
+                                    combat.melee.path_initialized = true;
+                                    if tick_repath {
+                                        combat.melee.pathed_target = Some(target_pos);
+                                        combat.melee.repath_ticks = melee_repath_delay(
+                                            &mut target_random,
+                                            mob_pos.distance_squared(target_pos),
+                                            path_ok,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        let target_box = self
+                            .entities
+                            .get_comp::<Collider>(target_id)
+                            .map(|c| c.bounding_box(target_pos));
+                        let mount_box = self.mob_vehicle_box(mob_id);
+                        let in_range = target_box.is_some_and(|tb| {
+                            is_within_melee_attack_range(
+                                collider.bounding_box(mob_pos),
+                                mount_box,
+                                tb,
+                            )
+                        });
+                        if let Some(core) =
+                            self.entities.query_handle_mut::<&mut MobCore>(mob_handle)
+                        {
+                            core.attack_cooldown = core.attack_cooldown.saturating_sub(1);
+                            if core.attack_cooldown == 0 && in_range && has_los {
+                                core.attack_cooldown = 20;
+                                melee_swings.push((dim_id.clone(), mob_id));
+                                if mob_kind.attack_damage() > 0.0 {
+                                    melee_attacks.push((
+                                        mob_id,
+                                        target_id,
+                                        mob_kind.attack_damage(),
+                                    ));
+                                }
+                            }
+                        }
+                    } else if !using_spear
                         && mob_pos.distance_squared(target_pos) <= 2.25
                         && mob_kind.attack_damage() > 0.0
                         && (mob_kind != MobKind::Skeleton || !skeleton_uses_bow)
@@ -3793,6 +4045,7 @@ impl ServerLevel {
                     | crate::entity::MobKind::Drowned
                     | crate::entity::MobKind::Skeleton
                     | crate::entity::MobKind::WitherSkeleton
+                    | crate::entity::MobKind::Creeper
             ) && let Some(core) = self.entities.query_handle_mut::<&mut MobCore>(mob_handle)
             {
                 core.attack_goal_ticks = if combat_goal.is_some() {
@@ -3805,7 +4058,11 @@ impl ServerLevel {
                     | crate::entity::MobKind::ZombieVillager
                     | crate::entity::MobKind::Drowned => {
                         combat_goal == Some(MobGoal::SpearUse)
-                            || (core.attack_goal_ticks >= 5 && core.attack_cooldown < 10)
+                            || (combat_goal == Some(MobGoal::MeleeChase)
+                                && zombie_is_aggressive(
+                                    core.attack_goal_ticks,
+                                    core.attack_cooldown,
+                                ))
                     }
                     _ => combat_goal.is_some(),
                 };
@@ -4215,6 +4472,17 @@ impl ServerLevel {
                 -1,
                 64.0 * 64.0,
                 OutboundPacket::new(ids::PLAY_CB_LEVEL_PARTICLES, body),
+            );
+        }
+        for (dim, mob_id) in melee_swings {
+            self.broadcast_to_observers(
+                &dim,
+                mob_id,
+                false,
+                OutboundPacket::new(
+                    ids::PLAY_CB_ANIMATE,
+                    crate::protocol::packets::encode_animate(mob_id, 0),
+                ),
             );
         }
         for (mob_id, target_id, dmg) in melee_attacks {
@@ -6189,6 +6457,75 @@ mod navigation_tests {
         assert_eq!(select(MobKind::Skeleton, &[2, 1]), 4);
     }
 
+    #[test]
+    fn melee_replays_patched_paper() {
+        let zombie_box = Collider::new(0.3, 1.95).bounding_box(Vec3::new(0.5, 0.0, 0.5));
+        let mut ticks_until_attack = 0_u16;
+        let mut raise_arm_ticks = 0_u8;
+        let mut swings = 0_u32;
+        let mut hits = 0_u32;
+        for row in include_str!("../../../tests/fixtures/ai/melee.txt").lines() {
+            let v: Vec<_> = row.split_whitespace().collect();
+            match v[0] {
+                "reach" => {
+                    let dx: f64 = v[1].parse().unwrap();
+                    let dy: f64 = v[2].parse().unwrap();
+                    let width: f64 = v[3].parse().unwrap();
+                    let height = if width > 1.0 { 2.7 } else { 1.8 };
+                    let target_box = Collider::new(width * 0.5, height).bounding_box(Vec3::new(
+                        0.5 + dx,
+                        dy,
+                        0.5,
+                    ));
+                    let expected: bool = v[4].parse().unwrap();
+                    assert_eq!(
+                        is_within_melee_attack_range(zombie_box, None, target_box),
+                        expected,
+                        "{row}"
+                    );
+                }
+                "cooldown" => {
+                    let mut last = Some(0_u64);
+                    let u20 = melee_can_use_cooldown_ready(20, last);
+                    if u20 {
+                        last = Some(20);
+                    }
+                    let u39 = melee_can_use_cooldown_ready(39, last);
+                    let u40 = melee_can_use_cooldown_ready(40, last);
+                    assert_eq!(u20, v[1].parse::<bool>().unwrap(), "{row}");
+                    assert_eq!(u39, v[2].parse::<bool>().unwrap(), "{row}");
+                    assert_eq!(u40, v[3].parse::<bool>().unwrap(), "{row}");
+                }
+                "tick" => {
+                    ticks_until_attack = ticks_until_attack.saturating_sub(1);
+                    if ticks_until_attack == 0 {
+                        ticks_until_attack = 20;
+                        swings += 1;
+                        hits += 1;
+                    }
+                    raise_arm_ticks = raise_arm_ticks.saturating_add(1);
+                    let aggro = zombie_is_aggressive(raise_arm_ticks, ticks_until_attack);
+                    assert_eq!(aggro, v[2].parse::<bool>().unwrap(), "{row}");
+                    assert_eq!(swings, v[3].parse::<u32>().unwrap(), "{row}");
+                    assert_eq!(hits, v[4].parse::<u32>().unwrap(), "{row}");
+                }
+                "repath" => {
+                    let dist: f64 = v[1].parse().unwrap();
+                    let path_ok: bool = v[2].parse().unwrap();
+                    let mut rng = LegacyRandomSource::new(73);
+                    let delay = melee_repath_delay(&mut rng, dist * dist, path_ok);
+                    assert_eq!(delay, v[3].parse::<u16>().unwrap(), "{row}");
+                    assert_eq!(
+                        melee_speed(MobKind::Skeleton),
+                        v[4].parse::<f64>().unwrap(),
+                        "{row}"
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
     #[tokio::test]
     async fn sunlight_replays_patched_paper() {
         let chunks = Arc::new(ChunkManager::in_memory(Arc::new(
@@ -6896,6 +7233,77 @@ impl ServerLevel {
             }
         }
     }
+}
+
+fn is_a4_melee(kind: MobKind) -> bool {
+    matches!(kind, MobKind::Creeper | MobKind::Skeleton | MobKind::Zombie)
+}
+
+fn melee_attack_reach() -> f64 {
+    f64::from(2.04_f32).sqrt() - f64::from(0.6_f32)
+}
+
+fn attack_bounding_box(
+    mob_box: crate::core::Aabb,
+    mount_box: Option<crate::core::Aabb>,
+    expansion: f64,
+) -> crate::core::Aabb {
+    let base = if let Some(mount) = mount_box {
+        crate::core::Aabb {
+            min_x: mob_box.min_x.min(mount.min_x),
+            min_y: mob_box.min_y,
+            min_z: mob_box.min_z.min(mount.min_z),
+            max_x: mob_box.max_x.max(mount.max_x),
+            max_y: mob_box.max_y,
+            max_z: mob_box.max_z.max(mount.max_z),
+        }
+    } else {
+        mob_box
+    };
+    crate::core::Aabb {
+        min_x: base.min_x - expansion,
+        min_y: base.min_y,
+        min_z: base.min_z - expansion,
+        max_x: base.max_x + expansion,
+        max_y: base.max_y,
+        max_z: base.max_z + expansion,
+    }
+}
+
+fn is_within_melee_attack_range(
+    mob_box: crate::core::Aabb,
+    mount_box: Option<crate::core::Aabb>,
+    target_box: crate::core::Aabb,
+) -> bool {
+    attack_bounding_box(mob_box, mount_box, melee_attack_reach()).intersects(&target_box)
+}
+
+fn melee_can_use_cooldown_ready(current_tick: u64, last_check: Option<u64>) -> bool {
+    last_check.is_none_or(|last| current_tick.saturating_sub(last) >= 20)
+}
+
+fn melee_speed(kind: MobKind) -> f64 {
+    match kind {
+        MobKind::Skeleton | MobKind::WitherSkeleton => 1.2,
+        _ => 1.0,
+    }
+}
+
+fn melee_repath_delay(rng: &mut LegacyRandomSource, dist_sq: f64, path_ok: bool) -> u16 {
+    let mut ticks = 4 + rng.next_u32_bounded(7) as u16;
+    if dist_sq > 1024.0 {
+        ticks += 10;
+    } else if dist_sq > 256.0 {
+        ticks += 5;
+    }
+    if !path_ok {
+        ticks += 15;
+    }
+    ticks
+}
+
+fn zombie_is_aggressive(raise_arm_ticks: u8, ticks_until_next_attack: u16) -> bool {
+    raise_arm_ticks >= 5 && ticks_until_next_attack < 10
 }
 
 fn avoid_sprints(distance_squared: f64) -> bool {
