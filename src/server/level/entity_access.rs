@@ -782,6 +782,7 @@ impl ServerLevel {
     pub fn set_mob_panic_ticks(&mut self, id: EntityId, ticks: u16) -> bool {
         if let Some(age) = self.entities.query_one_mut::<&mut Ageable>(id) {
             age.panic_ticks = ticks;
+            age.panic_damage_tick = None;
             true
         } else {
             false

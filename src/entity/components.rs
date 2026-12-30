@@ -656,7 +656,9 @@ pub struct Ageable {
     pub(crate) breed_checks: u8,
     /// Independent TemptGoal.calmDown counters, decremented only by canUse.
     pub(crate) tempt_cooldowns: [u8; 2],
+    /// Explicit panic override, independent of natural damage memory.
     pub panic_ticks: u16,
+    pub(crate) panic_damage_tick: Option<u64>,
 }
 
 /// Layer 2 taming state mounted on tameable mobs (`Wolf`, `Cat`).

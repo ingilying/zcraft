@@ -164,7 +164,6 @@ struct ActionGoalInputs<'a> {
     has_target: bool,
     holds_bow: bool,
     is_sitting: bool,
-    panic: bool,
     owner_distance: Option<f64>,
     can_float: bool,
     can_swell: bool,
@@ -186,6 +185,7 @@ struct ActionGoalState {
     creeper_swell: bool,
     escape: Option<(EntityId, BlockPos)>,
     combat_goal: Option<MobGoal>,
+    panic_start: Option<BlockPos>,
     idle_goal: Option<MobGoal>,
     idle_target: Option<(EntityId, Vec3)>,
 }
@@ -235,6 +235,46 @@ fn swell_in_reach(
     visible: impl FnOnce() -> bool,
 ) -> bool {
     alive && eligible && distance_squared <= 49. && visible()
+}
+
+fn panic_speed(kind: MobKind) -> f64 {
+    match kind {
+        MobKind::Cow | crate::entity::ai::MOOSHROOM => 2.,
+        MobKind::Sheep | MobKind::Pig => 1.25,
+        _ => 1.4,
+    }
+}
+
+fn panic_recent(last: Option<u64>, now: u64) -> bool {
+    last.is_some_and(|tick| now.saturating_sub(tick) <= 40)
+}
+
+// BlockPos.withinBoxByManhattanDistance(pos, 5, 1, 5) visits positive Z first.
+fn panic_water(origin: BlockPos, mut water: impl FnMut(BlockPos) -> bool) -> Option<BlockPos> {
+    for depth in 0i32..=11 {
+        let x = depth.min(5);
+        for dx in -x..=x {
+            let left = depth - dx.abs();
+            let y = left.min(1);
+            for dy in -y..=y {
+                let z = left - dy.abs();
+                if z > 5 {
+                    continue;
+                }
+                let p = origin.offset(dx, dy, z);
+                if water(p) {
+                    return Some(p);
+                }
+                if z != 0 {
+                    let p = origin.offset(dx, dy, -z);
+                    if water(p) {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn tempt_speed(kind: MobKind) -> f64 {
@@ -946,16 +986,22 @@ impl ServerLevel {
         pos: Vec3,
     ) -> Option<(EntityId, Vec3)> {
         let age = self.entities.get_comp::<Ageable>(id)?;
-        if age.love_ticks == 0 || age.is_baby || age.age_ticks != 0 || age.panic_ticks > 0 {
+        if age.love_ticks == 0 || age.is_baby || age.age_ticks != 0 {
             return None;
         }
-        let valid = |ident: &EntityIdentity, other: &Ageable, living: &LivingStats| {
-            ident.id != id
-                && ident.dimension == dim
-                && !other.is_baby
-                && other.age_ticks == 0
-                && available_mate(!living.dead, other.love_ticks > 0, other.panic_ticks > 0)
-        };
+        let valid =
+            |ident: &EntityIdentity, other: &Ageable, living: &LivingStats, core: &MobCore| {
+                ident.id != id
+                    && ident.dimension == dim
+                    && !other.is_baby
+                    && other.age_ticks == 0
+                    && available_mate(
+                        !living.dead,
+                        other.love_ticks > 0,
+                        core.goal_selector
+                            .is_running_in(mob_goal_definitions(kind), MobGoal::Panic),
+                    )
+            };
         // A running BreedGoal keeps its original mate even if another gets closer.
         if let Some(partner) = age.breed_partner {
             let mut query = self.entities.query_one::<(
@@ -966,7 +1012,7 @@ impl ServerLevel {
                 &MobCore,
             )>(partner);
             let (ident, tf, other, living, core) = query.get().ok()?;
-            return (core.mob_kind == kind && valid(ident, other, living))
+            return (core.mob_kind == kind && valid(ident, other, living, core))
                 .then_some((partner, tf.position));
         }
         self.entities
@@ -980,7 +1026,7 @@ impl ServerLevel {
             .iter()
             .filter(|(ident, tf, other, living, core)| {
                 core.mob_kind == kind
-                    && valid(ident, other, living)
+                    && valid(ident, other, living, core)
                     && pos.distance_squared(tf.position) <= 64.0
             })
             .map(|(ident, tf, _, _, _)| (ident.id, tf.position))
@@ -1396,6 +1442,7 @@ impl ServerLevel {
             let remaining = look.look_ticks;
             let stroll = Cell::new(None);
             let escape = Cell::new(None);
+            let panic_start = Cell::new(None);
             let no_action = core.no_action_ticks;
             let baby = age.as_ref().is_some_and(|a| a.is_baby);
             let evaluate = |def: &GoalDefinition<MobGoal>, running: bool| {
@@ -1529,7 +1576,54 @@ impl ServerLevel {
                             && (!matches!(kind, MobKind::Skeleton | MobKind::Illusioner)
                                 || inputs.holds_bow)
                     }
-                    MobGoal::Panic => !inputs.has_target && inputs.panic,
+                    MobGoal::Panic => {
+                        if running {
+                            return self.active_block_goal(id).is_some();
+                        }
+                        if !age.as_ref().is_some_and(|age| {
+                            age.panic_ticks > 0
+                                || panic_recent(age.panic_damage_tick, self.current_tick)
+                        }) {
+                            return false;
+                        }
+                        let Some(collider) = self.entities.get_comp::<Collider>(id) else {
+                            return false;
+                        };
+                        let mut cache =
+                            OwnedChunkReadCache::new(self.chunks_for_dimension(inputs.dim));
+                        let origin = inputs.pos.block_pos();
+                        let water = if self
+                            .entities
+                            .get_comp::<LivingStats>(id)
+                            .is_some_and(|s| s.fire_ticks > 0)
+                            && BlockCollisionTable::global()
+                                .boxes(cache.get_block(origin))
+                                .is_empty()
+                        {
+                            panic_water(origin, |p| {
+                                cache.is_loaded(p.chunk_pos())
+                                    && crate::entity::physics::is_water(cache.get_block(p))
+                            })
+                        } else {
+                            None
+                        };
+                        let goal = water.or_else(|| {
+                            random_ground(
+                                &mut cache,
+                                NavigationBody {
+                                    kind,
+                                    collider: *collider,
+                                },
+                                inputs.pos,
+                                &mut rng.borrow_mut(),
+                                5,
+                                4,
+                                false,
+                            )
+                        });
+                        panic_start.set(goal);
+                        goal.is_some()
+                    }
                     MobGoal::Breed => {
                         !inputs.has_target && partner.is_some() && (!running || checks < 60)
                     }
@@ -1651,6 +1745,7 @@ impl ServerLevel {
                             };
                         }
                     }
+                    MobGoal::Panic if started => state.panic_start = panic_start.get(),
                     MobGoal::AvoidEntity(_) if started => look.escape = escape.get(),
                     MobGoal::RandomStroll if farm_or_hostile => {
                         look.stroll = if started { stroll.get() } else { None };
@@ -1959,7 +2054,6 @@ impl ServerLevel {
                 owner_uuid,
                 leashed_to,
                 holds_bow,
-                panic_ticks,
                 stroll_ready,
                 mut active_waypoint,
                 previous_target,
@@ -2034,7 +2128,7 @@ impl ServerLevel {
                     }
                 }
                 let follow_range = core.follow_range;
-                let panic_ticks = if let Some(age) = age {
+                if let Some(age) = age {
                     age.panic_ticks = age.panic_ticks.saturating_sub(1);
                     age.love_ticks = age.love_ticks.saturating_sub(1);
                     if goals_for_mob(core.mob_kind).contains(&MobGoal::Breed) && age.age_ticks != 0
@@ -2044,10 +2138,7 @@ impl ServerLevel {
                             grown_babies.push(mob_id);
                         }
                     }
-                    age.panic_ticks
-                } else {
-                    0
-                };
+                }
                 core.stroll_cooldown = core.stroll_cooldown.saturating_sub(1);
                 intent.velocity = Vec3::ZERO;
                 intent.jump = false;
@@ -2069,7 +2160,6 @@ impl ServerLevel {
                     tame.and_then(|t| t.owner_uuid),
                     leash.and_then(|l| l.leashed_to),
                     hand.is_some_and(|h| h.holds_bow()),
-                    panic_ticks,
                     core.stroll_cooldown == 0,
                     nav.path.get(nav.path_index).copied(),
                     combat.target_entity,
@@ -2686,7 +2776,6 @@ impl ServerLevel {
                         has_target: nearest.is_some(),
                         holds_bow,
                         is_sitting,
-                        panic: panic_ticks > 0,
                         owner_distance: owner_pos.map(|(_, pos)| mob_pos.distance_squared(pos)),
                         can_float: float_can_use(fluid, eye.y - mob_pos.y),
                         can_swell,
@@ -3153,45 +3242,19 @@ impl ServerLevel {
                             }
                         }
                     } else if active_goal == Some(MobGoal::Panic) {
-                        nav_speed_modifier = match mob_kind {
-                            MobKind::Cow | crate::entity::ai::MOOSHROOM => 2.,
-                            MobKind::Sheep | MobKind::Pig => 1.25,
-                            _ => 1.4,
-                        };
-                        let cache = dim_cache.for_dim(&dim_id);
-                        let goal = self.active_block_goal(mob_id).or_else(|| {
-                            if !full_ai {
-                                return None;
-                            }
-                            if was_burning {
-                                let mut best = None;
-                                let mut distance = i32::MAX;
-                                for dx in -5i32..=5 {
-                                    for dz in -5i32..=5 {
-                                        for dy in -1i32..=1 {
-                                            let p = mob_pos.block_pos().offset(dx, dy, dz);
-                                            let d = dx * dx + dy * dy + dz * dz;
-                                            if d < distance
-                                                && cache.is_loaded(p.chunk_pos())
-                                                && crate::entity::physics::is_water(
-                                                    cache.get_block(p),
-                                                )
-                                            {
-                                                best = Some(p);
-                                                distance = d;
-                                            }
-                                        }
-                                    }
-                                }
-                                if best.is_some() {
-                                    return best;
-                                }
-                            }
-                            random_ground(cache, body_spec, mob_pos, &mut target_random, 5, 4, true)
-                        });
-                        if let Some(goal) = goal {
+                        nav_speed_modifier = panic_speed(mob_kind);
+                        if let Some(goal) = action_state
+                            .panic_start
+                            .or_else(|| self.active_block_goal(mob_id))
+                        {
                             self.tick_block_path(
-                                mob_handle, goal, &dim_id, cache, nav_eval, full_ai, 0,
+                                mob_handle,
+                                goal,
+                                &dim_id,
+                                dim_cache.for_dim(&dim_id),
+                                nav_eval,
+                                full_ai,
+                                1,
                             );
                         }
                     } else {
@@ -5501,7 +5564,6 @@ impl ServerLevel {
                 previous_target,
                 hurt_by_target,
                 owner_uuid,
-                panic_ticks,
             )) = self
                 .entities
                 .query_handle_mut::<(
@@ -5519,17 +5581,15 @@ impl ServerLevel {
                     |(ident, tf, col, core, intent, combat, age, tame, aquatic)| {
                         *intent = MoveIntent::default();
                         let age_locked = aquatic.is_some_and(|f| f.age_locked);
-                        let panic = if let Some(age) = age {
+                        if let Some(age) = age {
+                            age.panic_ticks = age.panic_ticks.saturating_sub(1);
                             if !age_locked && age.age_ticks != 0 {
                                 age.age_ticks -= age.age_ticks.signum();
                                 if age.is_baby && age.age_ticks == 0 {
                                     grown_babies.push(mob_id);
                                 }
                             }
-                            age.panic_ticks
-                        } else {
-                            0
-                        };
+                        }
                         let ai_ok = core.aware && !core.no_ai;
                         let goal_due = ai_ok && core.goal_selector.inactive_tick();
                         combat.age_attacker_memory();
@@ -5547,7 +5607,6 @@ impl ServerLevel {
                             combat.target_entity,
                             combat.hurt_by_target,
                             tame.and_then(|t| t.owner_uuid),
-                            panic,
                         )
                     },
                 )
@@ -5693,6 +5752,7 @@ impl ServerLevel {
             // Mob.inactiveTick runs goalSelector before targetSelector, unlike
             // serverAiStep. New targets can drive actions only on a later pass.
             let mut parent = None;
+            let mut panic_goal = None;
             if goal_due {
                 let holds_bow = self
                     .entities
@@ -5714,7 +5774,6 @@ impl ServerLevel {
                         has_target: previous_target.is_some(),
                         holds_bow,
                         is_sitting,
-                        panic: panic_ticks > 0,
                         owner_distance: None,
                         can_float,
                         can_swell: false,
@@ -5730,6 +5789,9 @@ impl ServerLevel {
                     true,
                     target_random,
                 );
+                if state.idle_goal == Some(MobGoal::Panic) {
+                    panic_goal = state.panic_start.or_else(|| self.active_block_goal(mob_id));
+                }
                 if state.eat_start || state.eat_now {
                     grazing.push((mob_id, dim_id.clone(), mob_pos.block_pos(), state.eat_start));
                 }
@@ -5919,6 +5981,17 @@ impl ServerLevel {
                     }
                 }
             }
+            if let Some(goal) = panic_goal {
+                self.tick_block_path(
+                    mob_handle,
+                    goal,
+                    &dim_id,
+                    dim_cache.for_dim(&dim_id),
+                    nav_eval,
+                    true,
+                    1,
+                );
+            }
             if let Some(id) = parent {
                 self.tick_follow_parent(
                     mob_handle,
@@ -5952,6 +6025,50 @@ mod navigation_tests {
                 _ => PathBlock::Ordinary,
             };
             assert_eq!(path_block(state), expected, "state {state}");
+        }
+    }
+
+    #[test]
+    fn panic_replays_patched_paper() {
+        let ponds: [&[(i32, i32, i32)]; 5] = [
+            &[(3, 0, 0), (2, 0, 2)],
+            &[(0, 0, -3), (0, 0, 3)],
+            &[(2, 0, 0), (-2, 0, 0)],
+            &[(1, 2, 0), (-5, -1, 5)],
+            &[(6, 0, 0)],
+        ];
+        let rows: Vec<_> = include_str!("../../../tests/fixtures/ai/panic.txt")
+            .lines()
+            .collect();
+        for (kind, group) in [
+            (MobKind::Pig, 0),
+            (MobKind::Sheep, 0),
+            (MobKind::Chicken, 1),
+            (MobKind::Cow, 2),
+            (crate::entity::ai::MOOSHROOM, 2),
+        ] {
+            for (i, water) in ponds.iter().enumerate() {
+                let row = rows[group * ponds.len() + i];
+                let v: Vec<_> = row.split_whitespace().collect();
+                let goal =
+                    panic_water(BlockPos::new(0, 0, 0), |p| water.contains(&(p.x, p.y, p.z)));
+                assert_eq!(
+                    panic_recent(Some(0), 40) && goal.is_some(),
+                    v[1] == "true",
+                    "{row}"
+                );
+                if let Some(p) = goal {
+                    let n = |i: usize| v[i].parse::<i32>().unwrap();
+                    assert_eq!(p, BlockPos::new(n(2), n(3), n(4)));
+                    assert_eq!(panic_speed(kind), v[5].parse::<f64>().unwrap());
+                    assert_eq!(panic_recent(Some(0), 41), v[6] == "true");
+                    let mut nav = MobNavigation::default();
+                    nav.path.push(p);
+                    assert_eq!(!nav.is_done(), v[7] == "true");
+                    nav.stop();
+                    assert_eq!(!nav.is_done(), v[8] == "true");
+                }
+            }
         }
     }
 

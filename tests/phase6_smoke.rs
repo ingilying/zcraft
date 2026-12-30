@@ -552,7 +552,13 @@ async fn panic_preempts_temptation_and_stroll() {
     level.tick().await;
     assert!(level.mob_is_goal_running(cow, MobGoal::TemptFood));
     assert!(!level.mob_is_goal_running(cow, MobGoal::Panic));
-    level.tick().await;
+    // DefaultRandomPos can reject all ten samples on a flat surface.
+    for _ in 0..20 {
+        level.tick().await;
+        if level.mob_is_goal_running(cow, MobGoal::Panic) {
+            break;
+        }
+    }
     assert!(level.mob_is_goal_running(cow, MobGoal::Panic));
     assert!(!level.mob_is_goal_running(cow, MobGoal::TemptFood));
 }
@@ -5338,8 +5344,11 @@ async fn mooshroom_inherits_wheat_temptation_and_panic() {
     level.tick().await;
     assert!(level.mob_is_goal_running(mob, MobGoal::TemptFood));
     assert!(level.hurt(mob, Some(1), DamageKind::Melee, 1.));
-    for _ in 0..2 {
+    for _ in 0..20 {
         level.tick().await;
+        if level.mob_is_goal_running(mob, MobGoal::Panic) {
+            break;
+        }
     }
     assert!(level.mob_is_goal_running(mob, MobGoal::Panic));
     assert!(!level.mob_is_goal_running(mob, MobGoal::TemptFood));
@@ -6817,4 +6826,66 @@ async fn creeper_swell_locks_move_before_sight_and_advances_the_previous_directi
     assert_eq!(level.mob_creeper_state(id).unwrap(), (2, -1, false));
     level.tick().await;
     assert_eq!(level.mob_creeper_state(id).unwrap(), (1, -1, false));
+}
+
+#[tokio::test]
+async fn a4_panic_uses_damage_tags_and_keeps_the_admitted_destination() {
+    for name in ["cow", "mooshroom", "pig", "chicken", "sheep"] {
+        let (mut level, _rx) = zombie_scene("Farmer").await;
+        level.set_entity_transform(1, Vec3::new(2.5, -48., 8.5), None, None, true);
+        let id = level
+            .spawn_mob(MobKind::by_name(name).unwrap(), Vec3::new(6.5, -48., 8.5))
+            .unwrap();
+        level.remove_mob_goal(id, MobGoal::RandomStroll);
+        assert!(level.hurt(id, Some(1), DamageKind::Generic, 1.));
+        for _ in 0..6 {
+            level.tick().await;
+            assert!(!level.mob_is_goal_running(id, MobGoal::Panic));
+        }
+        let water = GameRegistries::global()
+            .block_state_id("minecraft:water")
+            .unwrap();
+        level
+            .set_world_block(BlockPos::new(11, -48, 8), water)
+            .await;
+        level
+            .with_living_mut(id, |s| {
+                s.invulnerable_ticks = 0;
+                s.fire_ticks = 115;
+            })
+            .unwrap();
+        level.ai_budget.max_path_searches = 0;
+        assert!(level.hurt(id, None, DamageKind::InFire, 1.));
+        for _ in 0..2 {
+            level.tick().await;
+        }
+        assert!(level.mob_is_goal_running(id, MobGoal::Panic), "{name}");
+        assert!(level.mob_path(id).unwrap().is_empty());
+        // A nearer pond and expiry of the damage must not replace the queued route.
+        level.with_living_mut(id, |s| s.fire_ticks = 0).unwrap();
+        level.set_world_block(BlockPos::new(11, -48, 8), 0).await;
+        level.set_world_block(BlockPos::new(4, -49, 8), water).await;
+        for _ in 0..42 {
+            level.tick().await;
+        }
+        assert!(level.mob_is_goal_running(id, MobGoal::Panic), "{name}");
+        level.ai_budget.max_path_searches = 1;
+        for _ in 0..2 {
+            level.tick().await;
+        }
+        let path = level.mob_path(id).unwrap();
+        assert!(path.last().is_some_and(|p| p.x >= 10), "{name} {path:?}");
+        for _ in 0..100 {
+            level.tick().await;
+            if !level.mob_is_goal_running(id, MobGoal::Panic) {
+                break;
+            }
+        }
+        assert!(
+            !level.mob_is_goal_running(id, MobGoal::Panic),
+            "{name} {:?} {:?}",
+            level.entity_position(id),
+            level.mob_path(id)
+        );
+    }
 }

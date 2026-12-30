@@ -941,6 +941,26 @@ impl ServerLevel {
             }
         }
 
+        // PanicGoal reads the last applied damage, including environmental
+        // sources without an attacker. A later non-trigger replaces that memory.
+        if !died
+            && let Some((core, age)) = self
+                .entities
+                .query_one_mut::<(&MobCore, &mut Ageable)>(victim_id)
+            && crate::entity::ai::goals_for_mob(core.mob_kind)
+                .contains(&crate::entity::ai::MobGoal::Panic)
+        {
+            let tags = if self.gameplay_data.tags.is_empty() {
+                crate::world::TagRegistry::global()
+            } else {
+                &self.gameplay_data.tags
+            };
+            age.panic_damage_tick = tags
+                .has_damage_tag("minecraft:panic_causes", damage_type_id)
+                .then_some(self.current_tick);
+            age.love_ticks = 0;
+        }
+
         // Record the hit now. HurtByTargetGoal alerts others only when it starts.
         if !died && attacker_id.is_some() {
             let mob_info = self
@@ -1020,18 +1040,10 @@ impl ServerLevel {
                     combat.pending_retaliation = Some(Retaliation::Direct);
                     nav.repath_cooldown = 0;
                 }
-                match mob_kind {
-                    crate::entity::MobKind::Pig
-                    | crate::entity::MobKind::Cow
-                    | crate::entity::ai::MOOSHROOM
-                    | crate::entity::MobKind::Sheep
-                    | crate::entity::MobKind::Chicken
-                    | crate::entity::MobKind::Villager => {
-                        if let Some(age) = self.entities.query_one_mut::<&mut Ageable>(victim_id) {
-                            age.panic_ticks = 80; // panic flee timer
-                        }
-                    }
-                    _ => {}
+                if mob_kind == MobKind::Villager
+                    && let Some(age) = self.entities.query_one_mut::<&mut Ageable>(victim_id)
+                {
+                    age.panic_ticks = 80;
                 }
             }
         }

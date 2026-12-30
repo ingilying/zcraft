@@ -19,6 +19,8 @@ import net.minecraft.world.entity.ai.goal.TemptGoal;
 import net.minecraft.world.entity.ai.goal.SpearUseGoal;
 import net.minecraft.world.entity.ai.goal.SwellGoal;
 import net.minecraft.world.entity.ai.goal.EatBlockGoal;
+import net.minecraft.world.entity.ai.goal.PanicGoal;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.ai.sensing.Sensing;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.ai.util.RandomPos;
@@ -310,6 +312,80 @@ public class AiRuntimeTrace {
         public BlockPos blockPosition() { return BlockPos.ZERO; }
     }
 
+    static class Pond extends Pasture {
+        Set<BlockPos> water;
+        long now;
+        public long getGameTime() { return now; }
+        public net.minecraft.world.level.block.state.BlockState getBlockState(BlockPos pos) {
+            if (water.contains(pos)) return Blocks.WATER.defaultBlockState();
+            return super.getBlockState(pos);
+        }
+    }
+
+    static class FleeNavigation extends ParentNavigation {
+        double speed;
+        BlockPos destination;
+        public boolean isDone() { return !requested; }
+        public boolean moveTo(double x, double y, double z, double modifier) {
+            destination = BlockPos.containing(x, y, z);
+            speed = modifier;
+            requested = true;
+            return true;
+        }
+    }
+
+    static class BurningCow extends Grazer {
+        public boolean isOnFire() { return true; }
+    }
+
+    static class WaterPanic extends PanicGoal {
+        WaterPanic(TestCow mob, double speed) { super(mob, speed); }
+        protected boolean shouldPanic() { return mob.getLastDamageSource() != null; }
+        protected boolean findRandomPosition() { return false; }
+        // Use Paper's ordered iterator without the live chunk section cache.
+        protected BlockPos lookForWater(net.minecraft.world.level.LevelReader level, Entity mob, int range) {
+            for (var pos : BlockPos.withinBoxByManhattanDistance(mob.blockPosition(), range, 1, range)) {
+                if (level.getBlockState(pos).getFluidState().is(FluidTags.WATER)) return pos.immutable();
+            }
+            return null;
+        }
+    }
+
+    static String panic() throws Exception {
+        var pond = fixture(Pond.class);
+        var cow = fixture(BurningCow.class);
+        var nav = fixture(FleeNavigation.class);
+        cow.navigation = nav;
+        set(Entity.class, cow, "level", pond);
+        set(LivingEntity.class, cow, "lastDamageSource", fixture(DamageSource.class));
+        var lines = new StringBuilder();
+        for (double speed : new double[]{1.25, 1.4, 2.0}) {
+            for (var water : List.of(
+                Set.of(new BlockPos(3, 0, 0), new BlockPos(2, 0, 2)),
+                Set.of(new BlockPos(0, 0, -3), new BlockPos(0, 0, 3)),
+                Set.of(new BlockPos(2, 0, 0), new BlockPos(-2, 0, 0)),
+                Set.of(new BlockPos(1, 2, 0), new BlockPos(-5, -1, 5)),
+                Set.of(new BlockPos(6, 0, 0)))) {
+                pond.water = water;
+                var goal = new WaterPanic(cow, speed);
+                pond.now = 40;
+                lines.append(speed + " " + goal.canUse());
+                if (goal.canUse()) {
+                    goal.start();
+                    var pos = nav.destination;
+                    pond.now = 41;
+                    lines.append(" " + pos.getX() + " " + pos.getY() + " " + pos.getZ()
+                        + " " + nav.speed + " " + goal.canUse() + " " + goal.canContinueToUse());
+                    nav.requested = false;
+                    lines.append(" " + goal.canContinueToUse());
+                    goal.stop();
+                }
+                lines.append("\n");
+            }
+        }
+        return lines.toString();
+    }
+
     static String grazing() throws Exception {
         var pasture = fixture(Pasture.class);
         var mob = fixture(Grazer.class);
@@ -573,6 +649,7 @@ public class AiRuntimeTrace {
                 currentContext = context((Body) mob);
             }
         }, 0.6f, 1.8f, -46, false);
+        Files.writeString(dir.resolve("panic.txt"), panic());
         Files.writeString(dir.resolve("terrain.txt"), lines);
     }
 }

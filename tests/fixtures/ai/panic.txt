@@ -1,0 +1,15 @@
+1.25 true 3 0 0 1.25 false true false
+1.25 true 0 0 3 1.25 false true false
+1.25 true -2 0 0 1.25 false true false
+1.25 true -5 -1 5 1.25 false true false
+1.25 false
+1.4 true 3 0 0 1.4 false true false
+1.4 true 0 0 3 1.4 false true false
+1.4 true -2 0 0 1.4 false true false
+1.4 true -5 -1 5 1.4 false true false
+1.4 false
+2.0 true 3 0 0 2.0 false true false
+2.0 true 0 0 3 2.0 false true false
+2.0 true -2 0 0 2.0 false true false
+2.0 true -5 -1 5 2.0 false true false
+2.0 false
