@@ -11,7 +11,8 @@
 // (approximates Paper Anti-Xray's `isRedstoneConductor` "solid neighbour" test),
 // `top_full` = `Block.isFaceFull(state.getCollisionShape(EmptyBlockGetter, ZERO), Direction.UP)`
 // (vanilla `PlayerSpawnFinder.getLevelRespawnPos` floor test), `solid_render` = `isSolidRender()`
-// (worldgen `PlaceOnGroundDecorator`), `replaceable` = `canBeReplaced()`, `face_sturdy_up` =
+// (worldgen `PlaceOnGroundDecorator`), `redstone_conductor` = `isRedstoneConductor(EmptyBlockGetter, ZERO)`,
+// `replaceable` = `canBeReplaced()`, `face_sturdy_up` =
 // `isFaceSturdy(EmptyBlockGetter, ZERO, UP)` (`SupportType.FULL`, worldgen fallen logs / saplings).
 
 import java.io.IOException;
@@ -40,6 +41,7 @@ public class BlockLightDump {
         int[] dampening = new int[total];
         int[] solid = new int[total];
         int[] topFull = new int[total];
+        int[] redstoneConductor = new int[total];
         int[] solidRender = new int[total];
         int[] replaceable = new int[total];
         int[] faceSturdyUp = new int[total];
@@ -58,6 +60,7 @@ public class BlockLightDump {
                 pathfindableLand[id] = state.isPathfindable(PathComputationType.LAND) ? 1 : 0;
                 collisionNonempty[id] = shape.isEmpty() ? 0 : 1;
                 topFull[id] = Block.isFaceFull(shape, Direction.UP) ? 1 : 0;
+                redstoneConductor[id] = state.isRedstoneConductor(EmptyBlockGetter.INSTANCE, BlockPos.ZERO) ? 1 : 0;
                 solidRender[id] = state.isSolidRender() ? 1 : 0;
                 replaceable[id] = state.canBeReplaced() ? 1 : 0;
                 faceSturdyUp[id] = state.isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, Direction.UP) ? 1 : 0;
@@ -70,6 +73,7 @@ public class BlockLightDump {
         appendArray(sb, "dampening", dampening);
         appendArray(sb, "solid", solid);
         appendArray(sb, "top_full", topFull);
+        appendArray(sb, "redstone_conductor", redstoneConductor);
         appendArray(sb, "solid_render", solidRender);
         appendArray(sb, "replaceable", replaceable);
         appendArray(sb, "face_sturdy_up", faceSturdyUp);

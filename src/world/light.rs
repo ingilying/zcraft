@@ -79,6 +79,16 @@ impl BlockLightTable {
             != 0
     }
 
+    /// Paper BlockState.isRedstoneConductor at the origin in EmptyBlockGetter.
+    #[inline]
+    pub fn is_redstone_conductor(&self, state_id: u32) -> bool {
+        generated::REDSTONE_CONDUCTOR
+            .get(state_id as usize)
+            .copied()
+            .unwrap_or(0)
+            != 0
+    }
+
     /// `BlockStateBase.isSolidRender()` (vanilla `PlaceOnGroundDecorator` floor test).
     #[inline]
     pub fn is_solid_render(&self, state_id: u32) -> bool {
