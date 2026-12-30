@@ -2090,6 +2090,17 @@ impl ServerLevel {
                 crate::protocol::entity_data::EntityDataValue::Boolean(true),
             ));
         }
+        if mob_opt.is_some_and(|m| m.mob_kind.is_spider())
+            && self
+                .entities
+                .get_comp::<crate::entity::MobNavigation>(target_id)
+                .is_some_and(|nav| nav.horizontal_collision)
+        {
+            mob_metadata.push((
+                crate::protocol::entity_data::DATA_SPIDER_FLAGS,
+                crate::protocol::entity_data::EntityDataValue::Byte(1),
+            ));
+        }
         if let Some(creeper) = creeper_opt {
             if creeper.ignited {
                 mob_metadata.push((

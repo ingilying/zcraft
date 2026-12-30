@@ -8385,3 +8385,528 @@ async fn a5_endermite_and_giant_match_dedicated_paper() {
         );
     }
 }
+
+fn a5_spiders() -> [MobKind; 2] {
+    [
+        MobKind::Spider,
+        MobKind::by_name("minecraft:cave_spider").unwrap(),
+    ]
+}
+
+#[tokio::test]
+async fn a5_spider_light_retaliation_and_disengagement() {
+    for kind in a5_spiders() {
+        let (mut level, _rx) = zombie_scene("Observer").await;
+        level.day_time = 6000;
+        level.ai_budget.max_path_searches = 0;
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        level.set_entity_transform(1, Vec3::new(2.5, -48., 8.5), None, None, true);
+        let spider = level.spawn_mob(kind, Vec3::new(11.5, -48., 8.5)).unwrap();
+        level.remove_mob_goal(spider, MobGoal::RandomStroll);
+        // Bright light blocks SpiderTargetGoal acquisition.
+        for _ in 0..60 {
+            level.tick().await;
+            assert_eq!(level.mob_target(spider), Some(None));
+        }
+        // Daytime retaliation via HurtByTargetGoal latches targetMob and restores the
+        // attacker even if SpiderAttackGoal drops target in sunlight.
+        assert!(level.hurt(spider, Some(1), zcraft::api::DamageKind::Generic, 1.));
+        tick_until_target(&mut level, spider, 1).await;
+        tick_until_goal(&mut level, spider, MobGoal::MeleeChase).await;
+        let mut saw_brief_drop = false;
+        for _ in 0..600 {
+            level.tick().await;
+            if level.mob_target(spider) == Some(None) {
+                saw_brief_drop = true;
+                level.tick().await;
+                level.tick().await;
+                assert_eq!(
+                    level.mob_target(spider),
+                    Some(Some(1)),
+                    "{kind:?} HurtByTargetGoal must restore targetMob"
+                );
+                break;
+            }
+        }
+        assert!(
+            saw_brief_drop,
+            "{kind:?} should roll sunlight disengage check"
+        );
+        // Switching to Creative drops HurtByTargetGoal cleanly on the next full selector pass.
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+            .unwrap();
+        tick_until_no_target(&mut level, spider).await;
+        level.tick().await;
+        level.tick().await;
+        // Nighttime acquisition via SpiderTargetGoal (no targetMob), followed by dawn,
+        // permanently disengages once SpiderAttackGoal rolls 1/100 in bright light.
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        level.day_time = 18000;
+        tick_until_target(&mut level, spider, 1).await;
+        tick_until_goal(&mut level, spider, MobGoal::MeleeChase).await;
+        level.day_time = 6000;
+        for _ in 0..1600 {
+            level.tick().await;
+            if level.mob_target(spider) == Some(None) {
+                break;
+            }
+        }
+        assert_eq!(
+            level.mob_target(spider),
+            Some(None),
+            "{kind:?} must permanently disengage after night acquisition in sunlight"
+        );
+        for _ in 0..10 {
+            level.tick().await;
+            assert_eq!(level.mob_target(spider), Some(None));
+        }
+        assert!(!level.mob_is_goal_running(spider, MobGoal::MeleeChase));
+        // Nighttime IronGolem targeting and isVehicle guard on SpiderAttackGoal.
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+            .unwrap();
+        level.day_time = 18000;
+        let golem = level
+            .spawn_mob(MobKind::IronGolem, Vec3::new(4.5, -48., 8.5))
+            .unwrap();
+        level.set_mob_no_ai(golem, true);
+        // Passive player passenger does not disable MOVE, yet SpiderAttackGoal.canUse
+        // checks !mob.isVehicle().
+        assert!(level.mount_entity(1, spider));
+        tick_until_target(&mut level, spider, golem).await;
+        for _ in 0..50 {
+            level.tick().await;
+            assert!(
+                !level.mob_is_goal_running(spider, MobGoal::MeleeChase),
+                "{kind:?} must not start SpiderAttackGoal while carrying a passenger"
+            );
+        }
+        assert!(level.dismount_entity(1));
+        tick_until_goal(&mut level, spider, MobGoal::MeleeChase).await;
+    }
+}
+
+#[tokio::test]
+async fn a5_spider_leaps_only_in_range_and_lands() {
+    for kind in a5_spiders() {
+        let (mut level, _rx) = zombie_scene("Observer").await;
+        let pos = Vec3::new(8.5, -48., 8.5);
+        let spider = level.spawn_mob(kind, pos).unwrap();
+        for goal in [MobGoal::MeleeChase, MobGoal::RandomStroll] {
+            level.remove_mob_goal(spider, goal);
+        }
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        // Too far (> 4.0) and too close (< 2.0) must not trigger LeapAtTargetGoal.
+        for x in [13.0, 10.0] {
+            level.set_entity_transform(1, Vec3::new(x, -48., 8.5), None, None, true);
+            tick_until_target(&mut level, spider, 1).await;
+            for _ in 0..30 {
+                level.tick().await;
+                assert!(!level.mob_is_goal_running(spider, MobGoal::LeapAtTarget));
+            }
+        }
+        level.set_entity_transform(1, Vec3::new(12.5, -48., 8.5), None, None, true);
+        for _ in 0..120 {
+            level.tick().await;
+            if level.mob_is_goal_running(spider, MobGoal::LeapAtTarget) {
+                break;
+            }
+        }
+        assert!(level.mob_is_goal_running(spider, MobGoal::LeapAtTarget));
+        let moved = level.entity_position(spider).unwrap();
+        assert!(
+            (moved.x - pos.x - 0.4).abs() < 1e-5 && (moved.y - pos.y - 0.4).abs() < 1e-5,
+            "{kind:?} {moved:?}"
+        );
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
+            .unwrap();
+        for _ in 0..20 {
+            level.tick().await;
+        }
+        assert!(!level.mob_is_goal_running(spider, MobGoal::LeapAtTarget));
+        assert!((level.entity_position(spider).unwrap().y - pos.y).abs() < 1e-6);
+    }
+}
+
+#[tokio::test]
+async fn a5_spider_and_wither_skeleton_hit_effects() {
+    let cave = a5_spiders()[1];
+    for (kind, difficulty, effect) in [
+        (MobKind::Spider, 3, None),
+        (cave, 1, None),
+        (cave, 2, Some(("minecraft:poison", 140))),
+        (cave, 3, Some(("minecraft:poison", 300))),
+        (MobKind::WitherSkeleton, 2, Some(("minecraft:wither", 200))),
+    ] {
+        let (mut level, _rx) = zombie_scene("Victim").await;
+        level.level_data.difficulty = difficulty;
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        level.set_entity_transform(1, Vec3::new(7.5, -48., 8.5), None, None, true);
+        let attacker = level.spawn_mob(kind, Vec3::new(8.6, -48., 8.5)).unwrap();
+        level.remove_mob_goal(attacker, MobGoal::RandomStroll);
+        for _ in 0..120 {
+            level.tick().await;
+            if level.entity_health(1).unwrap() < 20. {
+                break;
+            }
+        }
+        assert!(
+            level.entity_health(1).unwrap() < 20.,
+            "{kind:?} {difficulty}"
+        );
+        level
+            .with_player(1, |p| {
+                if let Some((name, duration)) = effect {
+                    let expected =
+                        zcraft::entity::ActiveEffect::from_name(name, duration, 0).unwrap();
+                    assert_eq!(p.effects, vec![expected], "{kind:?} {difficulty}");
+                } else {
+                    assert!(p.effects.is_empty());
+                }
+            })
+            .unwrap();
+    }
+    // Paper `entities.mob-effects.spiders-immune-to-poison-effect` default (true) vs false.
+    for kind in a5_spiders() {
+        let (mut level, mut rx) = zombie_scene("Observer").await;
+        let spider = level.spawn_mob(kind, Vec3::new(8.5, -48., 8.5)).unwrap();
+        drain(&mut rx);
+        level.apply_effect(spider, "minecraft:poison", 100, 0);
+        assert!(
+            !drain(&mut rx)
+                .iter()
+                .any(|p| p.id == ids::PLAY_CB_UPDATE_MOB_EFFECT),
+            "{kind:?} must be immune to poison by default"
+        );
+        level
+            .dimensions
+            .get_mut(zcraft::world::DIM_OVERWORLD)
+            .unwrap()
+            .runtime
+            .spiders_immune_to_poison_effect = Some(false);
+        level.apply_effect(spider, "minecraft:poison", 100, 0);
+        assert!(
+            drain(&mut rx)
+                .iter()
+                .any(|p| p.id == ids::PLAY_CB_UPDATE_MOB_EFFECT),
+            "{kind:?} must receive poison when immunity config is disabled"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a5_spiders_avoid_only_idle_armadillos() {
+    use zcraft::entity::ai::AvoidSpecies;
+    use zcraft::nbt::NbtTag;
+    for kind in a5_spiders() {
+        let (mut level, _rx) = zombie_scene("Observer").await;
+        let spider = level.spawn_mob(kind, Vec3::new(8.5, -48., 8.5)).unwrap();
+        level.remove_mob_goal(spider, MobGoal::RandomStroll);
+        let arm = level
+            .spawn_mob(
+                MobKind::by_name("minecraft:armadillo").unwrap(),
+                Vec3::new(5.5, -48., 8.5),
+            )
+            .unwrap();
+        level.set_mob_no_ai(arm, true);
+        let mut tag = level.entity_to_nbt(arm).unwrap();
+        let goal = MobGoal::AvoidEntity(AvoidSpecies::Armadillo);
+        for state in ["rolling", "scared", "unrolling", "idle"] {
+            level.remove_entity(arm);
+            tag.insert("state", NbtTag::String(state.to_owned()));
+            assert!(level.spawn_entity_from_nbt(arm, &tag));
+            assert_eq!(
+                level.entity_to_nbt(arm).unwrap().get_string("state"),
+                Some(state)
+            );
+            for _ in 0..100 {
+                level.tick().await;
+                if level.mob_is_goal_running(spider, goal) {
+                    break;
+                }
+            }
+            assert_eq!(
+                level.mob_is_goal_running(spider, goal),
+                state == "idle",
+                "{kind:?} {state}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a5_spiders_float_idle_climb_and_ignore_cobwebs() {
+    let regs = GameRegistries::global();
+    let water = regs.block_state_id("minecraft:water").unwrap();
+    let stone = regs.block_state_id("minecraft:stone").unwrap();
+    let cobweb = regs.block_state_id("minecraft:cobweb").unwrap();
+
+    for kind in a5_spiders() {
+        // FloatGoal in deep water + dynamic removal.
+        let (mut level, _rx) = zombie_scene("Observer").await;
+        for x in 6..=10 {
+            for z in 6..=10 {
+                for y in -48..=-47 {
+                    level.set_world_block(BlockPos::new(x, y, z), water).await;
+                }
+            }
+        }
+        let swimmer = level.spawn_mob(kind, Vec3::new(8.5, -48., 8.5)).unwrap();
+        tick_until_goal(&mut level, swimmer, MobGoal::Float).await;
+        assert!(level.remove_mob_goal(swimmer, MobGoal::Float));
+        assert!(!level.mob_is_goal_running(swimmer, MobGoal::Float));
+
+        // Idle goals: LookAtPlayer, RandomLookAround, RandomStroll.
+        for goal in [
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+            MobGoal::RandomStroll,
+        ] {
+            let (mut level, _rx) = zombie_scene("Observer").await;
+            level.set_entity_transform(1, Vec3::new(10.5, -48., 8.5), None, None, true);
+            let id = level.spawn_mob(kind, Vec3::new(8.5, -48., 8.5)).unwrap();
+            for other in [
+                MobGoal::LookAtPlayer,
+                MobGoal::RandomLookAround,
+                MobGoal::RandomStroll,
+            ] {
+                if other != goal {
+                    level.remove_mob_goal(id, other);
+                }
+            }
+            for _ in 0..400 {
+                level.tick().await;
+                if level.mob_is_goal_running(id, goal) {
+                    break;
+                }
+            }
+            assert!(level.mob_is_goal_running(id, goal), "{kind:?} {goal:?}");
+            assert!(level.remove_mob_goal(id, goal));
+            assert!(!level.mob_is_goal_running(id, goal));
+        }
+
+        // Cobweb immunity: spiders fall straight through cobweb while zombies stick.
+        let (mut level, _rx) = zombie_scene("Observer").await;
+        for x in 3..=5 {
+            for z in 3..=5 {
+                level
+                    .set_world_block(BlockPos::new(x, -47, z), cobweb)
+                    .await;
+                level
+                    .set_world_block(BlockPos::new(x + 6, -47, z), cobweb)
+                    .await;
+            }
+        }
+        let sp = level.spawn_mob(kind, Vec3::new(4.5, -46.2, 4.5)).unwrap();
+        let zm = level
+            .spawn_mob(MobKind::Zombie, Vec3::new(10.5, -46.2, 4.5))
+            .unwrap();
+        for _ in 0..8 {
+            level.tick().await;
+        }
+        assert!(
+            level.entity_position(sp).unwrap().y < -47.9,
+            "{kind:?} must ignore cobweb"
+        );
+        assert!(
+            level.entity_position(zm).unwrap().y > -47.5,
+            "zombie must stick in cobweb"
+        );
+
+        // Wall climb and DATA_SPIDER_FLAGS metadata broadcast + late join sync.
+        let (mut level, mut rx) = zombie_scene("Observer").await;
+        for z in 6..=10 {
+            for y in -48..=-47 {
+                level.set_world_block(BlockPos::new(10, y, z), stone).await;
+            }
+        }
+        let golem = level
+            .spawn_mob(MobKind::IronGolem, Vec3::new(10.5, -46., 8.5))
+            .unwrap();
+        level.set_mob_no_ai(golem, true);
+        let climber = level.spawn_mob(kind, Vec3::new(8.5, -48., 8.5)).unwrap();
+        drain(&mut rx);
+        let mut saw_climb_flag = false;
+        let mut max_y = -48.0_f64;
+        for _ in 0..80 {
+            level.tick().await;
+            max_y = max_y.max(level.entity_position(climber).unwrap().y);
+            for pkt in drain(&mut rx) {
+                use zcraft::protocol::entity_data::{
+                    DATA_SPIDER_FLAGS, EntityDataValue, decode_set_entity_data,
+                };
+                if pkt.id == ids::PLAY_CB_SET_ENTITY_DATA
+                    && decode_set_entity_data(&pkt.body).is_ok_and(|(id, metadata)| {
+                        id == climber
+                            && metadata.contains(&(DATA_SPIDER_FLAGS, EntityDataValue::Byte(1)))
+                    })
+                {
+                    saw_climb_flag = true;
+                }
+            }
+            if saw_climb_flag && max_y > -47.0 {
+                break;
+            }
+        }
+        assert!(
+            saw_climb_flag,
+            "{kind:?} must broadcast DATA_SPIDER_FLAGS=1"
+        );
+        assert!(max_y > -47.0, "{kind:?} must climb wall: {max_y}");
+    }
+}
+
+#[tokio::test]
+async fn a5_spiders_match_dedicated_paper() {
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a5_spiders.json"), &["--spiders"]);
+    let expected = &frames[0];
+    let regs = GameRegistries::global();
+    let stone = regs.block_state_id("minecraft:stone").unwrap();
+    let cobweb = regs.block_state_id("minecraft:cobweb").unwrap();
+
+    // 1. Poison immunity + cobweb drop.
+    let (mut level, mut rx) = a4_scene().await;
+    for x in 3..=5 {
+        for z in 3..=5 {
+            level.set_world_block(BlockPos::new(x, 81, z), cobweb).await;
+            level
+                .set_world_block(BlockPos::new(x + 6, 81, z), cobweb)
+                .await;
+            level
+                .set_world_block(BlockPos::new(x + 12, 81, z), cobweb)
+                .await;
+        }
+    }
+    let sp = level
+        .spawn_mob(MobKind::Spider, Vec3::new(4.5, 81.8, 4.5))
+        .unwrap();
+    let cs = level
+        .spawn_mob(a5_spiders()[1], Vec3::new(10.5, 81.8, 4.5))
+        .unwrap();
+    let zm = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(16.5, 81.8, 4.5))
+        .unwrap();
+    drain(&mut rx);
+    level.apply_effect(sp, "minecraft:poison", 200, 0);
+    let sp_immune = !drain(&mut rx)
+        .iter()
+        .any(|p| p.id == ids::PLAY_CB_UPDATE_MOB_EFFECT);
+    level.apply_effect(cs, "minecraft:poison", 200, 0);
+    let cs_immune = !drain(&mut rx)
+        .iter()
+        .any(|p| p.id == ids::PLAY_CB_UPDATE_MOB_EFFECT);
+    assert_eq!(expected["poison_immune"]["spider_poison"], sp_immune);
+    assert_eq!(expected["poison_immune"]["cave_poison"], cs_immune);
+    for _ in 0..8 {
+        level.tick().await;
+    }
+    assert_eq!(
+        expected["cobweb_landed"]["spider"],
+        level.entity_position(sp).unwrap().y < 80.1
+    );
+    assert_eq!(
+        expected["cobweb_landed"]["cave"],
+        level.entity_position(cs).unwrap().y < 80.1
+    );
+    assert_eq!(
+        expected["cobweb_landed"]["zombie"],
+        level.entity_position(zm).unwrap().y < 80.1
+    );
+
+    // 2. CaveSpider poison duration across Easy / Normal / Hard.
+    let poison_id = zcraft::core::GameplayTables::global()
+        .mob_effect_id("minecraft:poison")
+        .unwrap();
+    for (diff, name) in [(1_u8, "easy"), (2, "normal"), (3, "hard")] {
+        let (mut level, mut rx) = a4_scene().await;
+        level.level_data.difficulty = diff;
+        let _cave = level
+            .spawn_mob(a5_spiders()[1], Vec3::new(8.5, 80., 8.5))
+            .unwrap();
+        let golem = level
+            .spawn_mob(MobKind::IronGolem, Vec3::new(9.5, 80., 8.5))
+            .unwrap();
+        level.set_mob_no_ai(golem, true);
+        drain(&mut rx);
+        let mut poison_dur = -1_i32;
+        for _ in 0..60 {
+            level.tick().await;
+            for pkt in drain(&mut rx) {
+                if pkt.id == ids::PLAY_CB_UPDATE_MOB_EFFECT {
+                    let mut r = zcraft::protocol::codec::PacketReader::new(&pkt.body);
+                    let eid = r.read_varint().unwrap();
+                    let eff = r.read_varint().unwrap();
+                    let _amp = r.read_varint().unwrap();
+                    let dur = r.read_varint().unwrap();
+                    if eid == golem && eff == poison_id as i32 {
+                        poison_dur = dur;
+                    }
+                }
+            }
+        }
+        let exp = &expected["cave_spider_poison"][name];
+        assert_eq!(exp["hurt"], level.entity_health(golem).unwrap() < 100.0);
+        assert_eq!(exp["poisoned"], poison_dur > 0, "{name}");
+        assert_eq!(exp["duration_gt_100"], poison_dur > 100, "{name}");
+        assert_eq!(exp["duration_gt_200"], poison_dur > 200, "{name}");
+    }
+
+    // 3. Mounted vs unmounted spider + wall climb.
+    let (mut level, _rx) = a4_scene().await;
+    let s_mounted = level
+        .spawn_mob(MobKind::Spider, Vec3::new(6.5, 80., 14.5))
+        .unwrap();
+    let pig = level
+        .spawn_mob(MobKind::Pig, Vec3::new(6.5, 80., 14.5))
+        .unwrap();
+    level.set_mob_no_ai(pig, true);
+    assert!(level.mount_entity(pig, s_mounted));
+    let g_mounted = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(8.2, 80., 14.5))
+        .unwrap();
+    level.set_mob_no_ai(g_mounted, true);
+    let s_free = level
+        .spawn_mob(MobKind::Spider, Vec3::new(16.5, 80., 14.5))
+        .unwrap();
+    let _ = s_free;
+    let g_free = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(18.2, 80., 14.5))
+        .unwrap();
+    level.set_mob_no_ai(g_free, true);
+    for z in 11..=17 {
+        for y in 80..=81 {
+            level.set_world_block(BlockPos::new(28, y, z), stone).await;
+        }
+    }
+    let g_climb = level
+        .spawn_mob(MobKind::IronGolem, Vec3::new(28.5, 82., 14.5))
+        .unwrap();
+    level.set_mob_no_ai(g_climb, true);
+    let s_climb = level
+        .spawn_mob(MobKind::Spider, Vec3::new(26.5, 80., 14.5))
+        .unwrap();
+    let mut max_y = 80.0_f64;
+    for _ in 0..80 {
+        level.tick().await;
+        max_y = max_y.max(level.entity_position(s_climb).unwrap().y);
+    }
+    assert_eq!(
+        expected["mounted_golem_untouched"],
+        level.entity_health(g_mounted).unwrap() == 100.0
+    );
+    assert_eq!(
+        expected["unmounted_golem_hurt"],
+        level.entity_health(g_free).unwrap() < 100.0
+    );
+    assert_eq!(expected["climbed_wall"], max_y > 81.0);
+}

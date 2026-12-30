@@ -354,6 +354,16 @@ pub(crate) struct EndermiteState {
     pub in_powder_snow: bool,
 }
 
+/// Armadillo.state from Paper NBT. Only idle armadillos repel spiders.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ArmadilloState {
+    #[default]
+    Idle,
+    Rolling,
+    Scared,
+    Unrolling,
+}
+
 /// Slimes and magma cubes store their actual size minus one on disk.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CubeSize(pub u8);
@@ -612,6 +622,8 @@ pub struct MobCombatTarget {
     pub(crate) phantom_scan_delay: Option<u8>,
     pub(crate) melee: MeleeGoalState,
     pub target_entity: Option<EntityId>,
+    /// Paper `TargetGoal.targetMob`, latched only by `HurtByTargetGoal.start()` and cleared on `stop()`.
+    pub(crate) hurt_target_mob: Option<EntityId>,
     /// HurtByTargetGoal's attacker memory, ahead of nearest-target goals.
     pub hurt_by_target: Option<EntityId>,
     pub hurt_by_ticks: u16,
@@ -964,6 +976,9 @@ pub fn build_mob_entity(
     match mob_kind {
         MobKind::Creeper => {
             builder.add(CreeperState::default());
+        }
+        super::ai::ARMADILLO => {
+            builder.add(ArmadilloState::Idle);
         }
         MobKind::Endermite => {
             builder.add(EndermiteState::default());

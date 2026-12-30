@@ -33,6 +33,7 @@ impl ServerLevel {
     pub(super) fn tick_mob_physics(&mut self) -> Vec<(EntityId, f32)> {
         let mut fall_damage = Vec::new();
         let mut expired = Vec::new();
+        let mut climbing_changes = Vec::new();
         {
             let mut cache = OwnedDimChunkCache::new(&self.dimensions, &self.chunks);
             let grids = super::entity_push::PushGrid::collect(
@@ -118,6 +119,9 @@ impl ServerLevel {
                             velocity.0 = Vec3::ZERO;
                             living.fall_distance = 0.0;
                             if let Some(nav) = nav {
+                                if core.mob_kind.is_spider() && nav.horizontal_collision {
+                                    climbing_changes.push((dim.clone(), id, false));
+                                }
                                 nav.horizontal_collision = false;
                             }
                         } else if !core.no_ai
@@ -137,6 +141,9 @@ impl ServerLevel {
                                 &mut fall_damage,
                             );
                             if let Some(nav) = nav {
+                                if core.mob_kind.is_spider() && nav.horizontal_collision != horiz {
+                                    climbing_changes.push((dim.clone(), id, horiz));
+                                }
                                 nav.horizontal_collision = horiz;
                             }
                             if let Some(controls) = controls {
@@ -173,6 +180,23 @@ impl ServerLevel {
                     }
                 }
                 grid.save_counts(&mut self.collision_counts);
+            }
+        }
+        for (dim, id, climbing) in climbing_changes {
+            use crate::protocol::entity_data::{
+                DATA_SPIDER_FLAGS, EntityDataValue, encode_set_entity_data,
+            };
+            let entry = (DATA_SPIDER_FLAGS, EntityDataValue::Byte(u8::from(climbing)));
+            if let Ok(body) = encode_set_entity_data(id, &[entry]) {
+                self.broadcast_to_observers(
+                    &dim,
+                    id,
+                    false,
+                    super::OutboundPacket::new(
+                        crate::protocol::packets::ids::PLAY_CB_SET_ENTITY_DATA,
+                        body,
+                    ),
+                );
             }
         }
         for (id, effect) in expired {
@@ -419,10 +443,14 @@ fn step_mob_inner(
                 let (friction, scale) = land_parameters(cache);
                 vel.x += intent.x * scale;
                 vel.z += intent.z * scale;
+                // A leap can end against a wall with no movement input. Damping
+                // its vertical speed to zero would leave the mob airborne forever.
+                let limit = f64::from(0.15_f32);
+                vel.x = vel.x.clamp(-limit, limit);
+                vel.z = vel.z.clamp(-limit, limit);
+                vel.y = vel.y.max(-limit);
                 if intent.y > 0.01 {
-                    vel.y = (vel.y * 0.6 + intent.y * 0.4).max(0.2);
-                } else {
-                    vel.y = vel.y * 0.6 + intent.y * 0.4;
+                    vel.y = vel.y.max(0.2);
                 }
                 PostMoveMode::Climb { friction }
             } else {
@@ -570,10 +598,8 @@ fn step_mob_inner(
             remaining.x * friction,
             if res.horizontal_collision && intent.y >= -0.01 {
                 0.2
-            } else if on_ground {
-                0.0
             } else {
-                moved.y
+                (remaining.y - gravity(remaining.y)) * f64::from(VERTICAL_DRAG as f32)
             },
             remaining.z * friction,
         ),
@@ -635,7 +661,7 @@ fn step_mob_inner(
         requested: delta,
         collider,
         grounded: on_ground,
-        body: if kind == crate::entity::MobKind::Spider {
+        body: if kind.is_spider() {
             contact::Body::Spider
         } else {
             contact::Body::Living

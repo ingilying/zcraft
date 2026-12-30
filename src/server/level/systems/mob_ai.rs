@@ -198,6 +198,7 @@ pub(in crate::server::level) struct Perception {
     pub players: super::PlayerGroups<PlayerGrid>,
     pub active_mobs: Vec<(EntityId, hecs::Entity)>,
     pub inactive_mobs: Vec<(EntityId, hecs::Entity)>,
+    armadillos: MobGrid,
     wolves: MobGrid,
     turtles: MobGrid,
     farm_animals: MobGrid,
@@ -241,6 +242,7 @@ impl Perception {
         // and preserve query-order ties across 32x32-block cells.
         let mut active_mobs: Vec<(EntityId, hecs::Entity)> = Vec::new();
         let mut inactive_mobs: Vec<(EntityId, hecs::Entity)> = Vec::new();
+        let mut armadillos = MobGrid::new();
         let mut wolves = MobGrid::new();
         let mut turtles = MobGrid::new();
         let mut farm_animals: MobGrid = HashMap::new();
@@ -308,6 +310,10 @@ impl Perception {
                             .or_default()
                             .push((seq, handle));
                     }
+                    crate::entity::ai::ARMADILLO => armadillos
+                        .entry(spatial_cell(tf.position))
+                        .or_default()
+                        .push((seq, handle)),
                     MobKind::Wolf => wolves
                         .entry(spatial_cell(tf.position))
                         .or_default()
@@ -371,6 +377,7 @@ impl Perception {
             players,
             active_mobs,
             inactive_mobs,
+            armadillos,
             wolves,
             turtles,
             farm_animals,
@@ -453,6 +460,7 @@ impl Perception {
         let grid = match species {
             AvoidSpecies::Ocelot => &self.ocelots_grid,
             AvoidSpecies::Cat => &self.cats_grid,
+            AvoidSpecies::Armadillo => &self.armadillos,
             AvoidSpecies::Wolf => &self.wolves,
         };
         if grid.is_empty() {

@@ -171,6 +171,8 @@ pub struct WorldDefaultsConfig {
     pub spawner_nerfed_mobs_should_jump: bool,
     pub zombies_target_turtle_eggs: bool,
     pub zombie_door_breaking_difficulties: Vec<u8>,
+    /// Paper `entities.mob-effects.spiders-immune-to-poison-effect` (default `true`).
+    pub spiders_immune_to_poison_effect: bool,
     /// Paper `entities.behavior.inactive-mob-goal-selector-throttle-rate` (default `None` / disabled).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inactive_mob_goal_selector_throttle_rate: Option<u32>,
@@ -197,6 +199,7 @@ impl Default for WorldDefaultsConfig {
             spawner_nerfed_mobs_should_jump: false,
             zombies_target_turtle_eggs: true,
             zombie_door_breaking_difficulties: vec![3],
+            spiders_immune_to_poison_effect: true,
             inactive_mob_goal_selector_throttle_rate: None,
             max_path_searches_per_tick: AiBudget::default().max_path_searches,
             max_stroll_starts_per_tick: AiBudget::default().max_stroll_starts,
@@ -221,6 +224,7 @@ pub struct WorldOverrideConfig {
     pub spawner_nerfed_mobs_should_jump: Option<bool>,
     pub zombies_target_turtle_eggs: Option<bool>,
     pub zombie_door_breaking_difficulties: Option<Vec<u8>>,
+    pub spiders_immune_to_poison_effect: Option<bool>,
     pub inactive_mob_goal_selector_throttle_rate: Option<u32>,
     pub max_path_searches_per_tick: Option<usize>,
     pub max_stroll_starts_per_tick: Option<usize>,
@@ -264,6 +268,9 @@ impl WorldDefaultsConfig {
                 .zombie_door_breaking_difficulties
                 .clone()
                 .unwrap_or_else(|| self.zombie_door_breaking_difficulties.clone()),
+            spiders_immune_to_poison_effect: ov
+                .spiders_immune_to_poison_effect
+                .unwrap_or(self.spiders_immune_to_poison_effect),
             spawner_nerfed_mobs_should_jump: ov
                 .spawner_nerfed_mobs_should_jump
                 .unwrap_or(self.spawner_nerfed_mobs_should_jump),
@@ -486,6 +493,7 @@ seed = 123456789
 player_movement_check = false
 prevent_moving_into_unloaded_chunks = true
 spawner_nerfed_mobs_should_jump = true
+spiders_immune_to_poison_effect = false
 inactive_mob_goal_selector_throttle_rate = 4
 max_path_searches_per_tick = 7
 max_stroll_starts_per_tick = 80
@@ -507,6 +515,7 @@ player_movement_check = true
 elytra_movement_check = false
 prevent_moving_into_unloaded_chunks = false
 spawner_nerfed_mobs_should_jump = false
+spiders_immune_to_poison_effect = true
 inactive_mob_goal_selector_throttle_rate = 2
 max_stroll_starts_per_tick = 0
 generator = "void"
@@ -540,6 +549,9 @@ max_y = 32
         assert!(overworld.spawner_nerfed_mobs_should_jump);
         assert!(!nether.spawner_nerfed_mobs_should_jump);
         assert!(!WorldDefaultsConfig::default().spawner_nerfed_mobs_should_jump);
+        assert!(!overworld.spiders_immune_to_poison_effect);
+        assert!(nether.spiders_immune_to_poison_effect);
+        assert!(WorldDefaultsConfig::default().spiders_immune_to_poison_effect);
         assert_eq!(overworld.inactive_mob_goal_selector_throttle_rate, Some(4));
         assert_eq!(nether.inactive_mob_goal_selector_throttle_rate, Some(2));
         assert_eq!(

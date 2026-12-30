@@ -1,0 +1,36 @@
+[
+  {
+    "poison_immune": {
+      "cave_poison": true,
+      "spider_poison": true
+    },
+    "cobweb_landed": {
+      "spider": true,
+      "cave": true,
+      "zombie": false
+    },
+    "cave_spider_poison": {
+      "easy": {
+        "hurt": true,
+        "poisoned": false,
+        "duration_gt_100": false,
+        "duration_gt_200": false
+      },
+      "normal": {
+        "hurt": true,
+        "poisoned": true,
+        "duration_gt_100": true,
+        "duration_gt_200": false
+      },
+      "hard": {
+        "hurt": true,
+        "poisoned": true,
+        "duration_gt_100": true,
+        "duration_gt_200": true
+      }
+    },
+    "mounted_golem_untouched": true,
+    "unmounted_golem_hurt": true,
+    "climbed_wall": true
+  }
+]

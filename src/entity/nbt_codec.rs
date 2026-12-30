@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::core::{BlockPos, Vec3};
 use crate::nbt::{NbtCompound, NbtTag};
 
-use super::components::{CubeSize, EndermiteState, HeadEquipment};
+use super::components::{ArmadilloState, CubeSize, EndermiteState, HeadEquipment};
 use super::{
     Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind, HandEquipment,
     ItemBundle, ItemEntityData, ItemStack, LivingStats, MobCombatTarget, MobCore, MobKind,
@@ -173,6 +173,15 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
             NbtTag::Short(nav.repath_cooldown.min(i16::MAX as u16) as i16),
         );
     }
+    if let Some(state) = entity.get::<&ArmadilloState>() {
+        let name = match *state {
+            ArmadilloState::Idle => "idle",
+            ArmadilloState::Rolling => "rolling",
+            ArmadilloState::Scared => "scared",
+            ArmadilloState::Unrolling => "unrolling",
+        };
+        tag.insert("state", NbtTag::String(name.to_owned()));
+    }
     if let Some(mite) = entity.get::<&EndermiteState>() {
         tag.insert("Lifetime", NbtTag::Int(mite.lifetime));
     }
@@ -307,6 +316,14 @@ pub fn entity_from_nbt_at(
     let mob_kind = MobKind::from_saved_name(type_name)?;
     build_mob_entity(out, id, uuid, dimension.to_owned(), mob_kind, pos);
 
+    if let Some(state) = out.get_mut::<&mut ArmadilloState>() {
+        *state = match tag.get_string("state") {
+            Some("rolling") => ArmadilloState::Rolling,
+            Some("scared") => ArmadilloState::Scared,
+            Some("unrolling") => ArmadilloState::Unrolling,
+            _ => ArmadilloState::Idle,
+        };
+    }
     if let Some(mite) = out.get_mut::<&mut EndermiteState>() {
         mite.lifetime = tag.get_int("Lifetime").unwrap_or_default();
     }

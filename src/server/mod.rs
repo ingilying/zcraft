@@ -452,6 +452,9 @@ impl ZCraftServer {
                 zombie_door_breaking_difficulties: Some(
                     overworld_config.zombie_door_breaking_difficulties.clone(),
                 ),
+                spiders_immune_to_poison_effect: Some(
+                    overworld_config.spiders_immune_to_poison_effect,
+                ),
                 inactive_mob_goal_selector_throttle_rate: overworld_config
                     .inactive_mob_goal_selector_throttle_rate,
                 ..Default::default()
@@ -478,6 +481,9 @@ impl ZCraftServer {
                 zombie_door_breaking_difficulties: Some(
                     nether_config.zombie_door_breaking_difficulties.clone(),
                 ),
+                spiders_immune_to_poison_effect: Some(
+                    nether_config.spiders_immune_to_poison_effect,
+                ),
                 inactive_mob_goal_selector_throttle_rate: nether_config
                     .inactive_mob_goal_selector_throttle_rate,
                 ..Default::default()
@@ -503,6 +509,7 @@ impl ZCraftServer {
                 zombie_door_breaking_difficulties: Some(
                     end_config.zombie_door_breaking_difficulties.clone(),
                 ),
+                spiders_immune_to_poison_effect: Some(end_config.spiders_immune_to_poison_effect),
                 inactive_mob_goal_selector_throttle_rate: end_config
                     .inactive_mob_goal_selector_throttle_rate,
                 ..Default::default()

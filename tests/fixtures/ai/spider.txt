@@ -1,0 +1,14 @@
+leap 1.999 false 000000 true
+leap 1.999 true 000000 false
+leap 2.0 false 000000 true
+leap 2.0 true 011010 false
+leap 4.0 false 000000 true
+leap 4.0 true 011010 false
+leap 4.001 false 000000 true
+leap 4.001 true 000000 false
+leap_vel 0.340000000 0.400000006 0.230000000
+vehicle true false
+vehicle false true
+disengage 0.49 -1 false
+disengage 0.5 81 true
+hurt_retains 2 2 true

@@ -416,8 +416,13 @@ impl MobKind {
         )
     }
 
+    pub(crate) fn is_spider(self) -> bool {
+        matches!(self, Self::Spider | CAVE_SPIDER)
+    }
+
     pub fn move_speed(self) -> f64 {
         match self {
+            CAVE_SPIDER => 0.16,
             Self::Generic(_) => 0.10,
             Self::Enderman | Self::Spider | Self::Piglin | Self::Wolf | Self::Cat => 0.16,
             Self::Zombie
@@ -721,9 +726,10 @@ impl MobKind {
     }
 }
 
-/// Feline species avoided by `Creeper` at equal priority 3 (`Creeper.registerGoals`).
+/// Candidate species for independent AvoidEntityGoal registrations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AvoidSpecies {
+    Armadillo,
     Wolf,
     Ocelot,
     Cat,
@@ -748,6 +754,7 @@ pub enum MobGoal {
     RandomStroll,
     Float,
     ClimbPowderSnow,
+    LeapAtTarget,
     FollowParent,
     Panic,
     Breed,
@@ -828,6 +835,7 @@ pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
         MobGoal::RandomLookAround => GOAL_MOVE | GOAL_LOOK,
         MobGoal::EatBlock => GOAL_MOVE | GOAL_LOOK | GOAL_JUMP,
         MobGoal::Float | MobGoal::ClimbPowderSnow => GOAL_JUMP,
+        MobGoal::LeapAtTarget => GOAL_MOVE | GOAL_JUMP,
         MobGoal::FollowParent => 0,
         MobGoal::Panic
         | MobGoal::RandomStroll
@@ -887,6 +895,7 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
         MobGoal::EatBlock => 5,
         MobGoal::Float => 0,
         MobGoal::ClimbPowderSnow => 1,
+        MobGoal::LeapAtTarget => 3,
         MobGoal::FollowParent => 4,
         MobGoal::Panic | MobGoal::EndermanAnger => 1,
         MobGoal::TemptFood | MobGoal::TemptStick => 3,
@@ -895,6 +904,7 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
         | MobGoal::RangedBow
         | MobGoal::CreeperSwell
         | MobGoal::NetherMob => 2,
+        MobGoal::AvoidEntity(AvoidSpecies::Armadillo) => 2,
         MobGoal::AvoidEntity(_) => 3,
         MobGoal::FollowOwner => 6,
         MobGoal::RandomStroll => 8,
@@ -911,9 +921,21 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
             "minecraft:pig" | "minecraft:sheep" | "minecraft:endermite",
             MobGoal::RandomLookAround,
         ) => 8,
-        ("minecraft:creeper" | "minecraft:skeleton", MobGoal::RandomLookAround) => 6,
+        (
+            "minecraft:creeper"
+            | "minecraft:skeleton"
+            | "minecraft:spider"
+            | "minecraft:cave_spider",
+            MobGoal::RandomLookAround,
+        ) => 6,
         ("minecraft:zombie", MobGoal::LookAtPlayer | MobGoal::RandomLookAround) => 8,
-        ("minecraft:creeper" | "minecraft:endermite", MobGoal::Float) => 1,
+        (
+            "minecraft:creeper"
+            | "minecraft:endermite"
+            | "minecraft:spider"
+            | "minecraft:cave_spider",
+            MobGoal::Float,
+        ) => 1,
         ("minecraft:pig", MobGoal::FollowParent) => 5,
         // Squid.registerGoals:60 `SquidRandomMovementGoal` at 0.
         ("minecraft:glow_squid" | "minecraft:squid", MobGoal::RandomStroll) => 0,
@@ -1045,6 +1067,8 @@ pub(crate) const fn default_target_goal_priority(goal: TargetGoal) -> u8 {
 
 /// Generated species that need their own target table.
 pub(crate) const MOOSHROOM: MobKind = generic_kind("minecraft:mooshroom");
+pub(crate) const ARMADILLO: MobKind = generic_kind("minecraft:armadillo");
+pub(crate) const CAVE_SPIDER: MobKind = generic_kind("minecraft:cave_spider");
 const SLIME: MobKind = generic_kind("minecraft:slime");
 const VEX: MobKind = generic_kind("minecraft:vex");
 const RAVAGER: MobKind = generic_kind("minecraft:ravager");
@@ -1290,7 +1314,7 @@ impl TargetGoal {
             MobKind::Zombie => &ZOMBIE_TURTLE,
             MobKind::ZombieVillager | MobKind::Drowned | MobKind::Illusioner => &ZOMBIE_TABLE,
             MobKind::Skeleton => &SKELETON_TURTLE,
-            MobKind::Spider => &SKELETON_TABLE,
+            MobKind::Spider | CAVE_SPIDER => &SKELETON_TABLE,
             // WitherSkeleton.registerGoals adds piglins before calling super.
             MobKind::WitherSkeleton => &WITHER_SKELETON_TABLE,
             MobKind::IronGolem => &GOLEM_TABLE,
@@ -1562,6 +1586,15 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
         MobKind::Giant => &[],
         MobKind::Generic(_) if kind.entity_type_name() == "minecraft:ender_dragon" => &[],
         MOOSHROOM => goals_for_mob(MobKind::Cow),
+        MobKind::Spider | CAVE_SPIDER => &[
+            MobGoal::Float,
+            MobGoal::AvoidEntity(AvoidSpecies::Armadillo),
+            MobGoal::LeapAtTarget,
+            MobGoal::MeleeChase,
+            MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+        ],
         MobKind::Generic(_) if kind.is_hostile() && kind.attack_damage() > 0.0 => {
             &[MobGoal::MeleeChase, MobGoal::RandomStroll]
         }
@@ -1625,7 +1658,6 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::RandomLookAround,
         ],
         MobKind::ZombieVillager
-        | MobKind::Spider
         | MobKind::WitherSkeleton
         | MobKind::MagmaCube
         | MobKind::Drowned
@@ -3275,6 +3307,7 @@ mod tests {
 
             MobGoal::Float => "Float",
             MobGoal::ClimbPowderSnow => "ClimbPowderSnow",
+            MobGoal::LeapAtTarget => "LeapAtTarget",
             MobGoal::FollowParent => "FollowParent",
             MobGoal::RandomStroll => "RandomStroll",
             MobGoal::Panic => "Panic",
@@ -3284,6 +3317,7 @@ mod tests {
             MobGoal::FollowOwner => "FollowOwner",
             MobGoal::AvoidEntity(AvoidSpecies::Ocelot) => "AvoidOcelot",
             MobGoal::AvoidEntity(AvoidSpecies::Cat) => "AvoidCat",
+            MobGoal::AvoidEntity(AvoidSpecies::Armadillo) => "AvoidArmadillo",
             MobGoal::AvoidEntity(AvoidSpecies::Wolf) => "AvoidWolf",
             MobGoal::MeleeChase => "MeleeChase",
             MobGoal::RangedBow => "RangedBow",
@@ -3306,6 +3340,8 @@ mod tests {
             MobGoal::EatBlock,
             MobGoal::Float,
             MobGoal::ClimbPowderSnow,
+            MobGoal::LeapAtTarget,
+            MobGoal::AvoidEntity(AvoidSpecies::Armadillo),
             MobGoal::FollowParent,
             MobGoal::RandomStroll,
             MobGoal::Panic,

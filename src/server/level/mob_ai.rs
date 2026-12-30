@@ -74,6 +74,40 @@ fn consume_started_retaliation(
     None
 }
 
+/// Paper `TargetGoal.canContinueToUse()` falls back to `this.targetMob`, which only
+/// `HurtByTargetGoal.start()` populates and `TargetGoal.stop()` clears.
+fn hurt_target_fallback(
+    combat: &MobCombatTarget,
+    definitions: &[GoalDefinition<TargetGoal>],
+) -> Option<EntityId> {
+    definitions
+        .iter()
+        .any(|d| d.goal == TargetGoal::HurtBy && combat.target_selector.is_slot_running(d.slot))
+        .then_some(combat.hurt_target_mob)
+        .flatten()
+}
+
+fn sync_hurt_target_mob(
+    combat: &mut MobCombatTarget,
+    definitions: &[GoalDefinition<TargetGoal>],
+    started: &[u8],
+    stopped: &[u8],
+    target: Option<EntityId>,
+) {
+    let Some(slot) = definitions
+        .iter()
+        .find(|d| d.goal == TargetGoal::HurtBy)
+        .map(|d| d.slot)
+    else {
+        return;
+    };
+    if started.contains(&slot) {
+        combat.hurt_target_mob = target;
+    } else if stopped.contains(&slot) {
+        combat.hurt_target_mob = None;
+    }
+}
+
 fn within_follow_range(origin: Vec3, target: Vec3, range: f64) -> bool {
     target.distance_squared(origin) <= range * range
 }
@@ -225,6 +259,18 @@ fn endermite_can_climb(
     is_snow(above) || BlockCollisionTable::global().boxes(above).is_empty()
 }
 
+fn leap_velocity(pos: Vec3, target: Vec3, old: Vec3) -> Vec3 {
+    let mut dx = target.x - pos.x;
+    let mut dz = target.z - pos.z;
+    let length_sq = dx * dx + dz * dz;
+    if length_sq > 1e-7 {
+        let length = length_sq.sqrt();
+        dx = dx / length * 0.4 + old.x * 0.2;
+        dz = dz / length * 0.4 + old.z * 0.2;
+    }
+    Vec3::new(dx, f64::from(0.4_f32), dz)
+}
+
 struct ActionGoalInputs<'a> {
     zombie: super::zombie_ai::ZombieInputs,
     eye: Vec3,
@@ -239,9 +285,11 @@ struct ActionGoalInputs<'a> {
     owner_distance: Option<f64>,
     can_float: bool,
     can_climb_snow: bool,
+    spider_in_light: bool,
     can_swell: bool,
     avoid_ocelot: Option<(EntityId, Vec3)>,
     avoid_cat: Option<(EntityId, Vec3)>,
+    avoid_armadillo: Option<(EntityId, Vec3)>,
     avoid_wolf: Option<(EntityId, Vec3)>,
     bright: bool,
     on_fire: bool,
@@ -258,6 +306,7 @@ struct ActionGoalState {
     parent: Option<EntityId>,
     floating: bool,
     climbing_snow: bool,
+    dropped_target: bool,
     creeper_swell: bool,
     escape: Option<(EntityId, BlockPos, bool)>,
     combat_goal: Option<MobGoal>,
@@ -1352,6 +1401,18 @@ impl ServerLevel {
         None
     }
 
+    fn spider_in_light(&self, dim: &str, eye: Vec3, cache: &mut OwnedChunkReadCache) -> bool {
+        let pos = eye.block_pos();
+        let sky = cache
+            .get_sky_light(pos)
+            .saturating_sub(self.sky_darken_for(dim));
+        let ambient = self
+            .dimensions
+            .get(dim)
+            .map_or(0., |d| d.dimension_type.ambient_light);
+        light_level_magic_value(sky.max(cache.block_light(pos)), ambient) >= 0.5
+    }
+
     fn has_sun_protection(&self, id: EntityId) -> bool {
         self.entities
             .get_comp::<crate::entity::components::HeadEquipment>(id)
@@ -1576,6 +1637,8 @@ impl ServerLevel {
         let targets = [Cell::new(None), Cell::new(None)];
 
         if full_ai {
+            let disengaged = Cell::new(false);
+            let leap_target = Cell::new(None);
             let watching = Cell::new(look.look_player);
             let remaining = look.look_ticks;
             let stroll = Cell::new(None);
@@ -1765,6 +1828,7 @@ impl ServerLevel {
                         let Some((target, threat)) = (match species {
                             AvoidSpecies::Ocelot => inputs.avoid_ocelot,
                             AvoidSpecies::Cat => inputs.avoid_cat,
+                            AvoidSpecies::Armadillo => inputs.avoid_armadillo,
                             AvoidSpecies::Wolf => inputs.avoid_wolf,
                         }) else {
                             return false;
@@ -1793,6 +1857,32 @@ impl ServerLevel {
                         escape.set(Some((target, goal)));
                         true
                     }
+                    MobGoal::LeapAtTarget => {
+                        let grounded = self
+                            .entities
+                            .get_comp::<Transform>(id)
+                            .is_some_and(|t| t.on_ground);
+                        if running {
+                            return !grounded;
+                        }
+                        if !grounded || disengaged.get() {
+                            return false;
+                        }
+                        let Some(target) = self
+                            .mob_target(id)
+                            .flatten()
+                            .and_then(|t| self.entities.position(t))
+                        else {
+                            return false;
+                        };
+                        if !(4.0..=16.0).contains(&inputs.pos.distance_squared(target))
+                            || rng.borrow_mut().next_u32_bounded(reduced_tick_delay(5)) != 0
+                        {
+                            return false;
+                        }
+                        leap_target.set(Some(target));
+                        true
+                    }
                     MobGoal::Float => inputs.can_float,
                     MobGoal::ClimbPowderSnow => inputs.can_climb_snow,
                     MobGoal::FollowParent => {
@@ -1803,6 +1893,16 @@ impl ServerLevel {
                         if running {
                             if !inputs.has_target || inputs.is_sitting {
                                 return false;
+                            }
+                            if kind.is_spider() {
+                                if inputs.spider_in_light
+                                    && rng.borrow_mut().next_u32_bounded(100) == 0
+                                {
+                                    disengaged.set(true);
+                                    return false;
+                                }
+                                // SpiderAttackGoal follows its target even after finishing a path.
+                                return true;
                             }
                             let path_initialized = self
                                 .entities
@@ -1826,7 +1926,14 @@ impl ServerLevel {
                             }
                             combat.melee.last_can_use_check = Some(self.current_tick);
                         }
-                        inputs.has_target && !inputs.is_sitting
+                        inputs.has_target
+                            && !inputs.is_sitting
+                            && !disengaged.get()
+                            && !(kind.is_spider()
+                                && self
+                                    .entities
+                                    .get_comp::<MobMount>(id)
+                                    .is_some_and(|m| m.passenger_id.is_some()))
                     }
                     MobGoal::MeleeChase => inputs.has_target && !inputs.is_sitting,
                     MobGoal::RangedBow => {
@@ -1991,6 +2098,15 @@ impl ServerLevel {
                     }
                 },
             );
+            if disengaged.get() {
+                // Paper `SpiderAttackGoal.canContinueToUse()` calls `mob.setTarget(null)` only:
+                // `SpiderTargetGoal` (`targetMob == null`) stops on the next target-selector tick,
+                // while `HurtByTargetGoal` restores its latched `targetMob` if still valid.
+                state.dropped_target = true;
+                if let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(id) {
+                    combat.target_entity = None;
+                }
+            }
             if started_melee && uses_melee_attack_goal(kind) {
                 core.attack_cooldown = 0;
                 core.attack_goal_ticks = 0;
@@ -2019,6 +2135,13 @@ impl ServerLevel {
                     continue;
                 }
                 match d.goal {
+                    MobGoal::LeapAtTarget if started => {
+                        if let Some(target) = leap_target.get()
+                            && let Some(mut velocity) = self.entities.get_comp_mut::<Velocity>(id)
+                        {
+                            velocity.0 = leap_velocity(inputs.pos, target, velocity.0);
+                        }
+                    }
                     MobGoal::BreakDoor => {
                         if let Some(mut z) = self
                             .entities
@@ -2760,13 +2883,6 @@ impl ServerLevel {
 
             let nav_kind = navigation_kind(mob_kind);
 
-            let spider_dark = if mob_kind == MobKind::Spider {
-                let sky = self.get_sky_light_in(&dim_id, mob_pos.block_pos()).await;
-                effective_sky_light(sky, self.day_time) < 8
-            } else {
-                false
-            };
-
             let neutral = mob_kind.uses_persistent_anger();
             let angry_at = neutral.then(|| self.anger_target(mob_id)).flatten();
             let is_universally_angry = neutral && self.is_angry_at_all_players(mob_id);
@@ -2809,6 +2925,8 @@ impl ServerLevel {
             sensing.tick();
             let brain_driven = mob_uses_brain(mob_kind);
             let mut nearest: Option<(EntityId, Vec3)> = None;
+            let spider_in_light = mob_kind.is_spider()
+                && self.spider_in_light(&dim_id, eye, dim_cache.for_dim(&dim_id));
             if !brain_driven {
                 let mut eligible = |id, pos: Vec3, check_sight: bool| {
                     if self.ai_allies(mob_id, id) || !self.mob_can_attack(mob_kind, id) {
@@ -2867,13 +2985,18 @@ impl ServerLevel {
                     if full_ai {
                         // SpiderTargetGoal gates acquisition on light only; a locked
                         // target is kept by canContinueToUse regardless of light.
-                        let spider_in_light = mob_kind == MobKind::Spider && !spider_dark;
                         let Some(mut combat) =
                             self.entities.get_comp_mut::<MobCombatTarget>(mob_id)
                         else {
                             continue;
                         };
                         let definitions = TargetGoal::registrations(mob_kind);
+                        if nearest.is_none()
+                            && let Some(hurt_id) = hurt_target_fallback(&combat, definitions)
+                        {
+                            nearest =
+                                live_target(hurt_id).filter(|(id, pos)| eligible(*id, *pos, false));
+                        }
                         nearest = nearest.filter(|&(id, pos)| {
                             retains_target_in_sight_memory(&mut combat, mob_kind, || {
                                 eligible(id, pos, true)
@@ -2895,6 +3018,7 @@ impl ServerLevel {
                                             .is_some_and(|id| self.entities.player(id).is_some());
                                 }
                                 if !can_target
+                                    || (spider_in_light && matches!(goal, TargetGoal::Nearest(_)))
                                     || !can_scan_target(
                                         mob_kind,
                                         goal,
@@ -2921,7 +3045,6 @@ impl ServerLevel {
                                     )
                                     .and_then(live_target_any_range)
                                     .filter(|(id, pos)| eligible(*id, *pos, false)),
-                                    TargetGoal::Nearest(_) if spider_in_light => None,
                                     TargetGoal::Nearest(TargetClass::Player) => {
                                         perception.players.get(&dim_id).and_then(|grid| {
                                             grid.nearest_attackable_player(
@@ -2987,6 +3110,13 @@ impl ServerLevel {
                             &changes.started,
                             hurt_by_target,
                         );
+                        sync_hurt_target_mob(
+                            combat,
+                            definitions,
+                            &changes.started,
+                            &changes.stopped,
+                            nearest.map(|(id, _)| id),
+                        );
                         if changes.started.iter().any(|&slot| {
                             definitions.iter().any(|d| {
                                 d.slot == slot && d.goal == TargetGoal::ResetUniversalAnger
@@ -2998,6 +3128,7 @@ impl ServerLevel {
                             combat.pending_retaliation = None;
                             combat.angry_at = None;
                             combat.target_entity = None;
+                            combat.hurt_target_mob = None;
                             combat.anger_end_time = self.current_tick
                                 + 400
                                 + u64::from(target_random.next_u32_bounded(381));
@@ -3145,6 +3276,30 @@ impl ServerLevel {
                     None
                 };
                 let bright = self.is_bright_outside(&dim_id) && !self.has_sun_protection(mob_id);
+                let avoid_armadillo = if mob_kind.is_spider() && full_ai {
+                    let cache = dim_cache.for_dim(&dim_id);
+                    perception.nearest_threat(
+                        AvoidSpecies::Armadillo,
+                        &self.entities,
+                        &dim_id,
+                        collider.bounding_box(mob_pos),
+                        mob_pos,
+                        6.,
+                        |id, p| {
+                            use crate::entity::components::ArmadilloState;
+                            self.entities
+                                .get_comp::<ArmadilloState>(id)
+                                .is_some_and(|s| *s == ArmadilloState::Idle)
+                                && !self.ai_allies(mob_id, id)
+                                && self.mob_can_attack(mob_kind, id)
+                                && sensing.has_line_of_sight(id, || {
+                                    mob_has_line_of_sight_cached(cache, eye, self.target_eye(id, p))
+                                })
+                        },
+                    )
+                } else {
+                    None
+                };
                 let (avoid_wolf, on_fire, can_see_sky) = if mob_kind == MobKind::Skeleton {
                     let cache = dim_cache.for_dim(&dim_id);
                     let mob_box = body_spec.collider.bounding_box(mob_pos);
@@ -3191,10 +3346,12 @@ impl ServerLevel {
                         is_sitting,
                         owner_distance: owner_pos.map(|(_, pos)| mob_pos.distance_squared(pos)),
                         can_climb_snow,
+                        spider_in_light,
                         can_float: float_can_use(fluid, eye.y - mob_pos.y),
                         can_swell,
                         avoid_ocelot,
                         avoid_cat,
+                        avoid_armadillo,
                         avoid_wolf,
                         bright,
                         on_fire,
@@ -3205,6 +3362,10 @@ impl ServerLevel {
                     nav_eval,
                 );
 
+                if action_state.dropped_target {
+                    nearest = None;
+                    active_waypoint = None;
+                }
                 if let Some(door_pos) = action_state.door_stop {
                     self.broadcast_destruction(&dim_id, door_pos, mob_id, 255);
                 }
@@ -3411,7 +3572,7 @@ impl ServerLevel {
                                 .query_handle_mut::<&mut MobCombatTarget>(mob_handle)
                         {
                             combat.melee.repath_ticks = combat.melee.repath_ticks.saturating_sub(1);
-                            let tick_repath = has_los
+                            let tick_repath = (has_los || mob_kind.is_spider())
                                 && combat.melee.repath_ticks == 0
                                 && (combat.melee.pathed_target.is_none()
                                     || combat
@@ -3494,6 +3655,14 @@ impl ServerLevel {
                                 let path_start = self.profile.start_path();
                                 let path = create_mob_path(cache, eval_cfg, goal_block, nav_eval);
                                 self.profile.end_path(path_start);
+                                // WallClimberNavigation remembers the requested block even if A* returns no path.
+                                if nav_kind == NavigationKind::Climber
+                                    && let Some(nav) = self
+                                        .entities
+                                        .query_handle_mut::<&mut MobNavigation>(mob_handle)
+                                {
+                                    nav.climb_target = Some(goal_block);
+                                }
                                 let path_ok = path.is_some();
                                 if let Some(paper_path) = path
                                     && let Some(nav) = self
@@ -3751,7 +3920,8 @@ impl ServerLevel {
                         .then_some(action_state.stroll)
                         .flatten();
                     if let Some(goal) = stroll_goal {
-                        nav_speed_modifier = if mob_kind == MobKind::Creeper {
+                        nav_speed_modifier = if mob_kind == MobKind::Creeper || mob_kind.is_spider()
+                        {
                             0.8
                         } else {
                             1.0
@@ -4809,9 +4979,23 @@ impl ServerLevel {
             if !self.valid_mob_attack(mob_id, target_id) {
                 continue;
             }
-            let is_wither_skeleton = self.mob_kind(mob_id) == Some(MobKind::WitherSkeleton);
-            if self.hurt(target_id, Some(mob_id), DamageKind::Melee, dmg) && is_wither_skeleton {
-                self.apply_effect(target_id, "minecraft:wither", 0, 200);
+            if self.hurt(target_id, Some(mob_id), DamageKind::Melee, dmg) {
+                match self.mob_kind(mob_id) {
+                    Some(MobKind::WitherSkeleton) => {
+                        self.apply_effect(target_id, "minecraft:wither", 200, 0)
+                    }
+                    Some(crate::entity::ai::CAVE_SPIDER) => {
+                        let duration = match self.level_data.difficulty {
+                            2 => 140,
+                            3 => 300,
+                            _ => 0,
+                        };
+                        if duration > 0 {
+                            self.apply_effect(target_id, "minecraft:poison", duration, 0);
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         for (guardian_id, target_id) in beam_attacks {
@@ -4966,6 +5150,7 @@ impl ServerLevel {
                 combat.angry_at = None;
                 combat.anger_end_time = 0;
                 combat.target_entity = None;
+                combat.hurt_target_mob = None;
                 combat.unseen_checks = 0;
                 combat.reach_cache.reset();
                 combat
@@ -5030,6 +5215,7 @@ impl ServerLevel {
                 combat.pending_retaliation = None;
                 combat.angry_at = None;
                 combat.target_entity = None;
+                combat.hurt_target_mob = None;
                 combat.anger_end_time =
                     self.current_tick + 400 + u64::from(random.next_u32_bounded(381));
                 combat.unseen_checks = 0;
@@ -6250,7 +6436,7 @@ impl ServerLevel {
                 no_ai,
                 target_due,
                 goal_due,
-                previous_target,
+                mut previous_target,
                 hurt_by_target,
                 owner_uuid,
             )) = self
@@ -6426,6 +6612,8 @@ impl ServerLevel {
             let can_see_sky = goal_due
                 && mob_kind == MobKind::Skeleton
                 && dim_cache.get_sky_light_if_dim(&dim_id, mob_pos.block_pos()) >= 15;
+            let spider_in_light = mob_kind.is_spider()
+                && self.spider_in_light(&dim_id, eye, dim_cache.for_dim(&dim_id));
             let mut eligible = |id, pos: Vec3, check_sight: bool| {
                 if self.ai_allies(mob_id, id) || !self.mob_can_attack(mob_kind, id) {
                     return false;
@@ -6469,9 +6657,11 @@ impl ServerLevel {
                         owner_distance: None,
                         can_float,
                         can_climb_snow,
+                        spider_in_light,
                         can_swell: false,
                         avoid_ocelot: None,
                         avoid_cat: None,
+                        avoid_armadillo: None,
                         avoid_wolf: None,
                         bright: self.is_bright_outside(&dim_id) && !self.has_sun_protection(mob_id),
                         on_fire: self
@@ -6484,6 +6674,9 @@ impl ServerLevel {
                     target_random,
                     &mut inactive_nav,
                 );
+                if state.dropped_target {
+                    previous_target = None;
+                }
                 if state.idle_goal == Some(MobGoal::Panic) {
                     panic_goal = state.panic_start.or_else(|| self.active_block_goal(mob_id));
                 }
@@ -6529,6 +6722,12 @@ impl ServerLevel {
                 let mut reset_universal_anger = false;
                 if let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob_id) {
                     let definitions = TargetGoal::registrations(mob_kind);
+                    if nearest.is_none()
+                        && let Some(hurt_id) = hurt_target_fallback(&combat, definitions)
+                    {
+                        nearest =
+                            live_target(hurt_id).filter(|(id, pos)| eligible(*id, *pos, false));
+                    }
                     nearest = nearest.filter(|&(id, pos)| {
                         retains_target_in_sight_memory(&mut combat, mob_kind, || {
                             eligible(id, pos, true)
@@ -6550,6 +6749,7 @@ impl ServerLevel {
                                         .is_some_and(|id| self.entities.player(id).is_some());
                             }
                             if !can_target
+                                || (spider_in_light && matches!(goal, TargetGoal::Nearest(_)))
                                 || !can_scan_target(
                                     mob_kind,
                                     goal,
@@ -6641,6 +6841,13 @@ impl ServerLevel {
                         &changes.started,
                         hurt_by_target,
                     );
+                    sync_hurt_target_mob(
+                        combat,
+                        definitions,
+                        &changes.started,
+                        &changes.stopped,
+                        nearest.map(|(id, _)| id),
+                    );
                     if changes.started.iter().any(|&slot| {
                         definitions
                             .iter()
@@ -6652,6 +6859,7 @@ impl ServerLevel {
                         combat.pending_retaliation = None;
                         combat.angry_at = None;
                         combat.target_entity = None;
+                        combat.hurt_target_mob = None;
                         combat.anger_end_time = self.current_tick
                             + 400
                             + u64::from(target_random.next_u32_bounded(381));
@@ -6791,6 +6999,140 @@ mod navigation_tests {
         assert_eq!(select(crate::entity::ai::MOOSHROOM, &[1, 2, 3]), 5);
         assert_eq!(select(crate::entity::ai::MOOSHROOM, &[1, 2, 3, 4]), 7);
         assert_eq!(select(MobKind::Skeleton, &[2, 1]), 4);
+    }
+
+    #[test]
+    fn spider_goals_replay_patched_paper() {
+        let mut lines = include_str!("../../../tests/fixtures/ai/spider.txt").lines();
+        for dist in [1.999_f64, 2.0, 4.0, 4.001] {
+            for ground in [false, true] {
+                let row = lines.next().unwrap();
+                let mut rng = LegacyRandomSource::new(42);
+                let mut hits = String::new();
+                for _ in 0..6 {
+                    let ok = ground
+                        && (4.0..=16.0).contains(&(dist * dist))
+                        && rng.next_u32_bounded(reduced_tick_delay(5)) == 0;
+                    hits.push(if ok { '1' } else { '0' });
+                }
+                assert_eq!(row, format!("leap {dist:?} {ground} {hits} {}", !ground));
+            }
+        }
+        let vel_row = lines.next().unwrap();
+        let vel = leap_velocity(
+            Vec3::ZERO,
+            Vec3::new(2.4, 0.0, 1.8),
+            Vec3::new(0.1, 0.0, -0.05),
+        );
+        assert_eq!(
+            vel_row,
+            format!("leap_vel {:.9} {:.9} {:.9}", vel.x, vel.y, vel.z)
+        );
+        for riding in [true, false] {
+            assert_eq!(
+                lines.next().unwrap(),
+                format!("vehicle {riding} {}", !riding)
+            );
+        }
+        for light in [0.49_f32, 0.50] {
+            let mut rng = LegacyRandomSource::new(12345);
+            let mut drop_at = -1_i32;
+            for i in 0..200 {
+                if light >= 0.5 && rng.next_u32_bounded(100) == 0 {
+                    drop_at = i;
+                    break;
+                }
+            }
+            assert_eq!(
+                lines.next().unwrap(),
+                format!("disengage {light:?} {drop_at} {}", drop_at >= 0)
+            );
+        }
+        // Replay paired HurtByTargetGoal + SpiderAttackGoal in daylight.
+        let mut combat = MobCombatTarget::default();
+        let defs = TargetGoal::registrations(MobKind::Spider);
+        let mut goal_sel = crate::entity::ai::GoalSelector::default();
+        let gdefs = mob_goal_definitions(MobKind::Spider);
+        let mut rng = LegacyRandomSource::new(12345);
+        let mut drops = 0;
+        let mut restored = 0;
+        let mut was_none = false;
+        let attacker = 77;
+        combat.hurt_by_target = Some(attacker);
+        combat.pending_retaliation = Some(Retaliation::Direct);
+        let mut last_can_use = None;
+        for t in 0..200_u64 {
+            let tick = 1000 + t * 2;
+            let had_target = combat
+                .target_entity
+                .or_else(|| hurt_target_fallback(&combat, defs));
+            let changes = combat.target_selector.update(
+                defs,
+                |def| def.goal == TargetGoal::HurtBy && combat.pending_retaliation.is_some(),
+                |def| def.goal == TargetGoal::HurtBy && had_target.is_some(),
+            );
+            if defs
+                .iter()
+                .any(|d| d.goal == TargetGoal::HurtBy && changes.started.contains(&d.slot))
+            {
+                combat.pending_retaliation = None;
+                combat.target_entity = Some(attacker);
+            } else if had_target.is_some() && combat.target_selector.has_running_goal() {
+                combat.target_entity = had_target;
+            }
+            let target = combat.target_entity;
+            sync_hurt_target_mob(
+                &mut combat,
+                defs,
+                &changes.started,
+                &changes.stopped,
+                target,
+            );
+            let after_target = combat.target_entity.is_some();
+            if was_none && after_target {
+                restored += 1;
+            }
+            let mut dropped = false;
+            goal_sel.update(
+                gdefs,
+                |d| {
+                    if d.goal != MobGoal::MeleeChase {
+                        return false;
+                    }
+                    if !melee_can_use_cooldown_ready(tick, last_can_use) {
+                        return false;
+                    }
+                    last_can_use = Some(tick);
+                    combat.target_entity.is_some()
+                },
+                |d| {
+                    if d.goal != MobGoal::MeleeChase || combat.target_entity.is_none() {
+                        return false;
+                    }
+                    if rng.next_u32_bounded(100) == 0 {
+                        dropped = true;
+                        return false;
+                    }
+                    true
+                },
+            );
+            if dropped {
+                combat.target_entity = None;
+            }
+            let after_goal = combat.target_entity.is_some();
+            if after_target && !after_goal {
+                drops += 1;
+            }
+            was_none = !after_goal;
+        }
+        assert_eq!(
+            lines.next().unwrap(),
+            format!(
+                "hurt_retains {drops} {restored} {}",
+                combat.target_entity.is_some()
+            )
+        );
+        assert_eq!(lines.next(), None);
     }
 
     #[test]
@@ -8011,10 +8353,11 @@ fn skeleton_arrow_velocity(
 }
 
 fn uses_melee_attack_goal(kind: MobKind) -> bool {
-    matches!(
-        kind,
-        MobKind::Creeper | MobKind::Skeleton | MobKind::Zombie | MobKind::Endermite
-    )
+    kind.is_spider()
+        || matches!(
+            kind,
+            MobKind::Creeper | MobKind::Skeleton | MobKind::Zombie | MobKind::Endermite
+        )
 }
 
 fn melee_attack_reach() -> f64 {

@@ -36,7 +36,18 @@ impl ServerLevel {
         let Some(effect_id) = GameplayTables::global().mob_effect_id(effect_name) else {
             return;
         };
-        if self.mob_kind(entity_id).is_some() {
+        if let Some(kind) = self.mob_kind(entity_id) {
+            if kind.is_spider() && effect_name == "minecraft:poison" {
+                let dim = self.entity_dimension(entity_id);
+                let immune = self
+                    .dimensions
+                    .get(&dim)
+                    .and_then(|d| d.runtime.spiders_immune_to_poison_effect)
+                    .unwrap_or(true);
+                if immune {
+                    return;
+                }
+            }
             if !matches!(
                 effect_name,
                 "minecraft:levitation"

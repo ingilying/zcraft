@@ -22,11 +22,14 @@ import net.minecraft.world.entity.ai.goal.target.HurtByTargetGoal;
 import net.minecraft.world.entity.ai.goal.target.NearestAttackableTargetGoal;
 import net.minecraft.world.entity.ai.targeting.TargetingConditions;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
+import net.minecraft.world.entity.ai.goal.GoalSelector;
+import net.minecraft.world.entity.ai.goal.LeapAtTargetGoal;
 import net.minecraft.world.entity.ai.goal.MeleeAttackGoal;
 import net.minecraft.world.entity.ai.goal.RangedBowAttackGoal;
 import net.minecraft.world.entity.ai.goal.RestrictSunGoal;
 import net.minecraft.world.entity.ai.goal.ZombieAttackGoal;
 import net.minecraft.world.entity.monster.skeleton.AbstractSkeleton;
+import net.minecraft.world.entity.monster.spider.Spider;
 import net.minecraft.world.entity.ai.goal.BreedGoal;
 import net.minecraft.world.entity.ai.goal.TemptGoal;
 import net.minecraft.world.entity.ai.goal.SpearUseGoal;
@@ -1777,6 +1780,174 @@ public class AiRuntimeTrace {
         return line.append("\n").toString();
     }
 
+    static class TestSpider extends Spider {
+        TestSpider() { super(null, null); }
+        float light;
+        boolean ridingPassenger;
+        LivingEntity curTarget;
+        LivingEntity lastHurt;
+        int lastHurtTs;
+        RandomSource rng;
+        PathNavigation nav;
+        Sensing sensing;
+        public float getLightLevelDependentMagicValue() { return light; }
+        public LivingEntity getTarget() { return curTarget; }
+        public void setTarget(LivingEntity t) { curTarget = t; }
+        public boolean setTarget(LivingEntity t, org.bukkit.event.entity.EntityTargetEvent.TargetReason r) { curTarget = t; return true; }
+        public LivingEntity getLastHurtByMob() { return lastHurt; }
+        public int getLastHurtByMobTimestamp() { return lastHurtTs; }
+        public RandomSource getRandom() { return rng; }
+        public PathNavigation getNavigation() { return nav; }
+        public Sensing getSensing() { return sensing; }
+        public boolean isAlive() { return true; }
+        public boolean canAttack(LivingEntity t) { return t != null && t.isAlive(); }
+        public double getAttributeValue(Holder<net.minecraft.world.entity.ai.attributes.Attribute> a) { return 16.0; }
+        public boolean isWithinHome(BlockPos p) { return true; }
+        public boolean isVehicle() { return ridingPassenger; }
+        public LivingEntity getControllingPassenger() { return null; }
+        public void setAggressive(boolean a) {}
+        public net.minecraft.world.scores.PlayerTeam getTeam() { return null; }
+        public boolean considersEntityAsAlly(Entity e) { return false; }
+        public LookControl getLookControl() {
+            return new LookControl(this) {
+                public void setLookAt(Entity e, float a, float b) {}
+            };
+        }
+        public void swingForAttack(net.minecraft.world.InteractionHand h) {}
+        public boolean doHurtTarget(ServerLevel l, Entity e) { return true; }
+        public boolean isUsingItem() { return false; }
+        public net.minecraft.world.item.ItemStack getItemBySlot(EquipmentSlot s) {
+            return net.minecraft.world.item.ItemStack.EMPTY;
+        }
+    }
+
+    static class SpiderTargetBody extends LivingEntity {
+        SpiderTargetBody() { super(null, null); }
+        public boolean isAlive() { return true; }
+        public boolean isInvulnerable() { return false; }
+        public boolean isAttackable() { return true; }
+        public net.minecraft.world.scores.PlayerTeam getTeam() { return null; }
+        public boolean considersEntityAsAlly(Entity e) { return false; }
+        public net.minecraft.world.item.ItemStack getItemBySlot(EquipmentSlot s) {
+            return net.minecraft.world.item.ItemStack.EMPTY;
+        }
+        public void setItemSlot(EquipmentSlot s, net.minecraft.world.item.ItemStack st) {}
+        public HumanoidArm getMainArm() { return HumanoidArm.RIGHT; }
+    }
+
+    static class SpiderNav extends GroundPathNavigation {
+        SpiderNav() { super(null, null); }
+        public Path createPath(Entity e, int r) { return null; }
+        public boolean moveTo(Path p, double s) { return true; }
+        public boolean isDone() { return false; }
+        public void stop() {}
+    }
+
+    static String spider() throws Exception {
+        var lines = new StringBuilder();
+        var level = fixture(ServerLevel.class);
+        long[] time = {100};
+        var data = Proxy.newProxyInstance(AiRuntimeTrace.class.getClassLoader(),
+            new Class[]{WritableLevelData.class}, (o, m, a) -> {
+                if (m.getName().equals("getGameTime")) return time[0];
+                return null;
+            });
+        set(Level.class, level, "levelData", data);
+
+        var mob = fixture(TestSpider.class);
+        set(Entity.class, mob, "level", level);
+        set(Entity.class, mob, "type", EntityTypes.SPIDER);
+        set(Entity.class, mob, "posLock", new Object());
+        set(Entity.class, mob, "deltaMovement", Vec3.ZERO);
+        set(Entity.class, mob, "position", Vec3.ZERO);
+        set(Entity.class, mob, "blockPosition", BlockPos.ZERO);
+        set(Entity.class, mob, "bb", new AABB(-0.7, 0, -0.7, 0.7, 0.9, 0.7));
+        mob.nav = fixture(SpiderNav.class);
+        mob.sensing = new SwellSensing() { { visible = true; } };
+
+        var target = fixture(SpiderTargetBody.class);
+        set(Entity.class, target, "level", level);
+        set(Entity.class, target, "type", EntityTypes.IRON_GOLEM);
+        set(Entity.class, target, "blockPosition", new BlockPos(1, 0, 0));
+        set(Entity.class, target, "bb", new AABB(0.7, 0, -0.3, 1.3, 1.8, 0.3));
+
+        // LeapAtTargetGoal bounds, RNG cadence (reducedTickDelay(5) == 3), and velocity vector.
+        var leap = new LeapAtTargetGoal(mob, 0.4F);
+        mob.curTarget = target;
+        for (double dist : new double[]{1.999, 2.0, 4.0, 4.001}) {
+            set(Entity.class, target, "position", new Vec3(dist, 0, 0));
+            for (boolean ground : new boolean[]{false, true}) {
+                set(Entity.class, mob, "onGround", ground);
+                mob.rng = RandomSource.create(42L);
+                StringBuilder hits = new StringBuilder();
+                for (int i = 0; i < 6; i++) hits.append(leap.canUse() ? '1' : '0');
+                lines.append("leap ").append(dist).append(" ").append(ground).append(" ")
+                    .append(hits).append(" ").append(leap.canContinueToUse()).append("\n");
+            }
+        }
+        set(Entity.class, target, "position", new Vec3(2.4, 0, 1.8));
+        set(Entity.class, mob, "onGround", true);
+        mob.rng = RandomSource.create(42L);
+        mob.setDeltaMovement(new Vec3(0.1, 0.0, -0.05));
+        while (!leap.canUse()) {}
+        leap.start();
+        var vel = mob.getDeltaMovement();
+        lines.append(String.format(Locale.ROOT, "leap_vel %.9f %.9f %.9f%n", vel.x, vel.y, vel.z));
+
+        // SpiderAttackGoal: isVehicle guard, light threshold 0.49 vs 0.50, and HurtBy vs Nearest retention.
+        var attackCls = Class.forName("net.minecraft.world.entity.monster.spider.Spider$SpiderAttackGoal");
+        var attackCtor = attackCls.getDeclaredConstructor(Spider.class);
+        attackCtor.setAccessible(true);
+        var attack = (net.minecraft.world.entity.ai.goal.Goal) attackCtor.newInstance(mob);
+        set(Entity.class, target, "position", new Vec3(1.0, 0, 0));
+        for (boolean riding : new boolean[]{true, false}) {
+            mob.ridingPassenger = riding;
+            time[0] += 25;
+            lines.append("vehicle ").append(riding).append(" ").append(attack.canUse()).append("\n");
+        }
+        mob.ridingPassenger = false;
+        for (float light : new float[]{0.49f, 0.50f}) {
+            mob.light = light;
+            mob.curTarget = target;
+            mob.rng = RandomSource.create(12345L);
+            int dropAt = -1;
+            for (int i = 0; i < 200; i++) {
+                if (!attack.canContinueToUse()) {
+                    dropAt = i;
+                    break;
+                }
+            }
+            lines.append("disengage ").append(light).append(" ").append(dropAt).append(" ")
+                .append(mob.curTarget == null).append("\n");
+        }
+
+        // HurtByTargetGoal latches targetMob and restores mob.target on the next full selector pass.
+        mob.light = 1.0f;
+        mob.curTarget = null;
+        mob.lastHurt = target;
+        mob.lastHurtTs = 1;
+        mob.rng = RandomSource.create(12345L);
+        var targetSel = new GoalSelector();
+        var goalSel = new GoalSelector();
+        targetSel.addGoal(1, new HurtByTargetGoal(mob));
+        goalSel.addGoal(4, (net.minecraft.world.entity.ai.goal.Goal) attackCtor.newInstance(mob));
+        int drops = 0, restored = 0;
+        boolean wasNull = false;
+        for (int t = 0; t < 200; t++) {
+            time[0] = 1000 + t * 2L;
+            targetSel.tick();
+            boolean afterTarget = mob.getTarget() != null;
+            if (wasNull && afterTarget) restored++;
+            goalSel.tick();
+            boolean afterGoal = mob.getTarget() != null;
+            if (afterTarget && !afterGoal) drops++;
+            wasNull = !afterGoal;
+        }
+        lines.append("hurt_retains ").append(drops).append(" ").append(restored).append(" ")
+            .append(mob.getTarget() != null).append("\n");
+        return lines.toString();
+    }
+
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
@@ -1828,6 +1999,7 @@ public class AiRuntimeTrace {
         Files.writeString(dir.resolve("turtle_egg.txt"), turtleEgg());
         Files.writeString(dir.resolve("village.txt"), village());
         Files.writeString(dir.resolve("targeting.txt"), targeting());
+        Files.writeString(dir.resolve("spider.txt"), spider());
         Files.writeString(dir.resolve("terrain.txt"), lines);
     }
 }
