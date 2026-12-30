@@ -749,7 +749,7 @@ zoglin	brain	-	-	Zoglin.makeBrain	-	-	-	pending	-
 zoglin	custom	-	MeleeChase	zcraft	MOVE|LOOK	-	-	approx:MeleeChase	-
 zoglin	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
 zoglin	custom	-	NearestPlayer	zcraft	TARGET	-	-	approx:NearestPlayer	-
-zombie	goal	4	ZombieAttackTurtleEggGoal	Zombie.registerGoals:129	MOVE|JUMP	-	-	approx:AttackTurtleEgg	test:zombie_egg_search_respects_world_rules
+zombie	goal	4	ZombieAttackTurtleEggGoal	Zombie.registerGoals:129	MOVE|JUMP	-	-	pass:AttackTurtleEgg	test:a4_zombie_turtle_egg_uses_paper_spiral_sounds_and_fall_distance
 zombie	goal	8	LookAtPlayerGoal	Zombie.registerGoals:130	LOOK	-	-	pass:LookAtPlayer	test:a4_look_goals_track_and_release_players
 zombie	goal	8	RandomLookAroundGoal	Zombie.registerGoals:131	MOVE|LOOK	-	-	pass:RandomLookAround	test:a4_look_goals_track_and_release_players
 zombie	goal	2	SpearUseGoal	Zombie.addBehaviourGoals:136	MOVE|LOOK	-	-	pass:SpearUse	test:a4_zombie_spear_pierces_targets_with_mob_reach_and_contact_cooldown

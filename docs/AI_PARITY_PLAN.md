@@ -152,7 +152,7 @@
 
 ### A4 第六批　导航、转化和专服对照
 
-- 八种生物共 77 条[目标注册](../tests/fixtures/ai/goal_manifest.txt)，每条均关联测试。第十八批后，浮水、跟亲、繁殖、引诱、恐慌、漫步、避敌、避光、避日、近战、远程拉弓、长矛冲锋、破门、注视、环顾、苦力怕膨胀和羊啃草共 64 条通过固定场景，13 条近似。检查脚本拒绝 A4 的空证据或待办行。
+- 八种生物共 77 条[目标注册](../tests/fixtures/ai/goal_manifest.txt)，每条均关联测试。第十九批后，浮水、跟亲、繁殖、引诱、恐慌、漫步、避敌、避光、避日、近战、远程拉弓、长矛冲锋、破门、踩蛋、注视、环顾、苦力怕膨胀和羊啃草共 65 条通过固定场景，12 条近似。检查脚本拒绝 A4 的空证据或待办行。
 - [随机漫步](../tests/phase6_smoke.rs#L6455)先申请漫步启动预算，再申请寻路预算。[五种动物](../tests/phase6_smoke.rs#L6377)在没有近距离玩家时也能受惊逃跑，引诱和繁殖通过地面导航移动。[三种敌对生物](../tests/phase6_smoke.rs#L6429)覆盖主动索敌和反击。
 - [苦力怕](../tests/phase6_smoke.rs#L6078)支持打火石和火焰弹，保存点燃和引信配置。关闭生物破坏时仍造成实体伤害。[僵尸](../tests/phase6_smoke.rs#L6145)按眼部浸水累计转化时间，离水取消，读档恢复，转为溺尸时保留幼体状态和装备。
 - [生命周期对照](../tests/phase6_smoke.rs#L6279)默认回放[八帧快照](../tests/fixtures/ai/a4_server.json)。指定 `ZCRAFT_PAPER_SERVER_JAR` 后，[采样脚本](../tools/paper_a4.py)启动临时专服并冻结世界。第 2 刻五只幼体成年、僵尸转化，第 3 刻苦力怕消失且脚下泥土保留，在第 20、40、60 刻等采样点检查骷髅与狼的水平距离是否曾从 2 格增至 3 格以上。
@@ -224,6 +224,11 @@
 
 - 僵尸 [DoorInteractGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/DoorInteractGoal.java) 与 [BreakDoorGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/BreakDoorGoal.java) 接入物理步 `horizontalCollision`：仅在发生水平碰撞且存在未完成路径时，扫描 `0..min(nextNodeIndex + 2, nodeCount)` 路径节点上方 `node.y + 1`（角距平方 `<= 2.25`）及自身头顶 `mob.blockPosition().above()` 的可交互木门（`minecraft:mob_interactable_doors`），并允许可破门僵尸沿 `WALKABLE_DOOR` 路径走到闭门前产生碰撞。
 - 持续条件对齐 `breakTime <= 240 && !isOpen() && closerToCenterThan(2.0) && validDifficulty`；每刻以 `1/20` 概率广播 `SOUND_ZOMBIE_WOODEN_DOOR (1019)` 与主手挥臂 `PLAY_CB_ANIMATE(0)`，按 `(int)((float)breakTime / 240.0F * 10.0F)` 变更时发送 `0..=10` 破坏进度，第 `240` 刻移除双格门并广播 `SOUND_ZOMBIE_DOOR_CRASH (1021)` 与 `PARTICLES_AND_SOUND_DESTROY_BLOCK (2001, oldState)`，结束时重置破坏进度 `255`。[二十条 JAR 记录](../tests/fixtures/ai/door.txt)核对碰撞/路径/角距/难度/开门/进度步进与停止边界，[破门回归](../tests/phase6_smoke.rs#L7344)验证碰撞启动、开门中断与完整事件序列。
+
+### A4 第十九批　僵尸踩海龟蛋螺旋搜索、计时与音效
+
+- 僵尸 [ZombieAttackTurtleEggGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/Zombie.java#L579)（[MoveToBlockGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/MoveToBlockGoal.java) / [RemoveBlockGoal](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/RemoveBlockGoal.java)）按原版 `(y, r, x, z)` 螺旋次序搜索水平 `24` 格、垂直 `y = 0, 1, -1, 2, -2, 3, -3`（偏移 `-4..=+2`）内已加载区块的 `turtle_egg` 且上方两格为空气，命中冷却 `reducedTickDelay(20) = 10`、未命中冷却 `reducedTickDelay(200 + rng.nextInt(200))`、`maxStayTicks = rng.nextInt(rng.nextInt(1200) + 1200) + 1200`，并修复 `mob_node_y_cached` 以支持小于 `max_up_step` 的矮方块（海龟蛋、地毯、矮雪）踏上通行。
+- 接近阶段按 `egg.above().closerToCenterThan(pos, 1.14)` 判定抵达、每 `tryTicks % 40 == 0` 重算 `reach=1` 路径并在 `tryTicks > 1200` 放弃；抵达后按 `[pos, below, W, E, N, S, below(2)]` 查找脚下蛋体，每刻设置 `vy = 0.3 / -0.3` 跳踩、每 `6` 刻播放 `entity.zombie.destroy_egg`，第 `61` 刻移除蛋体并播放 `entity.turtle.egg_break`，停止时设置 `fallDistance = 1.0`。[十四条 JAR 记录](../tests/fixtures/ai/turtle_egg.txt)核对螺旋优先级、搜索边界、随机冷却、40 刻重算与踩踏节奏，[踩蛋回归](../tests/phase6_smoke.rs#L7511)验证上方遮挡过滤、踏上踩碎与音效广播。
 
 ### A4–A10　逐族接入
 
