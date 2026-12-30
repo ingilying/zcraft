@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -22,6 +22,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
             raise RuntimeError("Unloaded A4 probe chunk")
     animals = ["cow", "mooshroom", "sheep", "pig", "chicken"]
     console.command("fill 0 79 -16 47 79 31 dirt")
+    if enderman:
+        return enderman_scene(console)
     if drowned:
         return drowned_scene(console)
     if zombies:
@@ -80,6 +82,47 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
             "escaped": escaped if tick == 60 else None,
         })
     return frames
+
+
+def enderman_scene(console):
+    # Part 1: Enderman takes water damage & teleports out of water; arrow immunity + teleport;
+    # targets Endermite and kills/damages it.
+    console.command(
+        "time set midnight",
+        "gamerule minecraft:mob_griefing true",
+        "fill 3 79 3 5 79 5 dirt",
+        "fill 3 80 3 5 80 5 water",
+        'summon enderman 4.5 80 4.5 {PersistenceRequired:1b,Tags:["em_water"]}',
+        'summon enderman 20.5 80 4.5 {PersistenceRequired:1b,Tags:["em_mite"]}',
+        'summon endermite 21.5 80 4.5 {NoAI:1b,PersistenceRequired:1b,Tags:["t_mite"]}',
+        'summon enderman 32.5 80 4.5 {PersistenceRequired:1b,Tags:["em_arrow"]}',
+        'summon arrow 32.5 82.0 3.0 {Motion:[0.0d,0.0d,1.5d]}',
+    )
+    console.step(40)
+    wx, wy, wz = probe_position(console, "em_water")
+    water_hp = float(re.search(r"entity data: ([0-9.]+)f", console.command("data get entity @e[tag=em_water,limit=1] Health")).group(1))
+    ax, ay, az = probe_position(console, "em_arrow")
+    arrow_hp = float(re.search(r"entity data: ([0-9.]+)f", console.command("data get entity @e[tag=em_arrow,limit=1] Health")).group(1))
+    mite_hp_str = console.command("data get entity @e[tag=t_mite,limit=1] Health")
+    mite_hit = ("No entity was found" in mite_hp_str) or (float(re.search(r"entity data: ([0-9.]+)f", mite_hp_str).group(1)) < 8.0)
+
+    # Part 2: EndermanTakeBlock with mob_griefing=true vs false (dirt around enderman).
+    console.command(
+        "kill @e[type=enderman]", "kill @e[type=endermite]",
+        "fill 3 80 3 5 80 5 air",
+        "fill 10 80 10 14 81 14 dirt", "fill 11 80 11 13 81 13 air",
+        'summon enderman 12.5 80 12.5 {PersistenceRequired:1b,Tags:["em_take"]}',
+    )
+    console.step(120)
+    carried_out = console.command("data get entity @e[tag=em_take,limit=1] carriedBlockState")
+    took_block = "minecraft:dirt" in carried_out
+
+    return [{
+        "water_hurts_and_teleports": water_hp < 40.0 and ((wx - 4.5)**2 + (wz - 4.5)**2 > 2.0),
+        "arrow_no_damage_and_teleports": arrow_hp == 40.0 and ((ax - 32.5)**2 + (az - 4.5)**2 > 2.0),
+        "targets_and_hits_endermite": mite_hit,
+        "takes_holdable_block": took_block,
+    }]
 
 
 def drowned_scene(console):
@@ -526,4 +569,5 @@ if __name__ == "__main__":
                 "--silverfish" in sys.argv[2:],
                 "--zombies" in sys.argv[2:],
                 "--drowned" in sys.argv[2:],
+                "--enderman" in sys.argv[2:],
             ), indent=2))

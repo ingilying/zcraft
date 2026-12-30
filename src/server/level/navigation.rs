@@ -80,7 +80,7 @@ pub(super) fn can_open_wooden_door(kind: MobKind) -> bool {
 /// Paper `LivingEntity.maxUpStep` (`Attributes.STEP_HEIGHT`) per species.
 pub(super) fn mob_max_up_step(kind: MobKind) -> f64 {
     match kind {
-        MobKind::IronGolem | MobKind::Drowned => 1.0,
+        MobKind::IronGolem | MobKind::Drowned | MobKind::Enderman => 1.0,
         MobKind::Generic(_) => match kind.entity_type_name() {
             "minecraft:horse"
             | "minecraft:donkey"

@@ -6,7 +6,7 @@
 
 use uuid::Uuid;
 
-use crate::core::{BlockPos, Vec3};
+use crate::core::{BlockPos, GameRegistries, Vec3};
 use crate::nbt::{NbtCompound, NbtTag};
 
 use super::components::{ArmadilloState, BoggedState, CubeSize, EndermiteState, HeadEquipment};
@@ -122,6 +122,14 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
                 NbtTag::IntArray(uuid_to_int_array(starter)),
             );
         }
+    }
+    if let Some(em) = entity.get::<&super::components::EndermanState>()
+        && let Some(state_id) = em.carried_block
+        && let Some(name) = GameRegistries::global().block_name_static_from_state(state_id)
+    {
+        let mut carried = NbtCompound::new();
+        carried.insert("Name", NbtTag::String(name.into()));
+        tag.insert("carriedBlockState", NbtTag::Compound(carried));
     }
     if let Some(creeper) = entity.get::<&CreeperState>() {
         tag.insert("Fuse", NbtTag::Short(creeper.max_fuse as i16));
@@ -530,6 +538,14 @@ pub fn entity_from_nbt_at(
             Some(NbtTag::IntArray(vals)) => uuid_from_int_array(vals),
             _ => None,
         };
+    }
+    if let Some(em) = out.get_mut::<&mut super::components::EndermanState>()
+        && let Some(NbtTag::Compound(carried)) = tag.get("carriedBlockState")
+        && let Some(name) = carried.get_string("Name")
+    {
+        em.carried_block = GameRegistries::global()
+            .block_state_id(name)
+            .filter(|&id| id != 0);
     }
     if let Some(core) = out.get_mut::<&mut MobCore>() {
         core.no_ai = tag.get_byte("NoAI").unwrap_or(0) != 0;

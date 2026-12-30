@@ -402,6 +402,18 @@ impl Default for DrownedState {
     }
 }
 
+/// Runtime & persisted state for Enderman (`carriedBlockState`, stare aggro,
+/// freeze/teleport timers, daylight runaway timer).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EndermanState {
+    pub carried_block: Option<u32>,
+    pub stared_at: bool,
+    pub pending_target: Option<EntityId>,
+    pub aggro_time: u8,
+    pub teleport_time: u8,
+    pub target_change_tick: u64,
+}
+
 /// Armadillo.state from Paper NBT. Only idle armadillos repel spiders.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ArmadilloState {
@@ -1017,6 +1029,9 @@ pub fn build_mob_entity(
     }
     if mob_kind == MobKind::Drowned {
         builder.add(DrownedState::default());
+    }
+    if mob_kind == MobKind::Enderman {
+        builder.add(EndermanState::default());
     }
     if mob_kind == MobKind::ZombieVillager {
         builder.add(ZombieVillagerCuring::default());

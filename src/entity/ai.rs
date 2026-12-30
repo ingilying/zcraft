@@ -802,6 +802,9 @@ pub enum MobGoal {
     DrownedTridentAttack,
     DrownedGoToBeach,
     DrownedSwimUp,
+    EndermanFreezeWhenLookedAt,
+    EndermanLeaveBlock,
+    EndermanTakeBlock,
     LeapAtTarget,
     FollowParent,
     Panic,
@@ -890,6 +893,8 @@ pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
         MobGoal::DrownedTridentAttack => GOAL_MOVE | GOAL_LOOK,
         MobGoal::DrownedGoToBeach => GOAL_MOVE | GOAL_JUMP,
         MobGoal::DrownedSwimUp => 0,
+        MobGoal::EndermanFreezeWhenLookedAt => GOAL_MOVE | GOAL_JUMP,
+        MobGoal::EndermanLeaveBlock | MobGoal::EndermanTakeBlock => 0,
         MobGoal::LeapAtTarget => GOAL_MOVE | GOAL_JUMP,
         MobGoal::FollowParent => 0,
         MobGoal::Panic
@@ -956,6 +961,9 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
         MobGoal::DrownedTridentAttack => 2,
         MobGoal::DrownedGoToBeach => 5,
         MobGoal::DrownedSwimUp => 6,
+        MobGoal::EndermanFreezeWhenLookedAt => 1,
+        MobGoal::EndermanLeaveBlock => 10,
+        MobGoal::EndermanTakeBlock => 11,
         MobGoal::LeapAtTarget => 3,
         MobGoal::FollowParent => 4,
         MobGoal::Panic | MobGoal::EndermanAnger => 1,
@@ -997,7 +1005,8 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
             "minecraft:zombie"
             | "minecraft:husk"
             | "minecraft:zombie_villager"
-            | "minecraft:drowned",
+            | "minecraft:drowned"
+            | "minecraft:enderman",
             MobGoal::LookAtPlayer | MobGoal::RandomLookAround,
         ) => 8,
         (
@@ -1137,7 +1146,7 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
 /// Default registration priority of a target goal, matching the shared production tables.
 pub(crate) const fn default_target_goal_priority(goal: TargetGoal) -> u8 {
     match goal {
-        TargetGoal::HurtBy | TargetGoal::OwnerHurtBy => 1,
+        TargetGoal::HurtBy | TargetGoal::OwnerHurtBy | TargetGoal::EndermanLookForPlayer => 1,
         TargetGoal::OwnerHurt => 2,
         TargetGoal::Nearest(TargetClass::Player) => 2,
         TargetGoal::Nearest(_) | TargetGoal::ResetUniversalAnger => 3,
@@ -1172,14 +1181,10 @@ pub(crate) const fn target_goal_priority(kind: MobKind, goal: TargetGoal) -> u8 
         // Creeper.registerGoals:74, Ghast.registerGoals:61, MagmaCube.addTargetingGoals:44,
         // Slime.addTargetingGoals:43, Phantom.registerGoals:79 at 1.
         (
-            MobKind::Creeper
-            | MobKind::Enderman
-            | MobKind::Ghast
-            | MobKind::MagmaCube
-            | MobKind::Phantom
-            | SLIME,
+            MobKind::Creeper | MobKind::Ghast | MobKind::MagmaCube | MobKind::Phantom | SLIME,
             TargetGoal::Nearest(TargetClass::Player),
         ) => 1,
+        (MobKind::Enderman, TargetGoal::EndermanLookForPlayer) => 1,
         // Witch.registerGoals:75, Vex.registerGoals:95, Ravager.registerGoals:83,
         // IronGolem.registerGoals:78, PolarBear.registerGoals:97 at 3.
         (
@@ -1242,6 +1247,7 @@ pub(crate) const fn target_goal_flags(kind: MobKind, goal: TargetGoal) -> u8 {
 pub(crate) enum TargetClass {
     BabyTurtle,
     Axolotl,
+    Endermite,
     Player,
     Villager,
     IronGolem,
@@ -1255,6 +1261,7 @@ pub(crate) enum TargetGoal {
     HurtBy,
     OwnerHurtBy,
     OwnerHurt,
+    EndermanLookForPlayer,
     Nearest(TargetClass),
     ResetUniversalAnger,
 }
@@ -1267,6 +1274,7 @@ impl TargetGoal {
             self,
             Self::OwnerHurtBy
                 | Self::OwnerHurt
+                | Self::EndermanLookForPlayer
                 | Self::Nearest(TargetClass::Villager | TargetClass::Hostile)
         )
     }
@@ -1327,6 +1335,10 @@ impl TargetGoal {
         const WOLF_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(MobKind::Wolf);
         const WOLF_RESET_ANGER: GoalDefinition<TargetGoal> =
             ResetUniversalAnger.register(MobKind::Wolf);
+        const ENDERMAN_LOOK: GoalDefinition<TargetGoal> =
+            EndermanLookForPlayer.register(MobKind::Enderman);
+        const ENDERMAN_MITE: GoalDefinition<TargetGoal> =
+            Nearest(Endermite).register(MobKind::Enderman);
         const ENDERMAN_RESET_ANGER: GoalDefinition<TargetGoal> =
             ResetUniversalAnger.register(MobKind::Enderman);
         const GOLEM_RESET_ANGER: GoalDefinition<TargetGoal> =
@@ -1345,8 +1357,12 @@ impl TargetGoal {
             TargetGoal::with_slots([CREEPER_PLAYER, CREEPER_HURT]);
         const ENDERMITE_TABLE: [GoalDefinition<TargetGoal>; 2] =
             TargetGoal::with_slots([HURT, PLAYER]);
-        const ENDERMAN_TABLE: [GoalDefinition<TargetGoal>; 3] =
-            TargetGoal::with_slots([CREEPER_PLAYER, CREEPER_HURT, ENDERMAN_RESET_ANGER]);
+        const ENDERMAN_TABLE: [GoalDefinition<TargetGoal>; 4] = TargetGoal::with_slots([
+            ENDERMAN_LOOK,
+            CREEPER_HURT,
+            ENDERMAN_MITE,
+            ENDERMAN_RESET_ANGER,
+        ]);
         const ZOMBIE_TURTLE: [GoalDefinition<TargetGoal>; 5] = TargetGoal::with_slots([
             HURT,
             PLAYER,
@@ -1806,9 +1822,14 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::RandomLookAround,
         ],
         MobKind::Enderman => &[
-            MobGoal::EndermanAnger,
+            MobGoal::Float,
+            MobGoal::EndermanFreezeWhenLookedAt,
             MobGoal::MeleeChase,
             MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+            MobGoal::EndermanLeaveBlock,
+            MobGoal::EndermanTakeBlock,
         ],
         MobKind::ZombifiedPiglin | MobKind::Piglin | MobKind::Blaze => &[
             MobGoal::NetherMob,
@@ -3432,6 +3453,9 @@ mod tests {
             MobGoal::DrownedTridentAttack => "DrownedTridentAttack",
             MobGoal::DrownedGoToBeach => "DrownedGoToBeach",
             MobGoal::DrownedSwimUp => "DrownedSwimUp",
+            MobGoal::EndermanFreezeWhenLookedAt => "EndermanFreezeWhenLookedAt",
+            MobGoal::EndermanLeaveBlock => "EndermanLeaveBlock",
+            MobGoal::EndermanTakeBlock => "EndermanTakeBlock",
             MobGoal::LeapAtTarget => "LeapAtTarget",
             MobGoal::FollowParent => "FollowParent",
             MobGoal::RandomStroll => "RandomStroll",
@@ -3471,6 +3495,9 @@ mod tests {
             MobGoal::DrownedTridentAttack,
             MobGoal::DrownedGoToBeach,
             MobGoal::DrownedSwimUp,
+            MobGoal::EndermanFreezeWhenLookedAt,
+            MobGoal::EndermanLeaveBlock,
+            MobGoal::EndermanTakeBlock,
             MobGoal::LeapAtTarget,
             MobGoal::AvoidEntity(AvoidSpecies::Armadillo),
             MobGoal::FollowParent,
@@ -3498,10 +3525,12 @@ mod tests {
             TargetGoal::HurtBy,
             TargetGoal::OwnerHurtBy,
             TargetGoal::OwnerHurt,
+            TargetGoal::EndermanLookForPlayer,
             TargetGoal::Nearest(TargetClass::Player),
             TargetGoal::Nearest(TargetClass::Villager),
             TargetGoal::Nearest(TargetClass::IronGolem),
             TargetGoal::Nearest(TargetClass::Axolotl),
+            TargetGoal::Nearest(TargetClass::Endermite),
             TargetGoal::Nearest(TargetClass::Piglin),
             TargetGoal::Nearest(TargetClass::Hostile),
             TargetGoal::Nearest(TargetClass::BabyTurtle),
@@ -3535,10 +3564,12 @@ mod tests {
             TargetGoal::HurtBy => "HurtBy",
             TargetGoal::OwnerHurtBy => "OwnerHurtBy",
             TargetGoal::OwnerHurt => "OwnerHurt",
+            TargetGoal::EndermanLookForPlayer => "EndermanLookForPlayer",
             TargetGoal::Nearest(TargetClass::Player) => "NearestPlayer",
             TargetGoal::Nearest(TargetClass::Villager) => "NearestVillager",
             TargetGoal::Nearest(TargetClass::IronGolem) => "NearestIronGolem",
             TargetGoal::Nearest(TargetClass::Axolotl) => "NearestAxolotl",
+            TargetGoal::Nearest(TargetClass::Endermite) => "NearestEndermite",
             TargetGoal::Nearest(TargetClass::Piglin) => "NearestPiglin",
             TargetGoal::Nearest(TargetClass::Hostile) => "NearestHostile",
             TargetGoal::Nearest(TargetClass::BabyTurtle) => "NearestBabyTurtle",

@@ -1,0 +1,8 @@
+[
+  {
+    "water_hurts_and_teleports": true,
+    "arrow_no_damage_and_teleports": true,
+    "targets_and_hits_endermite": true,
+    "takes_holdable_block": true
+  }
+]

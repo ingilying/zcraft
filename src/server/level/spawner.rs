@@ -65,17 +65,21 @@ impl ServerLevel {
             Xoroshiro128PlusPlus::from_seed(self.level_data.seed ^ (self.current_tick as i64));
         let mut to_despawn: Vec<(String, EntityId)> = Vec::new();
 
-        for (ident, tf, mob, cure, villager) in self.entities.query_mut::<(
+        for (ident, tf, mob, cure, villager, enderman) in self.entities.query_mut::<(
             &EntityIdentity,
             &Transform,
             &mut MobCore,
             Option<&crate::entity::components::ZombieVillagerCuring>,
             Option<&crate::entity::VillagerState>,
+            Option<&crate::entity::components::EndermanState>,
         )>() {
             let zv_protected = mob.mob_kind == MobKind::ZombieVillager
                 && (cure.is_some_and(|c| c.is_converting()) || villager.is_some_and(|v| v.xp > 0));
+            let em_protected = mob.mob_kind == MobKind::Enderman
+                && enderman.is_some_and(|e| e.carried_block.is_some());
             if mob.persistence_required
                 || zv_protected
+                || em_protected
                 || mob.mob_kind.entity_type_name() == "minecraft:ender_dragon"
             {
                 continue;

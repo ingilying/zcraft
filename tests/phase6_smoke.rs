@@ -6344,7 +6344,13 @@ fn paper_ai_frames(snapshot: &str, args: &[&str]) -> Vec<serde_json::Value> {
 }
 
 async fn a4_scene() -> (ServerLevel, OutboundReceiver) {
-    let (mut level, rx) = zombie_scene("Observer").await;
+    a4_scene_with_seed(0).await
+}
+
+async fn a4_scene_with_seed(seed: i64) -> (ServerLevel, OutboundReceiver) {
+    let (mut level, h) = make_level();
+    level.level_data.seed = seed;
+    let rx = join(&mut level, &h, 1, "Observer").await;
     level.level_data.mob_griefing = false;
     level
         .with_player_mut(1, |p| p.game_mode = GameMode::Creative)
@@ -8384,6 +8390,388 @@ async fn a5_endermite_and_giant_match_dedicated_paper() {
             frame["health"].as_f64().unwrap(),
             f64::from(level.entity_health(giant).unwrap())
         );
+    }
+}
+
+#[tokio::test]
+async fn a5_enderman_goals_block_carry_and_endermite_target() {
+    use zcraft::nbt::NbtCompound;
+    use zcraft::nbt::NbtTag;
+    let regs = GameRegistries::global();
+    let dirt = regs.block_state_id("minecraft:dirt").unwrap();
+    let water = regs.block_state_id("minecraft:water").unwrap();
+
+    // 1. FloatGoal runs in water and stops once the Enderman is on dry land.
+    let (mut level, _rx) = a4_scene().await;
+    for x in 3..=5 {
+        for z in 3..=5 {
+            level.set_world_block(BlockPos::new(x, 80, z), water).await;
+        }
+    }
+    let swimmer = level
+        .spawn_mob(MobKind::Enderman, Vec3::new(4.5, 80., 4.5))
+        .unwrap();
+    level.tick().await;
+    assert!(
+        level.mob_is_goal_running(swimmer, MobGoal::Float),
+        "Enderman must float in water"
+    );
+    assert!(level.remove_mob_goal(swimmer, MobGoal::Float));
+    assert!(!level.mob_is_goal_running(swimmer, MobGoal::Float));
+
+    // 2. Idle goals: RandomStroll, LookAtPlayer and RandomLookAround.
+    let (mut level, _rx) = a4_scene().await;
+    let idle = level
+        .spawn_mob(MobKind::Enderman, Vec3::new(10.5, 80., 10.5))
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(14., 80., 10.), None, None, true);
+    for goal in [
+        MobGoal::RandomStroll,
+        MobGoal::LookAtPlayer,
+        MobGoal::RandomLookAround,
+    ] {
+        level.set_entity_transform(idle, Vec3::new(10.5, 80., 10.5), None, None, true);
+        for _ in 0..1200 {
+            level.tick().await;
+            if level.mob_is_goal_running(idle, goal) {
+                break;
+            }
+        }
+        assert!(
+            level.mob_is_goal_running(idle, goal),
+            "Enderman must run {goal:?}"
+        );
+        assert!(level.remove_mob_goal(idle, goal));
+        assert!(!level.mob_is_goal_running(idle, goal));
+    }
+
+    // 3. EndermanTakeBlock carries a holdable dirt block only when mob_griefing is on.
+    let (mut level, _rx) = a4_scene().await;
+    level.level_data.mob_griefing = true;
+    for x in 2..=6 {
+        for y in 80..=82 {
+            for z in 2..=6 {
+                if (x, z) != (4, 4) {
+                    level.set_world_block(BlockPos::new(x, y, z), dirt).await;
+                }
+            }
+        }
+    }
+    let taker = level
+        .spawn_mob(MobKind::Enderman, Vec3::new(4.5, 80., 4.5))
+        .unwrap();
+    for goal in [
+        MobGoal::RandomStroll,
+        MobGoal::LookAtPlayer,
+        MobGoal::RandomLookAround,
+    ] {
+        level.remove_mob_goal(taker, goal);
+    }
+    let mut saw_take = false;
+    let mut carried_name = None;
+    for _ in 0..1200 {
+        level.tick().await;
+        saw_take |= level.mob_is_goal_running(taker, MobGoal::EndermanTakeBlock);
+        carried_name = level
+            .entity_to_nbt(taker)
+            .and_then(|tag| tag.get_compound("carriedBlockState").cloned())
+            .and_then(|c| c.get_string("Name").map(str::to_owned));
+        if carried_name.is_some() {
+            break;
+        }
+    }
+    assert!(saw_take, "EndermanTakeBlock must run");
+    assert_eq!(carried_name.as_deref(), Some("minecraft:dirt"));
+
+    // 4. EndermanLeaveBlock places the carried block and clears carriedBlockState.
+    let seed = (0..1_000_000)
+        .find(|&seed| {
+            let mut rng = zcraft::world::noise::LegacyRandomSource::new(seed);
+            rng.next_u32_bounded(2000) == 0 && {
+                rng.next_f64();
+                rng.next_f64() < 0.5
+            }
+        })
+        .unwrap();
+    let (mut level, _rx) = a4_scene_with_seed(seed).await;
+    level.level_data.mob_griefing = true;
+    let leaver = level
+        .spawn_mob(MobKind::Enderman, Vec3::new(8.5, 80., 8.5))
+        .unwrap();
+    for goal in [
+        MobGoal::RandomStroll,
+        MobGoal::LookAtPlayer,
+        MobGoal::RandomLookAround,
+    ] {
+        level.remove_mob_goal(leaver, goal);
+    }
+    let mut tag = level.entity_to_nbt(leaver).unwrap();
+    let mut carried = NbtCompound::new();
+    carried.insert("Name", NbtTag::String("minecraft:dirt".into()));
+    tag.insert("carriedBlockState", NbtTag::Compound(carried));
+    level.remove_entity(leaver);
+    assert!(level.spawn_entity_from_nbt(leaver, &tag));
+    for goal in [
+        MobGoal::RandomStroll,
+        MobGoal::LookAtPlayer,
+        MobGoal::RandomLookAround,
+    ] {
+        level.remove_mob_goal(leaver, goal);
+    }
+    assert!(
+        level
+            .entity_to_nbt(leaver)
+            .unwrap()
+            .get_compound("carriedBlockState")
+            .is_some()
+    );
+    let mut saw_leave = false;
+    for _ in 0..30000 {
+        level.tick().await;
+        if level.mob_is_goal_running(leaver, MobGoal::EndermanLeaveBlock) {
+            saw_leave = true;
+            if level
+                .entity_to_nbt(leaver)
+                .unwrap()
+                .get_compound("carriedBlockState")
+                .is_none()
+            {
+                break;
+            }
+        }
+    }
+    assert!(saw_leave, "EndermanLeaveBlock must run");
+    assert!(
+        level
+            .entity_to_nbt(leaver)
+            .unwrap()
+            .get_compound("carriedBlockState")
+            .is_none(),
+        "carried block must be placed"
+    );
+    let mut placed = false;
+    for x in 6..=11 {
+        for y in 80..=82 {
+            for z in 6..=11 {
+                placed |= level
+                    .get_world_block_sync(zcraft::world::DIM_OVERWORLD, BlockPos::new(x, y, z))
+                    == dirt;
+            }
+        }
+    }
+    assert!(placed, "a dirt block must be placed near the Enderman");
+
+    // 5. mob_griefing=false blocks both take and leave.
+    let (mut level, _rx) = a4_scene().await;
+    level.level_data.mob_griefing = false;
+    for x in 2..=6 {
+        for y in 80..=82 {
+            for z in 2..=6 {
+                if (x, z) != (4, 4) {
+                    level.set_world_block(BlockPos::new(x, y, z), dirt).await;
+                }
+            }
+        }
+    }
+    let quiet = level
+        .spawn_mob(MobKind::Enderman, Vec3::new(4.5, 80., 4.5))
+        .unwrap();
+    for goal in [
+        MobGoal::RandomStroll,
+        MobGoal::LookAtPlayer,
+        MobGoal::RandomLookAround,
+    ] {
+        level.remove_mob_goal(quiet, goal);
+    }
+    let mut quiet_tag = level.entity_to_nbt(quiet).unwrap();
+    let mut quiet_carried = NbtCompound::new();
+    quiet_carried.insert("Name", NbtTag::String("minecraft:dirt".into()));
+    quiet_tag.insert("carriedBlockState", NbtTag::Compound(quiet_carried));
+    level.remove_entity(quiet);
+    assert!(level.spawn_entity_from_nbt(quiet, &quiet_tag));
+    for goal in [
+        MobGoal::RandomStroll,
+        MobGoal::LookAtPlayer,
+        MobGoal::RandomLookAround,
+    ] {
+        level.remove_mob_goal(quiet, goal);
+    }
+    for _ in 0..120 {
+        level.tick().await;
+        assert!(!level.mob_is_goal_running(quiet, MobGoal::EndermanTakeBlock));
+        assert!(!level.mob_is_goal_running(quiet, MobGoal::EndermanLeaveBlock));
+    }
+    assert!(
+        level
+            .entity_to_nbt(quiet)
+            .unwrap()
+            .get_compound("carriedBlockState")
+            .is_some()
+    );
+
+    // 6. NearestEndermite targets an Endermite without requiring player provocation.
+    let (mut level, _rx) = a4_scene().await;
+    level.level_data.mob_griefing = false;
+    let enderman = level
+        .spawn_mob(MobKind::Enderman, Vec3::new(8.5, 80., 8.5))
+        .unwrap();
+    let endermite = level
+        .spawn_mob(MobKind::Endermite, Vec3::new(11.5, 80., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(endermite, true);
+    level.remove_mob_goal(enderman, MobGoal::MeleeChase);
+    tick_until_target(&mut level, enderman, endermite).await;
+    assert_eq!(level.mob_target(enderman), Some(Some(endermite)));
+}
+
+#[tokio::test]
+async fn a5_enderman_stare_pumpkin_freeze_and_teleport() {
+    fn aim_player(level: &mut ServerLevel, player_pos: Vec3, target_eye: Vec3) {
+        let player_eye = Vec3::new(player_pos.x, player_pos.y + 1.62, player_pos.z);
+        let dx = target_eye.x - player_eye.x;
+        let dy = target_eye.y - player_eye.y;
+        let dz = target_eye.z - player_eye.z;
+        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+        let yaw = -dx.atan2(dz).to_degrees();
+        let pitch = -(dy / dist).asin().to_degrees();
+        assert!(level.set_entity_transform(
+            1,
+            player_pos,
+            Some(yaw as f32),
+            Some(pitch as f32),
+            true
+        ));
+    }
+
+    let player_pos = Vec3::new(14.5, 80., 10.5);
+    let mob_pos = Vec3::new(9.5, 80., 10.5);
+    let mob_eye = Vec3::new(
+        mob_pos.x,
+        mob_pos.y + MobKind::Enderman.eye_height(),
+        mob_pos.z,
+    );
+
+    // 1. Staring at an Enderman starts EndermanLookForPlayer, then freezes it.
+    let (mut level, _rx) = a4_scene().await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    aim_player(&mut level, player_pos, mob_eye);
+    let stared = level.spawn_mob(MobKind::Enderman, mob_pos).unwrap();
+    tick_until_target(&mut level, stared, 1).await;
+    tick_until_goal(&mut level, stared, MobGoal::EndermanFreezeWhenLookedAt).await;
+    assert_eq!(level.mob_target(stared), Some(Some(1)));
+    assert!(!level.mob_is_goal_running(stared, MobGoal::MeleeChase));
+
+    // 2. A carved pumpkin blocks stare detection; removing it restores the goal.
+    let (mut level, _rx) = a4_scene().await;
+    level
+        .with_player_mut(1, |p| {
+            p.game_mode = GameMode::Survival;
+            p.inventory.set(
+                5,
+                ItemStack::from_name("minecraft:carved_pumpkin", 1).unwrap(),
+            );
+        })
+        .unwrap();
+    aim_player(&mut level, player_pos, mob_eye);
+    let disguised = level.spawn_mob(MobKind::Enderman, mob_pos).unwrap();
+    for goal in [
+        MobGoal::RandomStroll,
+        MobGoal::LookAtPlayer,
+        MobGoal::RandomLookAround,
+    ] {
+        level.remove_mob_goal(disguised, goal);
+    }
+    for _ in 0..80 {
+        level.tick().await;
+        assert_eq!(level.mob_target(disguised), Some(None));
+        assert!(!level.mob_is_goal_running(disguised, MobGoal::EndermanFreezeWhenLookedAt));
+    }
+    level
+        .with_player_mut(1, |p| p.inventory.set(5, ItemStack::empty()))
+        .unwrap();
+    tick_until_target(&mut level, disguised, 1).await;
+    tick_until_goal(&mut level, disguised, MobGoal::EndermanFreezeWhenLookedAt).await;
+
+    // 3. Provoked Enderman targets the player and runs MeleeChase while not stared at.
+    let (mut level, _rx) = a4_scene().await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, player_pos, Some(180.0), Some(0.0), true);
+    let provoked = level.spawn_mob(MobKind::Enderman, mob_pos).unwrap();
+    assert!(level.hurt(provoked, Some(1), DamageKind::Melee, 1.0));
+    tick_until_target(&mut level, provoked, 1).await;
+    tick_until_goal(&mut level, provoked, MobGoal::MeleeChase).await;
+    assert!(!level.mob_is_goal_running(provoked, MobGoal::EndermanFreezeWhenLookedAt));
+
+    // 4. Arrow immunity repeatedly teleports without dealing damage.
+    let (mut level, _rx) = a4_scene().await;
+    let shooter = level
+        .spawn_mob(MobKind::Enderman, Vec3::new(24.5, 80., 8.5))
+        .unwrap();
+    let start = level.entity_position(shooter).unwrap();
+    assert_eq!(level.entity_health(shooter), Some(40.0));
+    assert!(!level.hurt(shooter, Some(1), DamageKind::Arrow, 4.0));
+    assert_eq!(level.entity_health(shooter), Some(40.0));
+    let moved = level.entity_position(shooter).unwrap();
+    assert!(
+        moved.distance_squared(start) > 1.0,
+        "arrow must trigger teleport: {start:?} -> {moved:?}"
+    );
+
+    // 5. Water deals damage and teleports the Enderman out.
+    let (mut level, _rx) = a4_scene().await;
+    enderman_landing_floor(
+        &mut level,
+        GameRegistries::global()
+            .block_state_id("minecraft:dirt")
+            .unwrap(),
+    )
+    .await;
+    for x in 3..=5 {
+        for z in 3..=5 {
+            level
+                .set_world_block(BlockPos::new(x, 80, z), water_state())
+                .await;
+        }
+    }
+    let wet = level
+        .spawn_mob(MobKind::Enderman, Vec3::new(4.5, 80., 4.5))
+        .unwrap();
+    let start = level.entity_position(wet).unwrap();
+    let mut escaped = false;
+    for _ in 0..80 {
+        level.tick().await;
+        let hp = level.entity_health(wet).unwrap_or(40.0);
+        let pos = level.entity_position(wet).unwrap();
+        if hp < 40.0 && (pos.x - start.x).powi(2) + (pos.z - start.z).powi(2) > 2.0 {
+            escaped = true;
+            break;
+        }
+    }
+    assert!(escaped, "water must hurt and teleport the Enderman");
+}
+
+fn water_state() -> u32 {
+    GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap()
+}
+
+/// a4_scene uses SuperflatGenerator, which also has ground at y = -48. Add an
+/// intermediate floor so Enderman random teleports below y = 79 stay near the
+/// probe area instead of landing 128 blocks down and despawning.
+async fn enderman_landing_floor(level: &mut ServerLevel, block: u32) {
+    for cpos in level.chunks.loaded_positions().await {
+        let chunk = level.chunks.get_or_load_chunk(cpos).await.unwrap();
+        let mut chunk = chunk.write().unwrap();
+        for x in 0..16 {
+            for z in 0..16 {
+                chunk.set_block(x, 47, z, block);
+            }
+        }
     }
 }
 
@@ -10799,4 +11187,102 @@ async fn a5_drowned_matches_dedicated_paper() {
         expected["day_trident_hits_dry_target"],
         level.entity_health(g_day).unwrap_or(100.0) < 100.0
     );
+}
+
+#[tokio::test]
+async fn a5_enderman_matches_dedicated_paper() {
+    let frames = paper_ai_frames(
+        include_str!("fixtures/ai/a5_enderman.json"),
+        &["--enderman"],
+    );
+    let expected = &frames[0];
+    let regs = GameRegistries::global();
+    let dirt = regs.block_state_id("minecraft:dirt").unwrap();
+    let water = regs.block_state_id("minecraft:water").unwrap();
+
+    // Part 1 (midnight): water damage/teleport, arrow immunity/teleport, Endermite targeting.
+    let (mut level, _rx) = a4_scene().await;
+    level.level_data.mob_griefing = true;
+    enderman_landing_floor(&mut level, dirt).await;
+    for x in 3..=5 {
+        for z in 3..=5 {
+            level.set_world_block(BlockPos::new(x, 80, z), water).await;
+        }
+    }
+    let em_water = level
+        .spawn_mob(MobKind::Enderman, Vec3::new(4.5, 80., 4.5))
+        .unwrap();
+    let _em_mite = level
+        .spawn_mob(MobKind::Enderman, Vec3::new(20.5, 80., 4.5))
+        .unwrap();
+    let t_mite = level
+        .spawn_mob(MobKind::Endermite, Vec3::new(21.5, 80., 4.5))
+        .unwrap();
+    level.set_mob_no_ai(t_mite, true);
+    let em_arrow = level
+        .spawn_mob(MobKind::Enderman, Vec3::new(32.5, 80., 4.5))
+        .unwrap();
+    let arrow = level
+        .spawn_projectile_in(
+            zcraft::world::DIM_OVERWORLD,
+            1,
+            ProjectileKind::Arrow,
+            Vec3::new(32.5, 82.0, 3.0),
+            Vec3::new(0.0, 0.0, 1.5),
+        )
+        .unwrap();
+    for _ in 0..40 {
+        level.tick().await;
+    }
+    assert!(!level.has_entity(arrow));
+    let water_hp = level.entity_health(em_water).unwrap_or(40.0);
+    let wpos = level.entity_position(em_water).unwrap();
+    let arrow_hp = level.entity_health(em_arrow).unwrap_or(40.0);
+    let apos = level.entity_position(em_arrow).unwrap();
+    assert_eq!(
+        expected["water_hurts_and_teleports"],
+        water_hp < 40.0 && (wpos.x - 4.5).powi(2) + (wpos.z - 4.5).powi(2) > 2.0
+    );
+    assert_eq!(
+        expected["arrow_no_damage_and_teleports"],
+        arrow_hp == 40.0 && (apos.x - 32.5).powi(2) + (apos.z - 4.5).powi(2) > 2.0
+    );
+    assert_eq!(
+        expected["targets_and_hits_endermite"],
+        level.entity_health(t_mite).is_none_or(|hp| hp < 8.0)
+    );
+
+    // Part 2: EndermanTakeBlock picks up dirt from the hollow dirt shell.
+    let (mut level, _rx) = a4_scene().await;
+    level.level_data.mob_griefing = true;
+    for x in 10..=14 {
+        for y in 80..=81 {
+            for z in 10..=14 {
+                level.set_world_block(BlockPos::new(x, y, z), dirt).await;
+            }
+        }
+    }
+    for x in 11..=13 {
+        for y in 80..=81 {
+            for z in 11..=13 {
+                level.set_world_block(BlockPos::new(x, y, z), 0).await;
+            }
+        }
+    }
+    let em_take = level
+        .spawn_mob(MobKind::Enderman, Vec3::new(12.5, 80., 12.5))
+        .unwrap();
+    let mut took = false;
+    for _ in 0..400 {
+        level.tick().await;
+        let carried = level.entity_to_nbt(em_take).and_then(|tag| {
+            tag.get_compound("carriedBlockState")
+                .and_then(|c| c.get_string("Name").map(str::to_owned))
+        });
+        if carried.as_deref() == Some("minecraft:dirt") {
+            took = true;
+            break;
+        }
+    }
+    assert_eq!(expected["takes_holdable_block"], took);
 }

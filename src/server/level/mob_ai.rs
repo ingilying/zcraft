@@ -15,7 +15,9 @@ use crate::entity::ai::{
     TargetGoal, active_mob_goal_definitions, goals_for_mob, mob_goal_definitions,
     reduced_tick_delay, rotate_towards, target_goal_interval, target_goal_unseen_ticks,
 };
-use crate::entity::components::{DrownedState, EndermiteState, Retaliation, SilverfishState};
+use crate::entity::components::{
+    DrownedState, EndermanState, EndermiteState, Retaliation, SilverfishState,
+};
 use crate::entity::physics::{Fluid, body_fluid};
 use crate::entity::{
     ActivationState, Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind,
@@ -25,8 +27,9 @@ use crate::entity::{
     build_mob_entity, mob_uses_brain,
 };
 use crate::protocol::entity_data::{
-    DATA_CREEPER_SWELL_DIR, DATA_ENDERMAN_CREEPY, DATA_GUARDIAN_ATTACK_TARGET, DATA_MOB_FLAGS,
-    DATA_SHARED_FLAGS, EntityDataValue, FLAG_ON_FIRE, encode_set_entity_data, encode_set_equipment,
+    DATA_CREEPER_SWELL_DIR, DATA_ENDERMAN_CARRY_STATE, DATA_ENDERMAN_CREEPY,
+    DATA_ENDERMAN_STARED_AT, DATA_GUARDIAN_ATTACK_TARGET, DATA_MOB_FLAGS, DATA_SHARED_FLAGS,
+    EntityDataValue, FLAG_ON_FIRE, encode_set_entity_data, encode_set_equipment,
 };
 use crate::protocol::packets::{
     encode_explode, encode_level_particles, encode_section_blocks_update, ids,
@@ -345,6 +348,8 @@ struct ActionGoalInputs<'a> {
     drowned_bright: bool,
     drowned_ok_target: bool,
     sea_level: i32,
+    enderman_frozen: bool,
+    enderman_carried: Option<u32>,
     is_sitting: bool,
     owner_distance: Option<f64>,
     can_float: bool,
@@ -375,6 +380,9 @@ struct ActionGoalState {
     drowned_water: Option<BlockPos>,
     drowned_beach: Option<BlockPos>,
     drowned_swim_up: bool,
+    enderman_freeze: bool,
+    enderman_leave_block: bool,
+    enderman_take_block: bool,
     dropped_target: bool,
     creeper_swell: bool,
     escape: Option<(EntityId, BlockPos, bool)>,
@@ -2134,6 +2142,17 @@ impl ServerLevel {
                             base_ok
                         }
                     }
+                    MobGoal::EndermanFreezeWhenLookedAt => inputs.enderman_frozen,
+                    MobGoal::EndermanLeaveBlock => {
+                        inputs.enderman_carried.is_some()
+                            && self.level_data.mob_griefing
+                            && rng.borrow_mut().next_u32_bounded(reduced_tick_delay(2000)) == 0
+                    }
+                    MobGoal::EndermanTakeBlock => {
+                        inputs.enderman_carried.is_none()
+                            && self.level_data.mob_griefing
+                            && rng.borrow_mut().next_u32_bounded(reduced_tick_delay(20)) == 0
+                    }
                     MobGoal::FollowParent => {
                         parent.is_some() && (!running || previous_parent == parent)
                     }
@@ -2717,6 +2736,15 @@ impl ServerLevel {
                 MobGoal::DrownedSwimUp if core.goal_selector.should_tick(def, full_ai) => {
                     state.drowned_swim_up = true;
                 }
+                MobGoal::EndermanFreezeWhenLookedAt => {
+                    state.enderman_freeze = true;
+                }
+                MobGoal::EndermanLeaveBlock if core.goal_selector.should_tick(def, full_ai) => {
+                    state.enderman_leave_block = true;
+                }
+                MobGoal::EndermanTakeBlock if core.goal_selector.should_tick(def, full_ai) => {
+                    state.enderman_take_block = true;
+                }
                 MobGoal::Float if core.goal_selector.should_tick(def, full_ai) => {
                     state.floating = true
                 }
@@ -2902,7 +2930,6 @@ impl ServerLevel {
         let mut ranged_shots: Vec<(String, EntityId, Vec3, Vec3, ProjectileKind)> = Vec::new();
         let mut fall_damage: Vec<(EntityId, f32)> = Vec::new();
         let mut metadata_broadcasts: Vec<MetadataBroadcast> = Vec::new();
-        let mut particle_broadcasts: Vec<(String, Vec3)> = Vec::new();
         let mut brain_side_effects = BrainSideEffects::default();
 
         let is_daytime = (0..12_500).contains(&self.day_time.rem_euclid(24_000));
@@ -2918,6 +2945,8 @@ impl ServerLevel {
         let mut births = Vec::new();
         let mut tadpoles = Vec::new();
         let mut puffers = Vec::new();
+        let mut water_damage: Vec<EntityId> = Vec::new();
+        let mut enderman_teleports: Vec<(EntityId, Option<Vec3>)> = Vec::new();
         for &(mob_id, mob_handle) in &perception.active_mobs {
             let (
                 mob_kind,
@@ -3251,15 +3280,16 @@ impl ServerLevel {
                 continue;
             }
 
-            // Enderman water-avoidance teleport (triggers in water even when idle/not aggroed)
+            // Paper `LivingEntity.aiStep` (`isSensitiveToWater`): Enderman takes 1.0 Drown damage
+            // in water or open-sky rain, which in `combat.rs` triggers its 90% teleport escape.
             if mob_kind == MobKind::Enderman {
-                let feet_state = dim_cache.for_dim(&dim_id).get_block(mob_pos.block_pos());
-                if path_block(feet_state) == PathBlock::Water {
-                    let tp = Vec3::new(mob_pos.x + 8.0, mob_pos.y + 1.0, mob_pos.z + 8.0);
-                    self.entities.set_transform(mob_id, tp, None, None, false);
-                    self.entities.set_velocity(mob_id, Vec3::ZERO);
-                    particle_broadcasts.push((dim_id.clone(), tp));
-                    continue;
+                let cache = dim_cache.for_dim(&dim_id);
+                let in_water =
+                    body_fluid(collider.bounding_box(mob_pos), |p| cache.get_block(p)).water();
+                let in_rain =
+                    self.level_data.raining && cache.get_sky_light(mob_pos.block_pos()) >= 15;
+                if in_water || in_rain {
+                    water_damage.push(mob_id);
                 }
             }
 
@@ -3270,7 +3300,7 @@ impl ServerLevel {
             let is_universally_angry = neutral && self.is_angry_at_all_players(mob_id);
             let can_target = match mob_kind {
                 MobKind::Giant => false,
-                MobKind::IronGolem => true,
+                MobKind::IronGolem | MobKind::Enderman => true,
                 _ if mob_kind.entity_type_name() == "minecraft:bee" => {
                     angry_at.is_some()
                         || is_universally_angry
@@ -3387,6 +3417,19 @@ impl ServerLevel {
                         let mut owner_event = None;
                         let pending = combat.pending_retaliation;
                         let mob_box = collider.bounding_box(mob_pos);
+                        let mut enderman_pending_start: Option<EntityId> = None;
+                        let em_pending_now = if mob_kind == MobKind::Enderman {
+                            self.entities
+                                .get_comp::<EndermanState>(mob_id)
+                                .and_then(|e| e.pending_target)
+                        } else {
+                            None
+                        };
+                        let enderman_passenger = mob_kind == MobKind::Enderman
+                            && self
+                                .entities
+                                .get_comp::<MobMount>(mob_id)
+                                .is_some_and(|m| m.passenger_id.is_some());
                         let changes = combat.target_selector.update(
                             definitions,
                             |def| {
@@ -3396,6 +3439,38 @@ impl ServerLevel {
                                         && pending == Some(Retaliation::Direct)
                                         && hurt_by_target
                                             .is_some_and(|id| self.entities.player(id).is_some());
+                                }
+                                if goal == TargetGoal::EndermanLookForPlayer {
+                                    let found = perception.players.get(&dim_id).and_then(|grid| {
+                                        grid.nearest_attackable_player(
+                                            mob_kind,
+                                            mob_pos,
+                                            eye,
+                                            range,
+                                            |id, pos, _| {
+                                                let is_passenger = self
+                                                    .entities
+                                                    .get_comp::<MobMount>(mob_id)
+                                                    .is_some_and(|m| m.passenger_id == Some(id));
+                                                if is_passenger
+                                                    || self.ai_allies(mob_id, id)
+                                                    || !self.mob_can_attack(mob_kind, id)
+                                                {
+                                                    return false;
+                                                }
+                                                angry_at == Some(id)
+                                                    || is_universally_angry
+                                                    || self.enderman_is_stared_at(
+                                                        &dim_id, eye, id, pos,
+                                                    )
+                                            },
+                                        )
+                                    });
+                                    if let Some((pid, _)) = found {
+                                        enderman_pending_start = Some(pid);
+                                        return true;
+                                    }
+                                    return false;
                                 }
                                 if !can_target
                                     || (spider_in_light && matches!(goal, TargetGoal::Nearest(_)))
@@ -3409,6 +3484,7 @@ impl ServerLevel {
                                     return false;
                                 }
                                 let candidate = match goal {
+                                    TargetGoal::EndermanLookForPlayer => unreachable!(),
                                     TargetGoal::OwnerHurtBy | TargetGoal::OwnerHurt => self
                                         .wolf_owner_target(mob_id, goal)
                                         .and_then(|(id, tick)| {
@@ -3483,8 +3559,126 @@ impl ServerLevel {
                                 }
                                 candidate.is_some()
                             },
-                            |def| def.goal != TargetGoal::ResetUniversalAnger && retained.is_some(),
+                            |def| {
+                                if def.goal == TargetGoal::ResetUniversalAnger {
+                                    return false;
+                                }
+                                if def.goal == TargetGoal::EndermanLookForPlayer {
+                                    if let Some(pid) = em_pending_now {
+                                        return live_target(pid).is_some_and(|(id, pos)| {
+                                            !enderman_passenger
+                                                && (angry_at == Some(id)
+                                                    || is_universally_angry
+                                                    || self.enderman_is_stared_at(
+                                                        &dim_id, eye, id, pos,
+                                                    ))
+                                        });
+                                    }
+                                    return !enderman_passenger && retained.is_some();
+                                }
+                                retained.is_some()
+                            },
                         );
+                        let mut enderman_look_at_pending: Option<Vec3> = None;
+                        if mob_kind == MobKind::Enderman {
+                            let em_slot = definitions
+                                .iter()
+                                .find(|d| d.goal == TargetGoal::EndermanLookForPlayer)
+                                .map(|d| d.slot);
+                            if let Some(slot) = em_slot {
+                                if changes.started.contains(&slot)
+                                    && let Some(mut em) =
+                                        self.entities.get_comp_mut::<EndermanState>(mob_id)
+                                {
+                                    em.pending_target = enderman_pending_start;
+                                    em.aggro_time = reduced_tick_delay(5) as u8;
+                                    em.teleport_time = 0;
+                                    if !em.stared_at {
+                                        em.stared_at = true;
+                                        metadata_broadcasts.push((
+                                            dim_id.clone(),
+                                            mob_id,
+                                            vec![(
+                                                DATA_ENDERMAN_STARED_AT,
+                                                EntityDataValue::Boolean(true),
+                                            )],
+                                        ));
+                                    }
+                                }
+                                if changes.stopped.contains(&slot)
+                                    && let Some(mut em) =
+                                        self.entities.get_comp_mut::<EndermanState>(mob_id)
+                                {
+                                    em.pending_target = None;
+                                    em.aggro_time = 0;
+                                    em.teleport_time = 0;
+                                }
+                                if combat.target_selector.is_slot_running(slot) {
+                                    let pending_pid = self
+                                        .entities
+                                        .get_comp::<EndermanState>(mob_id)
+                                        .and_then(|e| e.pending_target);
+                                    if let Some(pid) = pending_pid {
+                                        if let Some((_, ppos)) = live_target(pid) {
+                                            enderman_look_at_pending =
+                                                Some(self.target_eye(pid, ppos));
+                                        }
+                                        let ready = self
+                                            .entities
+                                            .get_comp_mut::<EndermanState>(mob_id)
+                                            .is_some_and(|mut em| {
+                                                em.aggro_time = em.aggro_time.saturating_sub(1);
+                                                if em.aggro_time == 0 {
+                                                    em.pending_target = None;
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            });
+                                        if ready {
+                                            nearest = live_target(pid);
+                                        }
+                                    } else if let Some((tid, tpos)) = nearest
+                                        && self.entities.player(tid).is_some()
+                                        && !self
+                                            .entities
+                                            .get_comp::<MobMount>(mob_id)
+                                            .is_some_and(|m| m.vehicle_id.is_some())
+                                    {
+                                        let stared =
+                                            self.enderman_is_stared_at(&dim_id, eye, tid, tpos);
+                                        let dist_sq = mob_pos.distance_squared(tpos);
+                                        if let Some(mut em) =
+                                            self.entities.get_comp_mut::<EndermanState>(mob_id)
+                                        {
+                                            if stared {
+                                                if dist_sq < 16.0 {
+                                                    enderman_teleports.push((mob_id, None));
+                                                }
+                                                em.teleport_time = 0;
+                                            } else if dist_sq > 256.0 {
+                                                em.teleport_time =
+                                                    em.teleport_time.saturating_add(1);
+                                                if em.teleport_time >= reduced_tick_delay(30) as u8
+                                                {
+                                                    enderman_teleports.push((
+                                                        mob_id,
+                                                        Some(self.target_eye(tid, tpos)),
+                                                    ));
+                                                    em.teleport_time = 0;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(look_pos) = enderman_look_at_pending
+                            && let Some(mut controls) =
+                                self.entities.get_comp_mut::<MobControls>(mob_id)
+                        {
+                            controls.look_control.set_look_at(look_pos, 10.0, 10.0);
+                        }
                         alert_attacker = consume_started_retaliation(
                             combat,
                             definitions,
@@ -3724,6 +3918,20 @@ impl ServerLevel {
                             || self.entity_in_water(tid, tpos, dim_cache.for_dim(&dim_id))
                     });
                 let sea_level = self.dimensions.get(&dim_id).map_or(63, |d| d.sea_level);
+                let (enderman_frozen, enderman_carried) = if mob_kind == MobKind::Enderman {
+                    let carried = self
+                        .entities
+                        .get_comp::<EndermanState>(mob_id)
+                        .and_then(|e| e.carried_block);
+                    let frozen = nearest.is_some_and(|(tid, tpos)| {
+                        self.entities.player(tid).is_some()
+                            && mob_pos.distance_squared(tpos) <= 256.0
+                            && self.enderman_is_stared_at(&dim_id, eye, tid, tpos)
+                    });
+                    (frozen, carried)
+                } else {
+                    (false, None)
+                };
                 action_state = self.update_mob_action_goals(
                     &ActionGoalInputs {
                         zombie,
@@ -3740,6 +3948,8 @@ impl ServerLevel {
                         drowned_bright,
                         drowned_ok_target,
                         sea_level,
+                        enderman_frozen,
+                        enderman_carried,
                         is_sitting,
                         owner_distance: owner_pos.map(|(_, pos)| mob_pos.distance_squared(pos)),
                         can_climb_snow,
@@ -3779,6 +3989,14 @@ impl ServerLevel {
                 {
                     expired_mites.push((mob_id, dim_id.clone()));
                     continue;
+                }
+                if action_state.enderman_leave_block {
+                    self.enderman_leave_block(&dim_id, mob_id, mob_pos, &mut target_random)
+                        .await;
+                }
+                if action_state.enderman_take_block {
+                    self.enderman_take_block(&dim_id, mob_id, mob_pos, &mut target_random)
+                        .await;
                 }
                 if action_state.climbing_snow
                     && let Some(controls) = self
@@ -3820,6 +4038,19 @@ impl ServerLevel {
                         full_ai || force_path,
                         reach,
                     );
+                } else if mob_kind == MobKind::Enderman && action_state.enderman_freeze {
+                    let freeze_look = nearest.map(|(tid, tpos)| self.target_eye(tid, tpos));
+                    if let Some((nav, controls)) = self
+                        .entities
+                        .query_handle_mut::<(&mut MobNavigation, &mut MobControls)>(mob_handle)
+                    {
+                        nav.stop();
+                        controls.move_control.set_wait();
+                        if let Some(look_pos) = freeze_look {
+                            controls.look_control.set_look_at_default(look_pos);
+                        }
+                    }
+                    skip_navigation = true;
                 } else if mob_kind == crate::entity::MobKind::Creeper && action_state.creeper_swell
                 {
                     if let Some((nav, controls)) = self
@@ -5023,16 +5254,79 @@ impl ServerLevel {
             // Stage 5: customServerAiStep — species hooks (persistent anger, aggressive flags,
             // Creeper swell fuse, Guardian beam).
             if neutral {
-                let target = nearest.map(|(id, _)| id);
-                if mob_kind == MobKind::Enderman && target.is_some() != previous_target.is_some() {
-                    metadata_broadcasts.push((
-                        dim_id.clone(),
-                        mob_id,
-                        vec![(
+                let mut target = nearest.map(|(id, _)| id);
+                if mob_kind == MobKind::Enderman {
+                    if target.is_some() != previous_target.is_some() {
+                        let mut entries = vec![(
                             DATA_ENDERMAN_CREEPY,
                             EntityDataValue::Boolean(target.is_some()),
-                        )],
-                    ));
+                        )];
+                        if let Some(mut em) = self.entities.get_comp_mut::<EndermanState>(mob_id) {
+                            if target.is_some() {
+                                em.target_change_tick = self.current_tick;
+                            } else {
+                                em.target_change_tick = 0;
+                                if em.stared_at {
+                                    em.stared_at = false;
+                                    entries.push((
+                                        DATA_ENDERMAN_STARED_AT,
+                                        EntityDataValue::Boolean(false),
+                                    ));
+                                }
+                            }
+                        }
+                        metadata_broadcasts.push((dim_id.clone(), mob_id, entries));
+                    }
+                    // Paper `Enderman.customServerAiStep`: daylight runaway after >= 600 ticks.
+                    if target.is_some() && self.is_bright_outside(&dim_id) {
+                        let change_tick = self
+                            .entities
+                            .get_comp::<EndermanState>(mob_id)
+                            .map_or(0, |e| e.target_change_tick);
+                        if self.current_tick >= change_tick.saturating_add(600) {
+                            let bp = mob_pos.block_pos();
+                            let sky_darken = self.sky_darken_for(&dim_id);
+                            let ambient_light = self
+                                .dimensions
+                                .get(&dim_id)
+                                .map_or(0.0, |d| d.dimension_type.ambient_light);
+                            let cache = dim_cache.for_dim(&dim_id);
+                            let sky = cache.get_sky_light(bp);
+                            let local_light =
+                                sky.saturating_sub(sky_darken).max(cache.block_light(bp));
+                            let br = light_level_magic_value(local_light, ambient_light);
+                            if br > 0.5
+                                && sky >= 15
+                                && target_random.next_f32() * 30.0 < (br - 0.4) * 2.0
+                            {
+                                target = None;
+                                if let Some(mut combat) =
+                                    self.entities.get_comp_mut::<MobCombatTarget>(mob_id)
+                                {
+                                    combat.target_entity = None;
+                                    combat.target_selector.stop_flag(
+                                        TargetGoal::registrations(mob_kind),
+                                        GOAL_TARGET,
+                                    );
+                                }
+                                if let Some(mut em) =
+                                    self.entities.get_comp_mut::<EndermanState>(mob_id)
+                                {
+                                    em.target_change_tick = 0;
+                                    em.stared_at = false;
+                                }
+                                metadata_broadcasts.push((
+                                    dim_id.clone(),
+                                    mob_id,
+                                    vec![
+                                        (DATA_ENDERMAN_CREEPY, EntityDataValue::Boolean(false)),
+                                        (DATA_ENDERMAN_STARED_AT, EntityDataValue::Boolean(false)),
+                                    ],
+                                ));
+                                enderman_teleports.push((mob_id, None));
+                            }
+                        }
+                    }
                 }
                 if let Some(uuid) = target.and_then(|id| self.entity_uuid(id))
                     && let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob_id)
@@ -5453,27 +5747,6 @@ impl ServerLevel {
                 );
             }
         }
-        let portal_particle = GameplayTables::global()
-            .particle_type_id("minecraft:portal")
-            .unwrap_or(70) as i32;
-        for (dim, pos) in particle_broadcasts {
-            let body = encode_level_particles(
-                false,
-                false,
-                pos,
-                [0.5, 0.8, 0.5],
-                0.1,
-                16,
-                portal_particle,
-            );
-            self.broadcast_within_range_in_dimension(
-                &dim,
-                pos,
-                -1,
-                64.0 * 64.0,
-                OutboundPacket::new(ids::PLAY_CB_LEVEL_PARTICLES, body),
-            );
-        }
         for (dim, mob_id) in melee_swings {
             self.broadcast_to_observers(
                 &dim,
@@ -5562,6 +5835,16 @@ impl ServerLevel {
         }
         for (eid, damage) in fall_damage {
             self.hurt(eid, None, DamageKind::Fall, damage);
+        }
+        for eid in water_damage {
+            self.hurt(eid, None, DamageKind::Drown, 1.0);
+        }
+        for (eid, toward) in enderman_teleports {
+            if let Some(target_pos) = toward {
+                self.enderman_teleport_towards(eid, target_pos);
+            } else {
+                self.enderman_teleport(eid);
+            }
         }
         for (dim, shooter_id, origin, vel, kind) in ranged_shots {
             let shooter_kind = self.mob_kind(shooter_id);
@@ -7247,6 +7530,8 @@ impl ServerLevel {
                         drowned_bright,
                         drowned_ok_target: mob_kind == MobKind::Drowned && !drowned_bright,
                         sea_level,
+                        enderman_frozen: false,
+                        enderman_carried: None,
                         is_sitting,
                         owner_distance: None,
                         can_float,
@@ -7371,6 +7656,20 @@ impl ServerLevel {
                                 )
                                 .and_then(live_target_any_range)
                                 .filter(|(id, pos)| eligible(*id, *pos, false, false)),
+                                TargetGoal::EndermanLookForPlayer => {
+                                    perception.players.get(&dim_id).and_then(|grid| {
+                                        grid.nearest_attackable_player(
+                                            mob_kind,
+                                            mob_pos,
+                                            eye,
+                                            range,
+                                            |id, pos, _| {
+                                                (angry_at == Some(id) || is_universally_angry)
+                                                    && eligible(id, pos, false, false)
+                                            },
+                                        )
+                                    })
+                                }
                                 TargetGoal::Nearest(TargetClass::Player) => {
                                     perception.players.get(&dim_id).and_then(|grid| {
                                         grid.nearest_attackable_player(
@@ -8795,6 +9094,447 @@ impl ServerLevel {
             .then_some((below, regs.block_state_id("minecraft:dirt")?))
     }
 
+    /// Paper `EnderMan.isBeingStaredBy0`: checks `#gaze_disguise_equipment` (carved pumpkin)
+    /// and `LivingEntity.isLookingAtMe(player, 0.025, true, false, mob_eye.y)`.
+    fn enderman_is_stared_at(
+        &self,
+        dim: &str,
+        mob_eye: Vec3,
+        player_id: EntityId,
+        player_pos: Vec3,
+    ) -> bool {
+        let disguised = self
+            .with_player(player_id, |player| {
+                let helmet = player.inventory.get(5);
+                if helmet.is_empty() {
+                    return false;
+                }
+                let Some(name) = GameRegistries::global().items.get_key_by_id(helmet.item_id)
+                else {
+                    return false;
+                };
+                crate::core::TagRegistry::global().has_tag(
+                    "item",
+                    "minecraft:gaze_disguise_equipment",
+                    &name.to_string(),
+                )
+            })
+            .unwrap_or(false);
+        if disguised {
+            return false;
+        }
+        let Some(tf) = self.entities.transform(player_id) else {
+            return false;
+        };
+        let pitch_rad = f64::from(tf.pitch).to_radians();
+        let yaw_rad = f64::from(-tf.yaw).to_radians();
+        let cos_pitch = pitch_rad.cos();
+        let look = Vec3::new(
+            yaw_rad.sin() * cos_pitch,
+            -pitch_rad.sin(),
+            yaw_rad.cos() * cos_pitch,
+        );
+        let player_eye = self.target_eye(player_id, player_pos);
+        let dir = Vec3::new(
+            mob_eye.x - player_eye.x,
+            mob_eye.y - player_eye.y,
+            mob_eye.z - player_eye.z,
+        );
+        let dist = (dir.x * dir.x + dir.y * dir.y + dir.z * dir.z).sqrt();
+        if dist < 1e-7 || dist > 128.0 {
+            return false;
+        }
+        let dot = (look.x * dir.x + look.y * dir.y + look.z * dir.z) / dist;
+        if dot <= 1.0 - 0.025 / dist {
+            return false;
+        }
+        BlockCollisionTable::global()
+            .clear_ray(player_eye, mob_eye, |bp| self.get_world_block_sync(dim, bp))
+    }
+
+    /// Paper `EnderMan.teleport()`: random offset `x,z ± 32`, `y in [-32, +31]`.
+    pub(super) fn enderman_teleport(&mut self, mob_id: EntityId) -> bool {
+        let is_alive = self
+            .entities
+            .get_comp::<LivingStats>(mob_id)
+            .is_some_and(|s| !s.dead && s.health > 0.0);
+        if !is_alive {
+            return false;
+        }
+        let Some(pos) = self.entities.position(mob_id) else {
+            return false;
+        };
+        let mut rng = self
+            .target_random
+            .take()
+            .unwrap_or_else(|| LegacyRandomSource::new(self.level_data.seed));
+        let xx = pos.x + (rng.next_f64() - 0.5) * 64.0;
+        let yy = pos.y + f64::from(rng.next_u32_bounded(64) as i32 - 32);
+        let zz = pos.z + (rng.next_f64() - 0.5) * 64.0;
+        self.target_random = Some(rng);
+        self.enderman_random_teleport(mob_id, xx, yy, zz)
+    }
+
+    /// Paper `EnderMan.repeatedlyTryToTeleport()`: up to 64 attempts.
+    pub(super) fn enderman_repeatedly_teleport(&mut self, mob_id: EntityId) -> bool {
+        if self
+            .entities
+            .get_comp::<MobMount>(mob_id)
+            .is_some_and(|m| m.vehicle_id.is_some())
+        {
+            return false;
+        }
+        for _ in 0..64 {
+            if self.enderman_teleport(mob_id) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Paper `EnderMan.teleportTowards(Entity)`: jump 16 blocks toward `target_eye` with jitter.
+    pub(super) fn enderman_teleport_towards(&mut self, mob_id: EntityId, target_eye: Vec3) -> bool {
+        let Some((pos, height)) = self
+            .entities
+            .query_one::<(&Transform, &Collider)>(mob_id)
+            .get()
+            .ok()
+            .map(|(tf, col)| (tf.position, col.height))
+        else {
+            return false;
+        };
+        let raw = Vec3::new(
+            pos.x - target_eye.x,
+            (pos.y + height * 0.5) - target_eye.y,
+            pos.z - target_eye.z,
+        );
+        let len = (raw.x * raw.x + raw.y * raw.y + raw.z * raw.z).sqrt();
+        let dir = if len > 1e-7 {
+            Vec3::new(raw.x / len, raw.y / len, raw.z / len)
+        } else {
+            Vec3::ZERO
+        };
+        let mut rng = self
+            .target_random
+            .take()
+            .unwrap_or_else(|| LegacyRandomSource::new(self.level_data.seed));
+        let xx = pos.x + (rng.next_f64() - 0.5) * 8.0 - dir.x * 16.0;
+        let yy = pos.y + f64::from(rng.next_u32_bounded(16) as i32 - 8) - dir.y * 16.0;
+        let zz = pos.z + (rng.next_f64() - 0.5) * 8.0 - dir.z * 16.0;
+        self.target_random = Some(rng);
+        self.enderman_random_teleport(mob_id, xx, yy, zz)
+    }
+
+    /// Paper `EnderMan.teleport(double, double, double)` + `LivingEntity.randomTeleport`.
+    pub fn enderman_random_teleport(&mut self, mob_id: EntityId, x: f64, y: f64, z: f64) -> bool {
+        if self
+            .entities
+            .get_comp::<MobMount>(mob_id)
+            .is_some_and(|m| m.vehicle_id.is_some())
+        {
+            return false;
+        }
+        let Some((dim, collider, yaw, pitch)) = self
+            .entities
+            .query_one::<(&EntityIdentity, &Transform, &Collider)>(mob_id)
+            .get()
+            .ok()
+            .map(|(ident, tf, col)| (ident.dimension.clone(), *col, tf.yaw, tf.pitch))
+        else {
+            return false;
+        };
+        let mut pos = BlockPos::new(x.floor() as i32, y.floor() as i32, z.floor() as i32);
+        let chunks = self.chunks_for_dimension(&dim);
+        if !chunks.is_loaded_sync(pos.chunk_pos()) {
+            return false;
+        }
+        let min_y = self
+            .dimensions
+            .get(&dim)
+            .map_or(-64, |d| d.dimension_type.min_y);
+        let regs = GameRegistries::global();
+        let tags = crate::core::TagRegistry::global();
+        let mut ty = y;
+        let mut landed_name: Option<&'static str> = None;
+        while pos.y > min_y {
+            pos.y -= 1;
+            let state = self.get_world_block_sync(&dim, pos);
+            if let Some(name) = regs.block_name_static_from_state(state)
+                && tags.has_tag("block", "minecraft:entities_can_teleport_to", name)
+            {
+                landed_name = Some(name);
+                break;
+            }
+            ty -= 1.0;
+        }
+        let Some(landed_name) = landed_name else {
+            return false;
+        };
+        if tags.has_tag(
+            "block",
+            "minecraft:enderman_does_not_teleport_to",
+            landed_name,
+        ) {
+            return false;
+        }
+        let dest = Vec3::new(x, ty, z);
+        let aabb = collider.bounding_box(dest);
+        let table = BlockCollisionTable::global();
+        for bx in aabb.min_x.floor() as i32..=(aabb.max_x - 1e-7).floor() as i32 {
+            for by in aabb.min_y.floor() as i32..=(aabb.max_y - 1e-7).floor() as i32 {
+                for bz in aabb.min_z.floor() as i32..=(aabb.max_z - 1e-7).floor() as i32 {
+                    let bp = BlockPos::new(bx, by, bz);
+                    if !chunks.is_loaded_sync(bp.chunk_pos()) {
+                        return false;
+                    }
+                    let state = self.get_world_block_sync(&dim, bp);
+                    if state != 0 {
+                        if table.intersects(state, bp, &aabb) {
+                            return false;
+                        }
+                        if let Some(name) = regs.block_name_static_from_state(state)
+                            && tags.has_tag(
+                                "block",
+                                "minecraft:enderman_does_not_teleport_to",
+                                name,
+                            )
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        let fluid = body_fluid(aabb, |bp| self.get_world_block_sync(&dim, bp));
+        if fluid != Fluid::Dry {
+            return false;
+        }
+        // Paper `EnderMan.canRandomlyTeleportTo`: block below landing pos must not contain water.
+        let pos_below = BlockPos::new(x.floor() as i32, ty.floor() as i32 - 1, z.floor() as i32);
+        let below_state = self.get_world_block_sync(&dim, pos_below);
+        if BlockPathTypeTable::global().type_id(below_state) == path_type::WATER {
+            return false;
+        }
+        let old_pos = if let Some((tf, vel, nav)) =
+            self.entities
+                .query_one_mut::<(&mut Transform, &mut Velocity, Option<&mut MobNavigation>)>(
+                    mob_id,
+                ) {
+            let prev = tf.position;
+            tf.position = dest;
+            tf.dirty = true;
+            vel.0 = Vec3::ZERO;
+            if let Some(nav) = nav {
+                nav.stop();
+            }
+            prev
+        } else {
+            return false;
+        };
+        let portal_particle = GameplayTables::global()
+            .particle_type_id("minecraft:portal")
+            .unwrap_or(70) as i32;
+        for pt in [old_pos, dest] {
+            let body =
+                encode_level_particles(false, false, pt, [0.5, 0.8, 0.5], 0.1, 16, portal_particle);
+            self.broadcast_within_range_in_dimension(
+                &dim,
+                pt,
+                -1,
+                64.0 * 64.0,
+                OutboundPacket::new(ids::PLAY_CB_LEVEL_PARTICLES, body),
+            );
+        }
+        self.broadcast_to_observers(
+            &dim,
+            mob_id,
+            false,
+            OutboundPacket::new(
+                ids::PLAY_CB_ENTITY_POSITION_SYNC,
+                crate::protocol::packets::encode_entity_position_sync(
+                    mob_id, dest, yaw, pitch, false,
+                ),
+            ),
+        );
+        self.broadcast_to_observers(
+            &dim,
+            mob_id,
+            false,
+            OutboundPacket::new(
+                ids::PLAY_CB_ENTITY_EVENT,
+                crate::protocol::packets::encode_entity_event(mob_id, 46),
+            ),
+        );
+        true
+    }
+
+    /// Paper `EndermanTakeBlockGoal.tick`: picks a random `#enderman_holdable` block within
+    /// `[-2..2, 0..3, -2..2]` if reachable without obstruction, removes it, and stores its default state.
+    async fn enderman_take_block(
+        &mut self,
+        dim: &str,
+        mob_id: EntityId,
+        mob_pos: Vec3,
+        rng: &mut LegacyRandomSource,
+    ) {
+        if !self.level_data.mob_griefing {
+            return;
+        }
+        let xt = (mob_pos.x - 2.0 + rng.next_f64() * 4.0).floor() as i32;
+        let yt = (mob_pos.y + rng.next_f64() * 3.0).floor() as i32;
+        let zt = (mob_pos.z - 2.0 + rng.next_f64() * 4.0).floor() as i32;
+        let pos = BlockPos::new(xt, yt, zt);
+        if !self
+            .chunks_for_dimension(dim)
+            .is_loaded_sync(pos.chunk_pos())
+        {
+            return;
+        }
+        let state = self.get_world_block_sync(dim, pos);
+        let Some(name) = GameRegistries::global().block_name_static_from_state(state) else {
+            return;
+        };
+        if !crate::core::TagRegistry::global().has_tag("block", "minecraft:enderman_holdable", name)
+        {
+            return;
+        }
+        let from = Vec3::new(
+            mob_pos.x.floor() + 0.5,
+            f64::from(yt) + 0.5,
+            mob_pos.z.floor() + 0.5,
+        );
+        let to = Vec3::new(
+            f64::from(xt) + 0.5,
+            f64::from(yt) + 0.5,
+            f64::from(zt) + 0.5,
+        );
+        let reachable = BlockCollisionTable::global().clear_ray(from, to, |bp| {
+            if bp == pos {
+                0
+            } else {
+                self.get_world_block_sync(dim, bp)
+            }
+        });
+        if !reachable {
+            return;
+        }
+        let carried = GameRegistries::global()
+            .block_state_id(name)
+            .unwrap_or(state);
+        self.set_world_block_in(dim, pos, 0).await;
+        if let Some(mut em) = self.entities.get_comp_mut::<EndermanState>(mob_id) {
+            em.carried_block = Some(carried);
+        }
+        if let Ok(payload) = encode_set_entity_data(
+            mob_id,
+            &[(
+                DATA_ENDERMAN_CARRY_STATE,
+                EntityDataValue::OptionalBlockState(carried),
+            )],
+        ) {
+            self.broadcast_to_observers(
+                dim,
+                mob_id,
+                false,
+                OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, payload),
+            );
+        }
+    }
+
+    /// Paper `EndermanLeaveBlockGoal.tick`: places carried block on an empty air block above a
+    /// full non-bedrock block with no entity occupying the destination cube.
+    async fn enderman_leave_block(
+        &mut self,
+        dim: &str,
+        mob_id: EntityId,
+        mob_pos: Vec3,
+        rng: &mut LegacyRandomSource,
+    ) {
+        if !self.level_data.mob_griefing {
+            return;
+        }
+        let Some(carried) = self
+            .entities
+            .get_comp::<EndermanState>(mob_id)
+            .and_then(|e| e.carried_block)
+        else {
+            return;
+        };
+        let xt = (mob_pos.x - 1.0 + rng.next_f64() * 2.0).floor() as i32;
+        let yt = (mob_pos.y + rng.next_f64() * 2.0).floor() as i32;
+        let zt = (mob_pos.z - 1.0 + rng.next_f64() * 2.0).floor() as i32;
+        let pos = BlockPos::new(xt, yt, zt);
+        if !self
+            .chunks_for_dimension(dim)
+            .is_loaded_sync(pos.chunk_pos())
+        {
+            return;
+        }
+        if self.get_world_block_sync(dim, pos) != 0 {
+            return;
+        }
+        let below = pos.offset(0, -1, 0);
+        let below_state = self.get_world_block_sync(dim, below);
+        if below_state == 0
+            || GameRegistries::global().block_name_static_from_state(below_state)
+                == Some("minecraft:bedrock")
+        {
+            return;
+        }
+        let table = BlockCollisionTable::global();
+        let full_below = [
+            crate::core::Direction::Up,
+            crate::core::Direction::Down,
+            crate::core::Direction::North,
+            crate::core::Direction::South,
+            crate::core::Direction::East,
+            crate::core::Direction::West,
+        ]
+        .into_iter()
+        .all(|dir| table.has_full_face(below_state, dir));
+        if !full_below {
+            return;
+        }
+        let unit_box = crate::core::Aabb::new(
+            f64::from(pos.x),
+            f64::from(pos.y),
+            f64::from(pos.z),
+            f64::from(pos.x + 1),
+            f64::from(pos.y + 1),
+            f64::from(pos.z + 1),
+        );
+        let occupied = self
+            .entities
+            .query::<(&EntityIdentity, &Transform, &Collider)>()
+            .iter()
+            .any(|(ident, tf, col)| {
+                ident.id != mob_id
+                    && ident.dimension == dim
+                    && unit_box.intersects(&col.bounding_box(tf.position))
+            });
+        if occupied {
+            return;
+        }
+        self.set_world_block_in(dim, pos, carried).await;
+        if let Some(mut em) = self.entities.get_comp_mut::<EndermanState>(mob_id) {
+            em.carried_block = None;
+        }
+        if let Ok(payload) = encode_set_entity_data(
+            mob_id,
+            &[(
+                DATA_ENDERMAN_CARRY_STATE,
+                EntityDataValue::OptionalBlockState(0),
+            )],
+        ) {
+            self.broadcast_to_observers(
+                dim,
+                mob_id,
+                false,
+                OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, payload),
+            );
+        }
+    }
+
     fn entity_in_water(&self, id: EntityId, pos: Vec3, cache: &mut OwnedChunkReadCache) -> bool {
         let collider = self
             .entities
@@ -9190,7 +9930,10 @@ fn uses_melee_attack_goal(kind: MobKind) -> bool {
         || kind.is_zombie_family()
         || matches!(
             kind,
-            MobKind::Creeper | MobKind::Endermite | crate::entity::ai::SILVERFISH
+            MobKind::Creeper
+                | MobKind::Enderman
+                | MobKind::Endermite
+                | crate::entity::ai::SILVERFISH
         )
 }
 
@@ -9240,6 +9983,8 @@ fn melee_can_use_cooldown_ready(current_tick: u64, last_check: Option<u64>) -> b
 fn melee_speed(kind: MobKind) -> f64 {
     if kind.is_abstract_skeleton() {
         1.2
+    } else if kind == MobKind::Enderman {
+        1.5
     } else {
         1.0
     }

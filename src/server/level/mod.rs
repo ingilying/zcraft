@@ -2123,6 +2123,35 @@ impl ServerLevel {
                 crate::protocol::entity_data::EntityDataValue::Byte(1),
             ));
         }
+        if mob_opt.is_some_and(|m| m.mob_kind == MobKind::Enderman) {
+            if let Some(em) = self
+                .entities
+                .get_comp::<crate::entity::components::EndermanState>(target_id)
+            {
+                if let Some(carried) = em.carried_block {
+                    mob_metadata.push((
+                        crate::protocol::entity_data::DATA_ENDERMAN_CARRY_STATE,
+                        crate::protocol::entity_data::EntityDataValue::OptionalBlockState(carried),
+                    ));
+                }
+                if em.stared_at {
+                    mob_metadata.push((
+                        crate::protocol::entity_data::DATA_ENDERMAN_STARED_AT,
+                        crate::protocol::entity_data::EntityDataValue::Boolean(true),
+                    ));
+                }
+            }
+            if self
+                .entities
+                .get_comp::<crate::entity::MobCombatTarget>(target_id)
+                .is_some_and(|c| c.target_entity.is_some())
+            {
+                mob_metadata.push((
+                    crate::protocol::entity_data::DATA_ENDERMAN_CREEPY,
+                    crate::protocol::entity_data::EntityDataValue::Boolean(true),
+                ));
+            }
+        }
         if let Some(creeper) = creeper_opt {
             if creeper.ignited {
                 mob_metadata.push((

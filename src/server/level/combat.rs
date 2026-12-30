@@ -537,6 +537,22 @@ impl ServerLevel {
             return DamageOutcome::Ignored;
         }
 
+        // Paper `Enderman.hurtServer`: immune to projectiles when not riding a vehicle;
+        // repeatedly attempts to teleport away (up to 64 attempts).
+        if self.mob_kind(victim_id) == Some(MobKind::Enderman)
+            && matches!(
+                kind,
+                DamageKind::Arrow | DamageKind::Trident | DamageKind::WindCharge
+            )
+            && !self
+                .entities
+                .get_comp::<crate::entity::MobMount>(victim_id)
+                .is_some_and(|m| m.vehicle_id.is_some())
+        {
+            self.enderman_repeatedly_teleport(victim_id);
+            return DamageOutcome::Ignored;
+        }
+
         let mut ev = EntityDamageEvent {
             victim_id,
             attacker_id,
@@ -1070,6 +1086,20 @@ impl ServerLevel {
         {
             // SilverfishWakeUpFriendsGoal.notifyHurt(): adjustedTickDelay(20) = 10.
             sf.wake_friends_ticks = 10;
+        }
+
+        // Paper `Enderman.hurtServer`: non-entity damage (e.g. water/rain Drown, fire, fall)
+        // triggers a 90% teleport attempt.
+        if !died
+            && attacker_id.is_none()
+            && self.mob_kind(victim_id) == Some(MobKind::Enderman)
+            && !self
+                .entities
+                .get_comp::<crate::entity::MobMount>(victim_id)
+                .is_some_and(|m| m.vehicle_id.is_some())
+            && !coord_hash(self.current_tick as i64, victim_id, 0, 79).is_multiple_of(10)
+        {
+            self.enderman_teleport(victim_id);
         }
 
         if matches!(

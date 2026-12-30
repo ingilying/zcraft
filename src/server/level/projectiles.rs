@@ -679,26 +679,39 @@ impl ServerLevel {
                 }
             }
             ProjectileKind::SplashPotion => {
-                let potion_effects: Vec<(String, i32, i32)> = match data.potion_name.as_deref() {
-                    Some("minecraft:strength") | Some("minecraft:long_strength") => {
-                        vec![("minecraft:strength".to_owned(), 3600, 0)]
+                let is_water_potion = matches!(
+                    data.potion_name.as_deref(),
+                    Some(
+                        "minecraft:water"
+                            | "minecraft:mundane"
+                            | "minecraft:thick"
+                            | "minecraft:awkward"
+                    )
+                );
+                let potion_effects: Vec<(String, i32, i32)> = if is_water_potion {
+                    Vec::new()
+                } else {
+                    match data.potion_name.as_deref() {
+                        Some("minecraft:strength") | Some("minecraft:long_strength") => {
+                            vec![("minecraft:strength".to_owned(), 3600, 0)]
+                        }
+                        Some("minecraft:regeneration") | Some("minecraft:long_regeneration") => {
+                            vec![("minecraft:regeneration".to_owned(), 900, 0)]
+                        }
+                        Some("minecraft:swiftness") | Some("minecraft:long_swiftness") => {
+                            vec![("minecraft:speed".to_owned(), 3600, 0)]
+                        }
+                        Some("minecraft:slow_falling") => {
+                            vec![("minecraft:slow_falling".to_owned(), 1800, 0)]
+                        }
+                        Some("minecraft:long_slow_falling") => {
+                            vec![("minecraft:slow_falling".to_owned(), 4800, 0)]
+                        }
+                        Some("minecraft:poison") | Some("minecraft:long_poison") => {
+                            vec![("minecraft:poison".to_owned(), 900, 0)]
+                        }
+                        _ => vec![("minecraft:regeneration".to_owned(), 200, 0)],
                     }
-                    Some("minecraft:regeneration") | Some("minecraft:long_regeneration") => {
-                        vec![("minecraft:regeneration".to_owned(), 900, 0)]
-                    }
-                    Some("minecraft:swiftness") | Some("minecraft:long_swiftness") => {
-                        vec![("minecraft:speed".to_owned(), 3600, 0)]
-                    }
-                    Some("minecraft:slow_falling") => {
-                        vec![("minecraft:slow_falling".to_owned(), 1800, 0)]
-                    }
-                    Some("minecraft:long_slow_falling") => {
-                        vec![("minecraft:slow_falling".to_owned(), 4800, 0)]
-                    }
-                    Some("minecraft:poison") | Some("minecraft:long_poison") => {
-                        vec![("minecraft:poison".to_owned(), 900, 0)]
-                    }
-                    _ => vec![("minecraft:regeneration".to_owned(), 200, 0)],
                 };
                 let nearby: Vec<EntityId> = self
                     .entities
@@ -710,6 +723,25 @@ impl ServerLevel {
                     .map(|(ident, _)| ident.id)
                     .collect();
                 for target in nearby {
+                    if self.mob_kind(target) == Some(crate::entity::MobKind::Enderman) {
+                        // Paper `Enderman.hurtServer`: water splash potions hurt water-sensitive
+                        // Endermen; all splash potions trigger repeatedlyTryToTeleport().
+                        if is_water_potion {
+                            self.hurt(target, None, crate::api::DamageKind::Magic, 1.0);
+                        }
+                        self.enderman_repeatedly_teleport(target);
+                        continue;
+                    }
+                    if is_water_potion
+                        && self.mob_kind(target).is_some_and(|k| {
+                            matches!(
+                                k.entity_type_name(),
+                                "minecraft:blaze" | "minecraft:snow_golem" | "minecraft:strider"
+                            )
+                        })
+                    {
+                        self.hurt(target, data.shooter_id, crate::api::DamageKind::Magic, 1.0);
+                    }
                     for (name, duration, amplifier) in &potion_effects {
                         self.apply_effect(target, name, *duration, *amplifier);
                     }
