@@ -522,6 +522,7 @@ impl MobKind {
             CAVE_SPIDER => 0.16,
             BOGGED | STRAY | PARCHED | HUSK => 0.14,
             SILVERFISH => 0.13,
+            PARROT => 0.2,
             Self::Generic(_) => 0.10,
             Self::Enderman | Self::Spider | Self::Piglin => 0.16,
             Self::Witch => 0.25,
@@ -872,6 +873,8 @@ pub enum AvoidSpecies {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MobGoal {
     Beg,
+    LandOnShoulder,
+    FollowMob,
     SitWhenOrdered,
     CatRelaxOnOwner,
     CatLieOnBlock,
@@ -1002,7 +1005,8 @@ pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
         MobGoal::SitWhenOrdered | MobGoal::CatLieOnBlock | MobGoal::CatSitOnBlock => {
             GOAL_MOVE | GOAL_JUMP
         }
-        MobGoal::CatRelaxOnOwner => 0,
+        MobGoal::LandOnShoulder | MobGoal::CatRelaxOnOwner => 0,
+        MobGoal::FollowMob => GOAL_MOVE | GOAL_LOOK,
         MobGoal::SilverfishWakeUpFriends => 0,
         MobGoal::SilverfishMergeWithStone => GOAL_MOVE,
         MobGoal::DrownedGoToWater => GOAL_MOVE,
@@ -1060,6 +1064,7 @@ pub fn mob_goal_flags(kind: MobKind, goal: MobGoal) -> u8 {
 /// goal definitions used before the per-species lookup existed.
 pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
     match goal {
+        MobGoal::LandOnShoulder | MobGoal::FollowMob => 3,
         MobGoal::SitWhenOrdered => 2,
         MobGoal::CatRelaxOnOwner => 3,
         MobGoal::CatLieOnBlock => 5,
@@ -1150,6 +1155,9 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
         ("minecraft:pig", MobGoal::FollowParent) => 5,
         // Witch.registerGoals:68 FloatGoal at 1, :71/:72 LookAt/RandomLookAround at 3.
         ("minecraft:cat", MobGoal::TemptFood | MobGoal::AvoidEntity(AvoidSpecies::Player)) => 4,
+        ("minecraft:parrot", MobGoal::Panic | MobGoal::Float) => 0,
+        ("minecraft:parrot", MobGoal::LookAtPlayer) => 1,
+        ("minecraft:parrot", MobGoal::RandomStroll | MobGoal::FollowOwner) => 2,
         ("minecraft:wolf", MobGoal::Float) => 1,
         ("minecraft:wolf", MobGoal::LeapAtTarget) => 4,
         ("minecraft:wolf", MobGoal::Breed) => 7,
@@ -1305,6 +1313,7 @@ pub(crate) const fn default_target_goal_priority(goal: TargetGoal) -> u8 {
 }
 
 /// Generated species that need their own target table.
+pub(crate) const PARROT: MobKind = generic_kind("minecraft:parrot");
 pub(crate) const OCELOT: MobKind = generic_kind("minecraft:ocelot");
 pub(crate) const MOOSHROOM: MobKind = generic_kind("minecraft:mooshroom");
 pub(crate) const ARMADILLO: MobKind = generic_kind("minecraft:armadillo");
@@ -1891,6 +1900,16 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
     match kind {
         MobKind::Giant => &[],
         MobKind::Generic(_) if kind.entity_type_name() == "minecraft:ender_dragon" => &[],
+        PARROT => &[
+            MobGoal::Panic,
+            MobGoal::Float,
+            MobGoal::LookAtPlayer,
+            MobGoal::SitWhenOrdered,
+            MobGoal::FollowOwner,
+            MobGoal::RandomStroll,
+            MobGoal::LandOnShoulder,
+            MobGoal::FollowMob,
+        ],
         OCELOT => &[
             MobGoal::Float,
             MobGoal::TemptFood,
@@ -3722,6 +3741,8 @@ mod tests {
             MobGoal::TemptStick => "TemptStick",
             MobGoal::TemptFood => "TemptFood",
             MobGoal::Beg => "Beg",
+            MobGoal::LandOnShoulder => "LandOnShoulder",
+            MobGoal::FollowMob => "FollowMob",
             MobGoal::SitWhenOrdered => "SitWhenOrdered",
             MobGoal::CatRelaxOnOwner => "CatRelaxOnOwner",
             MobGoal::CatLieOnBlock => "CatLieOnBlock",
@@ -3744,6 +3765,8 @@ mod tests {
     fn mob_goal_by_manifest_name(name: &str) -> Option<MobGoal> {
         [
             MobGoal::Beg,
+            MobGoal::LandOnShoulder,
+            MobGoal::FollowMob,
             MobGoal::SitWhenOrdered,
             MobGoal::CatRelaxOnOwner,
             MobGoal::CatLieOnBlock,

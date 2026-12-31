@@ -192,10 +192,12 @@ impl ServerLevel {
                 DATA_MAIN_HAND,
                 EntityDataValue::HumanoidArm(player.main_hand),
             ),
+            super::parrot_ai::shoulder_entry(player, 0),
+            super::parrot_ai::shoulder_entry(player, 1),
         ])
     }
 
-    fn broadcast_player_metadata(
+    pub(super) fn broadcast_player_metadata(
         &mut self,
         entity_id: EntityId,
         entries: &[(u8, EntityDataValue)],
@@ -1438,11 +1440,24 @@ impl ServerLevel {
                     .get_key_by_id(item)
             })
             .map(|key| key.to_string());
+        let bird = kind == crate::entity::ai::PARROT;
+        if bird
+            && name.as_deref() == Some("minecraft:cookie")
+            && let Some((slot, _)) = held
+        {
+            self.consume_held_item(player, slot);
+            self.hurt(pet, Some(player), crate::api::DamageKind::Melee, f32::MAX);
+            return true;
+        }
         let food = name
             .as_deref()
             .is_some_and(|n| kind.tempt_item_names().contains(&n));
         if let Some((slot, item)) = held {
-            let taming_item = if wolf {
+            let taming_item = if bird {
+                name.as_deref().is_some_and(|n| {
+                    crate::core::TagRegistry::global().has_tag("item", "minecraft:parrot_food", n)
+                })
+            } else if wolf {
                 name.as_deref() == Some("minecraft:bone")
             } else {
                 food
@@ -1463,14 +1478,17 @@ impl ServerLevel {
                     .get_or_insert_with(|| {
                         crate::world::noise::LegacyRandomSource::new(self.level_data.seed)
                     })
-                    .next_u32_bounded(3)
+                    .next_u32_bounded(if bird { 10 } else { 3 })
                     == 0;
-                if !wolf && let Some(core) = self.entities.query_one_mut::<&mut MobCore>(pet) {
+                if !wolf
+                    && !bird
+                    && let Some(core) = self.entities.query_one_mut::<&mut MobCore>(pet)
+                {
                     core.persistence_required = true;
                 }
                 if success {
                     self.set_mob_owner_uuid(pet, Some(uuid));
-                    if let Some(tame) = self.entities.query_one_mut::<&mut Tameable>(pet) {
+                    if !bird && let Some(tame) = self.entities.query_one_mut::<&mut Tameable>(pet) {
                         tame.sitting = true;
                     }
                 }
@@ -1518,6 +1536,7 @@ impl ServerLevel {
             return false;
         }
         if owner == Some(uuid)
+            && (!bird || self.entity_transform(pet).is_some_and(|tf| tf.on_ground))
             && let Some(tame) = self.entities.query_one_mut::<&mut Tameable>(pet)
         {
             tame.sitting = !tame.sitting;
@@ -1567,7 +1586,9 @@ impl ServerLevel {
                 (!stack.is_empty()).then_some((slot, stack.item_id))
             })
             .flatten();
-        if matches!(self.mob_kind(target_id), Some(MobKind::Cat | MobKind::Wolf))
+        if self
+            .mob_kind(target_id)
+            .is_some_and(crate::entity::components::mob_has_tameable)
             && self.interact_pet(entity_id, target_id, hand, held_info)
         {
             return;

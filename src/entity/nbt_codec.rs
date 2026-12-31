@@ -50,6 +50,9 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
     tag.insert("UUID", NbtTag::IntArray(uuid_to_int_array(ident.uuid)));
 
     if let Some(tf) = entity.get::<&Transform>() {
+        if type_name == "minecraft:parrot" {
+            tag.insert("OnGround", NbtTag::Byte(i8::from(tf.on_ground)));
+        }
         let p = tf.position;
         tag.insert(
             "Pos",
@@ -189,6 +192,12 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
     }
     if let Some(strength) = entity.get::<&super::components::LlamaStrength>() {
         tag.insert("Strength", NbtTag::Int(i32::from(strength.0)));
+    }
+    if let Some(bird) = entity.get::<&super::components::ParrotState>() {
+        tag.insert("Variant", NbtTag::Int(bird.variant));
+        if bird.silent {
+            tag.insert("Silent", NbtTag::Byte(1));
+        }
     }
     if let Some(tame) = entity.get::<&Tameable>() {
         if let Some(owner) = tame.owner_uuid {
@@ -485,7 +494,11 @@ pub fn entity_from_nbt_at(
     if let Some(tf) = out.get_mut::<&mut Transform>() {
         tf.yaw = yaw;
         tf.pitch = pitch;
-        tf.on_ground = true;
+        tf.on_ground = if mob_kind == super::ai::PARROT {
+            tag.get_byte("OnGround") == Some(1)
+        } else {
+            true
+        };
     }
     if let Some(controls) = out.get_mut::<&mut super::MobControls>() {
         controls.head_yaw = yaw;
@@ -618,6 +631,11 @@ pub fn entity_from_nbt_at(
         };
         if mob_kind == MobKind::Wolf {
             tame.wolf_pose.0 = flags;
+        }
+        if let Some(bird) = out.get_mut::<&mut super::components::ParrotState>() {
+            bird.variant = tag.get_int("Variant").unwrap_or(0).clamp(0, 4);
+            bird.silent = tag.get_byte("Silent").unwrap_or_default() != 0;
+            bird.flags = flags;
         }
         if let Some(cat) = out.get_mut::<&mut super::components::CatState>() {
             cat.flags = flags;

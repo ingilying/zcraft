@@ -214,6 +214,8 @@ impl PlayerBundle {
                 respawn_point: None,
                 sleeping_pos: None,
                 sleep_ticks: 0,
+                shoulders: [None, None],
+                shoulder_tick: 0,
                 time_since_rest: 0,
                 fall_flying: false,
                 fall_flying_ticks: 0,
@@ -1110,6 +1112,15 @@ pub struct Tameable {
     pub(crate) wolf_pose: (u8, bool),
 }
 
+#[derive(Default)]
+pub(crate) struct ParrotState {
+    pub variant: i32,
+    pub ticks: u16,
+    pub silent: bool,
+    pub flags: u8,
+    pub following: Option<EntityId>,
+}
+
 pub(crate) struct LlamaStrength(pub u8);
 
 /// Layer 2 lead attachment state mounted on leashable mobs.
@@ -1264,6 +1275,7 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
             | MobKind::ZombieVillager
             | MobKind::Wolf
             | MobKind::Cat
+            | super::ai::PARROT
             | super::ai::OCELOT
             | MobKind::Zombie
             | super::ai::HUSK
@@ -1279,7 +1291,7 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
 /// Whether `kind` mounts [`Tameable`].
 #[inline]
 pub const fn mob_has_tameable(kind: MobKind) -> bool {
-    matches!(kind, MobKind::Wolf | MobKind::Cat)
+    matches!(kind, MobKind::Wolf | MobKind::Cat | super::ai::PARROT)
 }
 
 /// Whether `kind` mounts [`Leashable`].
@@ -1294,6 +1306,7 @@ pub const fn mob_has_leashable(kind: MobKind) -> bool {
             | MobKind::Chicken
             | MobKind::Wolf
             | MobKind::Cat
+            | super::ai::PARROT
             | super::ai::OCELOT
             | MobKind::IronGolem
     )
@@ -1386,6 +1399,12 @@ pub fn build_mob_entity(
         "minecraft:llama" | "minecraft:trader_llama"
     ) {
         builder.add(LlamaStrength(1));
+    }
+    if mob_kind == super::ai::PARROT {
+        builder.add(ParrotState {
+            variant: (uuid.as_u128() % 5) as i32,
+            ..Default::default()
+        });
     }
     if mob_kind == MobKind::Cat {
         builder.add(CatState::default());

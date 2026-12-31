@@ -11,8 +11,8 @@ use crate::api::DamageKind;
 use crate::core::{BlockPos, BlockStateTable, ChunkPos, GameRegistries, GameplayTables, Vec3};
 use crate::entity::ai::{
     AvoidSpecies, DoorVisit, GOAL_JUMP, GOAL_LOOK, GOAL_MOVE, GOAL_TARGET, GoalDefinition,
-    LookControl, MAX_RUNNING_GOALS, MobControls, MobGoal, MobSensing, PaperPath, TargetClass,
-    TargetGoal, active_mob_goal_definitions, degrees_difference, goals_for_mob,
+    LookControl, MAX_RUNNING_GOALS, MobControls, MobGoal, MobSensing, PARROT, PaperPath,
+    TargetClass, TargetGoal, active_mob_goal_definitions, degrees_difference, goals_for_mob,
     mob_goal_definitions, reduced_tick_delay, rotate_towards, target_goal_interval,
     target_goal_unseen_ticks, wrap_degrees,
 };
@@ -463,7 +463,7 @@ fn panic_speed(kind: MobKind) -> f64 {
     match kind {
         MobKind::Cat | MobKind::Wolf => 1.5,
         MobKind::Cow | crate::entity::ai::MOOSHROOM => 2.,
-        MobKind::Sheep | MobKind::Pig => 1.25,
+        MobKind::Sheep | MobKind::Pig | PARROT => 1.25,
         _ => 1.4,
     }
 }
@@ -1895,7 +1895,7 @@ impl ServerLevel {
         let nav_scratch = std::cell::RefCell::new(nav_eval);
         let range: f64 = if kind.is_feline() {
             10.
-        } else if kind.is_hostile() || kind == MobKind::Wolf {
+        } else if kind.is_hostile() || matches!(kind, MobKind::Wolf | PARROT) {
             8.
         } else {
             6.
@@ -2691,6 +2691,13 @@ impl ServerLevel {
                                     && self.mob_hurt_by_target(owner).flatten().is_some())
                         })
                     }
+                    MobGoal::LandOnShoulder => {
+                        pet && !inputs.is_sitting && self.parrot_can_land(id)
+                    }
+                    MobGoal::FollowMob => {
+                        !inputs.is_sitting
+                            && self.parrot_follow(id, inputs.dim, inputs.pos, running)
+                    }
                     MobGoal::CatRelaxOnOwner => {
                         pet && !inputs.is_sitting
                             && self.cat_bed_goal(id, inputs.dim, inputs.pos, running)
@@ -2712,9 +2719,13 @@ impl ServerLevel {
                             && self.pet_can_follow(id)
                             && inputs.owner_distance.is_some_and(|d| {
                                 if running {
-                                    d > if kind == MobKind::Cat { 25. } else { 4. }
+                                    d > match kind {
+                                        MobKind::Cat => 25.,
+                                        PARROT => 1.,
+                                        _ => 4.,
+                                    }
                                 } else {
-                                    d >= 100.0
+                                    d >= if kind == PARROT { 25. } else { 100.0 }
                                 }
                             })
                     }
@@ -2751,7 +2762,9 @@ impl ServerLevel {
                             .dimensions
                             .get(inputs.dim)
                             .map_or(0.0, |d| d.dimension_type.ambient_light);
-                        let goal = if kind == MobKind::Drowned {
+                        let goal = if kind == PARROT {
+                            self.parrot_wander(inputs.dim, inputs.pos, &mut rng.borrow_mut())
+                        } else if kind == MobKind::Drowned {
                             random_ground(
                                 &mut cache,
                                 GroundQuery {
@@ -3514,6 +3527,7 @@ impl ServerLevel {
                 | MobGoal::SulfurCubeTempt
                 | MobGoal::SulfurCubeSearchForItems
                 | MobGoal::FollowOwner
+                | MobGoal::FollowMob
                 | MobGoal::RandomStroll
                     if state.idle_goal.is_none() =>
                 {
@@ -6430,6 +6444,29 @@ impl ServerLevel {
                                     RequestKey::WalkBlock(goal),
                                 );
                             }
+                        } else if active_goal == Some(MobGoal::FollowMob) {
+                            if let Some((goal, eye)) =
+                                self.parrot_follow_destination(mob_id, mob_pos)
+                            {
+                                self.tick_block_path(
+                                    mob_handle,
+                                    goal,
+                                    &dim_id,
+                                    dim_cache.for_dim(&dim_id),
+                                    nav_eval,
+                                    full_ai,
+                                    0,
+                                );
+                                if let Some(mut controls) =
+                                    self.entities.get_comp_mut::<MobControls>(mob_id)
+                                {
+                                    controls.look_control.set_look_at_default(eye);
+                                }
+                            } else if let Some(mut nav) =
+                                self.entities.get_comp_mut::<MobNavigation>(mob_id)
+                            {
+                                nav.stop();
+                            }
                         } else if active_goal == Some(MobGoal::FollowOwner)
                             && let Some((owner_id, owner)) = owner_pos
                         {
@@ -6486,7 +6523,7 @@ impl ServerLevel {
                                     dim_cache.for_dim(&dim_id),
                                     nav_eval,
                                     full_ai,
-                                    1,
+                                    if mob_kind == PARROT { 0 } else { 1 },
                                 );
                                 if let Some(mut controls) =
                                     self.entities.get_comp_mut::<MobControls>(mob_id)
@@ -7214,7 +7251,11 @@ impl ServerLevel {
                         mob_pos,
                         on_ground,
                         mob_kind.move_speed(),
-                        mob_kind.move_speed(),
+                        if mob_kind == PARROT {
+                            0.4
+                        } else {
+                            mob_kind.move_speed()
+                        },
                         max_turn,
                         hovers_in_place,
                         &mut tf.yaw,

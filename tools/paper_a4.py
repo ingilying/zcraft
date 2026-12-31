@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -22,6 +22,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
             raise RuntimeError("Unloaded A4 probe chunk")
     animals = ["cow", "mooshroom", "sheep", "pig", "chicken"]
     console.command("fill 0 79 -16 47 79 31 dirt")
+    if parrot:
+        return parrot_scene(console)
     if wolf:
         return wolf_scene(console)
     if cat:
@@ -536,6 +538,24 @@ def endermite_scene(console):
             raise RuntimeError(out)
         x, _, z = probe_position(console, "giant_probe")
         frames.append({"tick": tick, **life, "giant_stationary": abs(x - 28.5) + abs(z - 4.5) < 1e-6})
+    return frames
+
+
+def parrot_scene(console):
+    console.command(
+        'summon parrot 4.5 80 4.5 {Owner:[I;1,2,3,4],Sitting:1b,Variant:3,Tags:["pet"]}',
+        'summon parrot 28.5 90 4.5 {Owner:[I;1,2,3,4],Sitting:1b,Variant:4,Tags:["bird"]}',
+    )
+    frames = []
+    for _ in range(10):
+        console.step(1)
+        frames.append({"ticks": 1, "height": round(probe_position(console, "bird")[1], 5)})
+    console.step(90)
+    pet = "data get entity @e[tag=pet,limit=1] "
+    frames.append({"position": list(probe_position(console, "pet")),
+                   "variant": int(re.search(r"entity data: (\d+)", console.command(pet + "Variant")).group(1)),
+                   "owner": "[I; 1, 2, 3, 4]" in console.command(pet + "Owner"),
+                   "sitting": "entity data: 1b" in console.command(pet + "Sitting")})
     return frames
 
 
@@ -1071,4 +1091,5 @@ if __name__ == "__main__":
                 "--ocelot" in sys.argv[2:],
                 "--cat" in sys.argv[2:],
                 "--wolf" in sys.argv[2:],
+                "--parrot" in sys.argv[2:],
             ), indent=2))

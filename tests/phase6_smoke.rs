@@ -14325,3 +14325,266 @@ async fn a6_wolf_tamed_prey_filter() {
     level.tick_despawn_sphere();
     assert!(level.has_entity(wolf));
 }
+
+fn parrot() -> MobKind {
+    MobKind::by_name("parrot").unwrap()
+}
+
+#[tokio::test]
+async fn a6_parrot_shoulders() {
+    use zcraft::protocol::entity_data::{EntityDataValue, decode_set_entity_data};
+    let (mut level, mut rx) = a4_scene().await;
+    let pos = Vec3::new(8.5, 80., 8.5);
+    let owner = level.entity_uuid(1);
+    level.set_entity_transform(1, pos, None, None, true);
+    let mut ids_and_tags = Vec::new();
+    for _ in 0..3 {
+        let id = level.spawn_mob(parrot(), pos).unwrap();
+        level.set_mob_owner_uuid(id, owner);
+        level.with_living_mut(id, |l| l.health = 4.);
+        level.remove_mob_goal(id, MobGoal::RandomStroll);
+        ids_and_tags.push((
+            id,
+            level.entity_uuid(id),
+            level.entity_to_nbt(id).unwrap().get_int("Variant"),
+        ));
+    }
+    for tick in 0..110 {
+        for &(id, _, _) in &ids_and_tags {
+            if level.has_entity(id) {
+                level.set_entity_transform(id, pos, None, None, true);
+            }
+        }
+        level.tick().await;
+        if tick < 100 {
+            assert_eq!(level.find_mobs_by_kind(parrot()).len(), 3);
+        }
+    }
+    assert_eq!(level.find_mobs_by_kind(parrot()).len(), 1);
+    let slots = level.with_player(1, |p| p.shoulders.clone()).unwrap();
+    let packets = drain(&mut rx);
+    for (side, slot) in slots.iter().enumerate() {
+        let variant = slot.as_ref().unwrap().get_int("Variant").unwrap();
+        assert!(packets.iter().any(|p| p.id == ids::PLAY_CB_SET_ENTITY_DATA
+            && decode_set_entity_data(&p.body).is_ok_and(|(id, data)| id == 1
+                && data.contains(&(
+                    19 + side as u8,
+                    EntityDataValue::OptionalUnsignedInt(Some(variant))
+                )))));
+    }
+    level.with_player_mut(1, |p| p.flying = true);
+    level.tick().await;
+    assert_eq!(level.find_mobs_by_kind(parrot()).len(), 1);
+    for _ in 0..15 {
+        level.tick().await;
+    }
+    assert!(
+        level
+            .with_player(1, |p| p.shoulders.iter().all(Option::is_none))
+            .unwrap()
+    );
+    let birds = level.find_mobs_by_kind(parrot());
+    assert_eq!(birds.len(), 3);
+    for (_, uuid, variant) in ids_and_tags {
+        let id = *birds
+            .iter()
+            .find(|&&b| level.entity_uuid(b) == uuid)
+            .unwrap();
+        assert_eq!(level.mob_owner_uuid(id), Some(owner));
+        assert_eq!(level.entity_health(id), Some(4.));
+        assert_eq!(level.entity_to_nbt(id).unwrap().get_int("Variant"), variant);
+    }
+}
+
+#[tokio::test]
+async fn a6_parrot_taming() {
+    let (mut level, h, _rx) = a4_scene_handle().await;
+    let pos = Vec3::new(14.5, 80., 12.);
+    let bird = level.spawn_mob(parrot(), pos).unwrap();
+    level.remove_mob_goal(bird, MobGoal::RandomStroll);
+    level.with_player_mut(1, |p| {
+        p.game_mode = GameMode::Survival;
+        p.inventory.set(
+            36,
+            ItemStack::from_name("minecraft:wheat_seeds", 64).unwrap(),
+        );
+    });
+    let click = || {
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: bird,
+            hand: 0,
+        })
+    };
+    for _ in 0..64 {
+        click();
+        level.tick().await;
+        if level.mob_owner_uuid(bird).flatten().is_some() {
+            break;
+        }
+    }
+    assert_eq!(level.mob_owner_uuid(bird).unwrap(), level.entity_uuid(1));
+    assert_eq!(level.mob_is_sitting(bird), Some(false));
+    level.with_player_mut(1, |p| p.inventory.set(36, ItemStack::empty()));
+    level.set_entity_transform(bird, pos, None, None, true);
+    click();
+    level.tick().await;
+    tick_until_goal(&mut level, bird, MobGoal::SitWhenOrdered).await;
+    click();
+    level.tick().await;
+    assert_eq!(level.mob_is_sitting(bird), Some(false));
+    let owner = Vec3::new(21.5, 80., 12.);
+    level.set_entity_transform(1, owner, None, None, true);
+    tick_until_goal(&mut level, bird, MobGoal::FollowOwner).await;
+    for _ in 0..28 {
+        level.tick().await;
+    }
+    assert!(level.entity_position(bird).unwrap().distance_squared(owner) < 36.);
+    level.set_entity_transform(1, pos, None, None, true);
+    level.set_entity_transform(bird, Vec3::new(15.5, 80., 12.), None, None, true);
+    level.with_player_mut(1, |p| {
+        p.inventory
+            .set(36, ItemStack::from_name("minecraft:cookie", 1).unwrap())
+    });
+    click();
+    level.tick().await;
+    assert!(level.entity_health(bird).is_none_or(|hp| hp <= 0.));
+}
+
+#[tokio::test]
+async fn a6_parrot_follows_other_species() {
+    let (mut level, _rx) = a4_scene().await;
+    let bird = level.spawn_mob(parrot(), Vec3::new(8.5, 80., 8.5)).unwrap();
+    level.remove_mob_goal(bird, MobGoal::RandomStroll);
+    let other = level.spawn_mob(parrot(), Vec3::new(6.5, 80., 8.5)).unwrap();
+    level.set_mob_no_ai(other, true);
+    for _ in 0..10 {
+        level.tick().await;
+        assert!(!level.mob_is_goal_running(bird, MobGoal::FollowMob));
+    }
+    let cow = level
+        .spawn_mob(MobKind::Cow, Vec3::new(14.5, 80., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(cow, true);
+    tick_until_goal(&mut level, bird, MobGoal::FollowMob).await;
+    for _ in 0..30 {
+        level.tick().await;
+    }
+    assert!(level.entity_position(bird).unwrap().x > 9.5);
+}
+
+#[tokio::test]
+async fn a6_parrot_idle() {
+    let (mut level, _rx) = a4_scene().await;
+    let bird = level.spawn_mob(parrot(), Vec3::new(8.5, 80., 8.5)).unwrap();
+    let block = BlockPos::new(8, 80, 8);
+    level
+        .set_world_block(
+            block,
+            GameRegistries::global()
+                .block_state_id("minecraft:water")
+                .unwrap(),
+        )
+        .await;
+    tick_until_goal(&mut level, bird, MobGoal::Float).await;
+    level.set_world_block(block, 0).await;
+    level
+        .set_world_block(
+            block.offset(2, 0, 0),
+            GameRegistries::global()
+                .block_state_id("minecraft:oak_log")
+                .unwrap(),
+        )
+        .await;
+    for goal in [MobGoal::LookAtPlayer, MobGoal::RandomStroll] {
+        for _ in 0..900 {
+            let mut near = level.entity_position(bird).unwrap();
+            near.z += 4.;
+            level.set_entity_transform(1, near, None, None, true);
+            level.tick().await;
+            if level.mob_is_goal_running(bird, goal) {
+                break;
+            }
+        }
+        assert!(level.mob_is_goal_running(bird, goal), "{goal:?}");
+    }
+    assert!(level.hurt(bird, Some(1), DamageKind::Melee, 1.));
+    tick_until_goal(&mut level, bird, MobGoal::Panic).await;
+}
+#[tokio::test]
+async fn a6_parrot_matches_dedicated_paper() {
+    use zcraft::nbt::NbtTag;
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a6_parrot.json"), &["--parrot"]);
+    let (mut level, _rx) = a4_scene().await;
+    let [pet, bird] = [(4.5, 80., 3), (28.5, 90., 4)].map(|(x, y, variant)| {
+        let id = level.spawn_mob(parrot(), Vec3::new(x, y, 4.5)).unwrap();
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        tag.insert("Owner", NbtTag::IntArray(vec![1, 2, 3, 4]));
+        tag.insert("Sitting", NbtTag::Byte(1));
+        tag.insert("Variant", NbtTag::Int(variant));
+        tag.insert("OnGround", NbtTag::Byte(0));
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+        id
+    });
+    for frame in &frames[..10] {
+        for _ in 0..frame["ticks"].as_u64().unwrap() {
+            level.tick().await;
+        }
+        let y = level.entity_position(bird).unwrap().y;
+        assert!(
+            (y - frame["height"].as_f64().unwrap()).abs() < 1e-5,
+            "{y} {frame}"
+        );
+    }
+    for _ in 0..90 {
+        level.tick().await;
+    }
+    let expected = &frames[10];
+    let pos = level.entity_position(pet).unwrap();
+    assert_eq!(
+        expected["position"],
+        serde_json::json!([pos.x, pos.y, pos.z])
+    );
+    assert_eq!(
+        expected["variant"],
+        level
+            .entity_to_nbt(pet)
+            .unwrap()
+            .get_int("Variant")
+            .unwrap()
+    );
+    assert_eq!(expected["sitting"], level.mob_is_sitting(pet).unwrap());
+    assert_eq!(
+        expected["owner"],
+        level.mob_owner_uuid(pet).flatten().is_some()
+    );
+}
+
+#[tokio::test]
+async fn a6_parrot_imitates_nearby_zombie() {
+    use zcraft::protocol::PacketReader;
+    let (mut level, mut rx) = a4_scene().await;
+    let bird = level
+        .spawn_mob(parrot(), Vec3::new(10.5, 80., 9.5))
+        .unwrap();
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(12.5, 80., 9.5))
+        .unwrap();
+    level.set_mob_no_ai(bird, true);
+    level.set_mob_no_ai(zombie, true);
+    level.day_time = 18000;
+    let event = zcraft::core::GameplayTables::global()
+        .sound_event_id("minecraft:entity.parrot.imitate.zombie")
+        .unwrap();
+    for _ in 0..5000 {
+        level.tick().await;
+        if drain(&mut rx).iter().any(|p| {
+            p.id == ids::PLAY_CB_SOUND
+                && PacketReader::new(&p.body).read_varint().ok() == Some(event as i32 + 1)
+        }) {
+            return;
+        }
+    }
+    panic!("no imitation sound");
+}

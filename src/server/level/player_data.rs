@@ -196,6 +196,11 @@ impl ServerLevel {
             NbtTag::Int(player.post_impulse_grace_ticks.min(i32::MAX as u32) as i32),
         );
         tag.insert("playerGameType", NbtTag::Int(player.game_mode as i32));
+        for (key, bird) in super::parrot_ai::SHOULDERS.iter().zip(&player.shoulders) {
+            if let Some(bird) = bird {
+                tag.insert(*key, NbtTag::Compound((**bird).clone()));
+            }
+        }
         tag.insert(
             "SelectedItemSlot",
             NbtTag::Int(i32::from(player.inventory.selected_hotbar)),
@@ -318,6 +323,16 @@ impl ServerLevel {
             .unwrap_or(0)
             .max(0) as u32;
         player.flying = flying;
+        for (key, slot) in super::parrot_ai::SHOULDERS
+            .iter()
+            .zip(&mut player.shoulders)
+        {
+            if let Some(NbtTag::Compound(tag)) = root.get(key)
+                && tag.get_string("id") == Some("minecraft:parrot")
+            {
+                *slot = Some(Box::new(tag.clone()));
+            }
+        }
         if let Some(slot) = root.get_int("SelectedItemSlot") {
             player.inventory.selected_hotbar = (slot.clamp(0, 8)) as u8;
         }
@@ -495,6 +510,10 @@ mod tests {
                 walk: 0.2,
                 fly: 0.125,
             };
+            let mut shoulder = NbtCompound::new();
+            shoulder.insert("id", NbtTag::String("minecraft:parrot".to_owned()));
+            shoulder.insert("Variant", NbtTag::Int(4));
+            player.shoulders[1] = Some(Box::new(shoulder));
             player.post_impulse_grace_ticks = 12;
             player.inventory.set(36, first.clone());
             player.inventory.set(39, held.clone());
@@ -561,6 +580,11 @@ mod tests {
         );
         assert_eq!(saved.ability_speeds, player.ability_speeds);
         assert_eq!(player.post_impulse_grace_ticks, 12);
+        assert!(player.shoulders[0].is_none());
+        assert_eq!(
+            player.shoulders[1].as_ref().unwrap().get_int("Variant"),
+            Some(4)
+        );
         assert_eq!(player.inventory.selected_hotbar, 3);
         assert_eq!(player.inventory.get(36), &first);
         assert_eq!(player.inventory.held_item(), &held);

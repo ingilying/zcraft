@@ -283,6 +283,8 @@ pub struct PlayerData {
     pub sleeping_pos: Option<crate::core::BlockPos>,
     /// Ticks spent continuously sleeping (night skips at `>= 100`).
     pub sleep_ticks: u16,
+    pub shoulders: [Option<Box<crate::nbt::NbtCompound>>; 2],
+    pub(crate) shoulder_tick: u64,
     /// Paper custom stat `minecraft:time_since_rest`.
     pub time_since_rest: u32,
     /// True while gliding with an elytra (`FLAG_FALL_FLYING` / `POSE_FALL_FLYING`).

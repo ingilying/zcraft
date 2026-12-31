@@ -1153,6 +1153,9 @@ impl ServerLevel {
         {
             tame.sitting = false;
         }
+        if self.entities.player(victim_id).is_some() {
+            self.release_parrots(victim_id);
+        }
         // Record the hit now. HurtByTargetGoal alerts others only when it starts.
         if !died && attacker_id.is_some() {
             let mob_info = self

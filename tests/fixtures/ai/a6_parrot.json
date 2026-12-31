@@ -1,0 +1,52 @@
+[
+  {
+    "ticks": 1,
+    "height": 90.0
+  },
+  {
+    "ticks": 1,
+    "height": 89.95632
+  },
+  {
+    "ticks": 1,
+    "height": 89.88879
+  },
+  {
+    "ticks": 1,
+    "height": 89.80824
+  },
+  {
+    "ticks": 1,
+    "height": 89.72058
+  },
+  {
+    "ticks": 1,
+    "height": 89.62904
+  },
+  {
+    "ticks": 1,
+    "height": 89.53537
+  },
+  {
+    "ticks": 1,
+    "height": 89.44055
+  },
+  {
+    "ticks": 1,
+    "height": 89.3451
+  },
+  {
+    "ticks": 1,
+    "height": 89.24931
+  },
+  {
+    "position": [
+      4.5,
+      80.0,
+      4.5
+    ],
+    "variant": 3,
+    "owner": true,
+    "sitting": true
+  }
+]

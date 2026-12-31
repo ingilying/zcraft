@@ -375,8 +375,10 @@ fn step_mob_inner(
         return false;
     }
 
-    // Bat steers its own velocity, then uses LivingEntity.travelInAir.
-    let nav = if kind == crate::entity::MobKind::Bat {
+    // Bats and gliding parrots use LivingEntity.travelInAir before damping descent.
+    let nav = if kind == crate::entity::MobKind::Bat
+        || (kind == crate::entity::ai::PARROT && !air_no_gravity)
+    {
         NavigationKind::Ground
     } else {
         navigation_kind(kind)
@@ -640,7 +642,12 @@ fn step_mob_inner(
             };
             Vec3::new(
                 remaining.x * friction,
-                vertical * f64::from(VERTICAL_DRAG as f32),
+                vertical
+                    * f64::from(if kind == crate::entity::ai::PARROT {
+                        0.91_f32
+                    } else {
+                        VERTICAL_DRAG as f32
+                    }),
                 remaining.z * friction,
             )
         }

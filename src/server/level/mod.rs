@@ -26,6 +26,7 @@ mod mob_ai;
 mod mob_physics;
 mod navigation;
 mod net;
+mod parrot_ai;
 mod player_actions;
 mod player_data;
 mod player_movement;
@@ -1109,6 +1110,7 @@ impl ServerLevel {
             self.tick_villager_restock();
             self.profile.mark(TickPhase::Villagers);
             self.tick_mobs().await;
+            self.tick_parrots();
             self.profile.mark(TickPhase::MobAi);
             self.tick_projectiles().await;
             self.profile.mark(TickPhase::Projectiles);
@@ -1978,6 +1980,8 @@ impl ServerLevel {
                         crate::protocol::entity_data::DATA_MAIN_HAND,
                         crate::protocol::entity_data::EntityDataValue::HumanoidArm(p.main_hand),
                     ),
+                    parrot_ai::shoulder_entry(p, 0),
+                    parrot_ai::shoulder_entry(p, 1),
                 ],
             ) {
                 pkts.push(OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body));
@@ -2016,6 +2020,12 @@ impl ServerLevel {
             ));
         }
         let mut mob_metadata = Vec::new();
+        if let Some(bird) = self
+            .entities
+            .get_comp::<crate::entity::components::ParrotState>(target_id)
+        {
+            mob_metadata.extend(parrot_ai::bird_entries(&bird));
+        }
         if mob_opt.is_some_and(|m| m.mob_kind == MobKind::Wolf)
             && let Some(tame) = self.entities.get_comp::<crate::entity::Tameable>(target_id)
         {
