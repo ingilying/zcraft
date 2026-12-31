@@ -93,7 +93,7 @@
 
 ### A0 进度与复现
 
-- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：798 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 329 通过、112 近似、353 待办、3 无目标注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
+- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：798 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 345 通过、111 近似、338 待办、3 无目标注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
 - [x] 控制位。生成列 `flags` 记录每个注册目标的 `Goal.Flag` 集合：把注册表达式解析到 Paper 目标类，沿 `extends` 取最近一个在构造器中调用 `setFlags` 的类，并应用同一方法内后续对同一接收者的 `setFlags`，即 Guardian 对闲逛目标的改写。共解析 189 个目标类，41 个不占控制位。类名无法解析、重名或继承链不以 `Goal` 结尾时失败。
 - [x] Rust 侧对照。运行 `cargo test --lib goal_manifest_tracks_rust_registrations`（[测试](../src/entity/ai.rs#L3384)）：每个已建模的 Rust 注册必须有清单行认领，每个认领必须真实存在，`pass` 必须给出测试名，近似和通过行的控制位必须等于该物种在 Rust 中的声明。[mob_goal_flags](../src/entity/ai.rs#L848) 和 [target_goal_flags](../src/entity/ai.rs#L1119) 按物种取值，此项查出 14 行控制位与 Paper 不一致并已按 Paper 修正。
 - [ ] 清单仍缺触发与停止条件、其余构造参数、记忆读写和物种实际绑定测试。静态解析不处理字符串和注释中的括号。
@@ -361,6 +361,11 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 
 - [PolarBear.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/polarbear/PolarBear.java) 的 7 条目标与 5 条索敌注册已接入。[空闲与幼熊跟随](../tests/phase6_smoke.rs#L14812)覆盖浮水、近战、恐慌、跟亲、漫游、注视与随机张望；[目标与近战](../tests/phase6_smoke.rs#L14852)检查成年熊索敌狐狸并造成近战伤害、幼熊不索敌狐狸、成年熊护幼时索敌玩家、受击反击和幼熊受击不索敌；原有[中立愤怒与通用愤怒](../tests/phase6_smoke.rs#L3428)用例继续覆盖愤怒索敌与重置。
 - 未覆盖警告站立动画与元数据、幼熊受伤后通知成年熊的完整链路、北极熊生成群系规则和专服对照。
+
+### A6 第八批　熊猫
+
+- [Panda.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/panda/Panda.java) 的 15 条目标和 1 条索敌注册已接入。[基础测试](../tests/phase6_smoke.rs#L14939)覆盖浮水、环境伤害恐慌、繁殖、竹子引诱、担忧性格避玩家与怪物、激怒性格近战与受击反击和基因存档。[性格测试](../tests/phase6_smoke.rs#L15055)检查竹子坐下进食至吃完、懒熊猫躺倒、虚弱幼崽喷嚏 20 刻后结束、顽皮熊猫翻滚 32 刻结束、幼崽跟随及基因读写。
+- 未覆盖无竹子时繁殖失败计数提示、从地面捡食竹子、喷嚏礼物和周边成年熊猫跳跃、警告焦虑音效或专服对照；移动速度未按懒熊猫单独降速。
 
 ### A4–A10　逐族接入
 
