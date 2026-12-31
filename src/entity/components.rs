@@ -1135,6 +1135,101 @@ pub struct PolarBearState {
     pub(crate) warning_sound_ticks: i32,
 }
 
+pub(crate) const PANDA_FLAG_SNEEZE: u8 = 2;
+pub(crate) const PANDA_FLAG_ROLL: u8 = 4;
+pub(crate) const PANDA_FLAG_SIT: u8 = 8;
+pub(crate) const PANDA_FLAG_ON_BACK: u8 = 16;
+
+/// Runtime and persisted state for `Panda` (`MainGene`/`HiddenGene`, action flags,
+/// eating/sneezing/unhappy/roll counters).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PandaState {
+    pub main_gene: u8,
+    pub hidden_gene: u8,
+    pub flags: u8,
+    pub sneeze_counter: i32,
+    pub unhappy_counter: i32,
+    pub eat_counter: i32,
+    pub roll_counter: u8,
+    pub(crate) roll_dx: f64,
+    pub(crate) roll_dz: f64,
+}
+
+pub(crate) fn panda_gene_id(name: &str) -> Option<u8> {
+    match name {
+        "normal" => Some(0),
+        "lazy" => Some(1),
+        "worried" => Some(2),
+        "playful" => Some(3),
+        "brown" => Some(4),
+        "weak" => Some(5),
+        "aggressive" => Some(6),
+        _ => None,
+    }
+}
+
+pub(crate) fn panda_gene_name(id: u8) -> &'static str {
+    match id {
+        1 => "lazy",
+        2 => "worried",
+        3 => "playful",
+        4 => "brown",
+        5 => "weak",
+        6 => "aggressive",
+        _ => "normal",
+    }
+}
+
+impl PandaState {
+    pub fn effective_gene(&self) -> u8 {
+        if matches!(self.main_gene, 4 | 5) && self.main_gene != self.hidden_gene {
+            0
+        } else {
+            self.main_gene
+        }
+    }
+    pub fn is_lazy(&self) -> bool {
+        self.effective_gene() == 1
+    }
+    pub fn is_worried(&self) -> bool {
+        self.effective_gene() == 2
+    }
+    pub fn is_playful(&self) -> bool {
+        self.effective_gene() == 3
+    }
+    pub fn is_weak(&self) -> bool {
+        self.effective_gene() == 5
+    }
+    pub fn is_aggressive(&self) -> bool {
+        self.effective_gene() == 6
+    }
+    pub fn is_sneezing(&self) -> bool {
+        self.flags & PANDA_FLAG_SNEEZE != 0
+    }
+    pub fn is_rolling(&self) -> bool {
+        self.flags & PANDA_FLAG_ROLL != 0
+    }
+    pub fn is_sitting(&self) -> bool {
+        self.flags & PANDA_FLAG_SIT != 0
+    }
+    pub fn is_on_back(&self) -> bool {
+        self.flags & PANDA_FLAG_ON_BACK != 0
+    }
+    pub fn is_eating(&self) -> bool {
+        self.eat_counter > 0
+    }
+    pub fn can_perform_action(&self) -> bool {
+        !self.is_on_back() && !self.is_eating() && !self.is_rolling() && !self.is_sitting()
+    }
+    pub fn set_flag(&mut self, flag: u8, value: bool) {
+        if value {
+            self.flags |= flag;
+        } else {
+            self.flags &= !flag;
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ParrotState {
     pub variant: i32,
@@ -1302,6 +1397,7 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
             | super::ai::OCELOT
             | super::ai::RABBIT
             | super::ai::POLAR_BEAR
+            | super::ai::PANDADATA
             | MobKind::Zombie
             | super::ai::HUSK
             | MobKind::Drowned
@@ -1433,6 +1529,25 @@ pub fn build_mob_entity(
     }
     if mob_kind == super::ai::POLAR_BEAR {
         builder.add(PolarBearState::default());
+    }
+    if mob_kind == super::ai::PANDADATA {
+        let bits = uuid.as_u128();
+        let pick = |seed: u128| -> u8 {
+            match seed % 16 {
+                0 => 1,
+                1 => 2,
+                2 => 3,
+                4 => 6,
+                8..=10 => 5,
+                11 | 12 => 4,
+                _ => 0,
+            }
+        };
+        builder.add(PandaState {
+            main_gene: pick(bits),
+            hidden_gene: pick(bits >> 64),
+            ..Default::default()
+        });
     }
     if mob_kind == super::ai::PARROT {
         builder.add(ParrotState {

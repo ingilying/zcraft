@@ -525,6 +525,7 @@ impl MobKind {
             Self::Wolf | Self::Cat | OCELOT => 0.3,
             Self::Generic(species) if species.spec().entity == "minecraft:rabbit" => 0.3,
             Self::Generic(species) if species.spec().entity == "minecraft:polar_bear" => 0.25,
+            Self::Generic(species) if species.spec().entity == "minecraft:panda" => 0.15,
             CAVE_SPIDER => 0.16,
             BOGGED | STRAY | PARCHED | HUSK => 0.14,
             SILVERFISH => 0.13,
@@ -864,6 +865,7 @@ impl MobKind {
                 "minecraft:dandelion",
                 "minecraft:golden_carrot",
             ],
+            PANDADATA => &["minecraft:bamboo"],
             _ => &[],
         }
     }
@@ -914,6 +916,10 @@ pub enum MobGoal {
     SulfurCubeSearchForItems,
     ClimbPowderSnow,
     RaidGarden,
+    PandaSit,
+    PandaLieOnBack,
+    PandaSneeze,
+    PandaRoll,
     SilverfishWakeUpFriends,
     SilverfishMergeWithStone,
     DrownedGoToWater,
@@ -1013,6 +1019,9 @@ pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
         MobGoal::RandomLookAround => GOAL_MOVE | GOAL_LOOK,
         MobGoal::EatBlock => GOAL_MOVE | GOAL_LOOK | GOAL_JUMP,
         MobGoal::RaidGarden => GOAL_MOVE | GOAL_JUMP,
+        MobGoal::PandaSit => GOAL_MOVE,
+        MobGoal::PandaLieOnBack | MobGoal::PandaSneeze => 0,
+        MobGoal::PandaRoll => GOAL_MOVE | GOAL_LOOK | GOAL_JUMP,
         MobGoal::Float | MobGoal::ClimbPowderSnow => GOAL_JUMP,
         MobGoal::CubeMobAttack | MobGoal::CubeMobRandomDirection => GOAL_LOOK,
         MobGoal::CubeMobFloat | MobGoal::CubeMobKeepOnJumping => GOAL_MOVE | GOAL_JUMP,
@@ -1103,6 +1112,9 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
         MobGoal::CubeMobKeepOnJumping => 5,
         MobGoal::ClimbPowderSnow => 1,
         MobGoal::RaidGarden => 5,
+        MobGoal::PandaSit => 7,
+        MobGoal::PandaLieOnBack | MobGoal::PandaSneeze => 8,
+        MobGoal::PandaRoll => 12,
         MobGoal::SilverfishWakeUpFriends => 3,
         MobGoal::SilverfishMergeWithStone => 5,
         MobGoal::DrownedGoToWater => 1,
@@ -1195,6 +1207,16 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
         ("minecraft:polar_bear", MobGoal::Float) => 0,
         ("minecraft:polar_bear", MobGoal::MeleeChase | MobGoal::Panic) => 1,
         ("minecraft:polar_bear", MobGoal::FollowParent) => 4,
+        ("minecraft:panda", MobGoal::Float) => 0,
+        ("minecraft:panda", MobGoal::Panic | MobGoal::Breed) => 2,
+        ("minecraft:panda", MobGoal::MeleeChase) => 3,
+        ("minecraft:panda", MobGoal::TemptFood) => 4,
+        ("minecraft:panda", MobGoal::AvoidEntity(AvoidSpecies::Player | AvoidSpecies::Monster)) => {
+            6
+        }
+        ("minecraft:panda", MobGoal::LookAtPlayer) => 9,
+        ("minecraft:panda", MobGoal::RandomLookAround) => 10,
+        ("minecraft:panda", MobGoal::FollowParent) => 13,
         ("minecraft:cat" | "minecraft:witch" | "minecraft:ocelot", MobGoal::Float) => 1,
         ("minecraft:ocelot", MobGoal::AvoidEntity(AvoidSpecies::Player)) => 4,
         ("minecraft:ocelot", MobGoal::LeapAtTarget) => 7,
@@ -1359,6 +1381,7 @@ const EVOKER: MobKind = generic_kind("minecraft:evoker");
 const BEE: MobKind = generic_kind("minecraft:bee");
 pub(crate) const POLAR_BEAR: MobKind = generic_kind("minecraft:polar_bear");
 pub(crate) const RABBIT: MobKind = generic_kind("minecraft:rabbit");
+pub(crate) const PANDADATA: MobKind = generic_kind("minecraft:panda");
 
 /// Registration priority of target `goal` on `kind`, per the Paper `addGoal` priority.
 pub(crate) const fn target_goal_priority(kind: MobKind, goal: TargetGoal) -> u8 {
@@ -1586,6 +1609,8 @@ impl TargetGoal {
             Nearest(Player).register(RABBIT),
             Nearest(Wolf).register(RABBIT),
         ]);
+        const PANDADATA_TABLE: [GoalDefinition<TargetGoal>; 1] =
+            TargetGoal::with_slots([HurtBy.register(PANDADATA)]);
 
         const CREEPER_TABLE: [GoalDefinition<TargetGoal>; 2] =
             TargetGoal::with_slots([CREEPER_PLAYER, CREEPER_HURT]);
@@ -1692,6 +1717,7 @@ impl TargetGoal {
             BEE => &BEE_TABLE,
             POLAR_BEAR => &POLAR_BEAR_TABLE,
             RABBIT => &RABBIT_TABLE,
+            PANDADATA => &PANDADATA_TABLE,
             SLIME => &SLIME_TABLE,
             RAVAGER => &RAVAGER_TABLE,
             VEX => &VEX_TABLE,
@@ -2043,6 +2069,23 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::RandomStroll,
             MobGoal::LookAtPlayer,
             MobGoal::RandomLookAround,
+        ],
+        PANDADATA => &[
+            MobGoal::Float,
+            MobGoal::Panic,
+            MobGoal::Breed,
+            MobGoal::MeleeChase,
+            MobGoal::TemptFood,
+            MobGoal::AvoidEntity(AvoidSpecies::Player),
+            MobGoal::AvoidEntity(AvoidSpecies::Monster),
+            MobGoal::PandaSit,
+            MobGoal::PandaLieOnBack,
+            MobGoal::PandaSneeze,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+            MobGoal::PandaRoll,
+            MobGoal::FollowParent,
+            MobGoal::RandomStroll,
         ],
         MobKind::Generic(_) if kind.is_hostile() && kind.attack_damage() > 0.0 => {
             &[MobGoal::MeleeChase, MobGoal::RandomStroll]
@@ -3796,6 +3839,10 @@ mod tests {
             MobGoal::SulfurCubeSearchForItems => "SulfurCubeSearchForItems",
             MobGoal::ClimbPowderSnow => "ClimbPowderSnow",
             MobGoal::RaidGarden => "RaidGarden",
+            MobGoal::PandaSit => "PandaSit",
+            MobGoal::PandaLieOnBack => "PandaLieOnBack",
+            MobGoal::PandaSneeze => "PandaSneeze",
+            MobGoal::PandaRoll => "PandaRoll",
             MobGoal::SilverfishWakeUpFriends => "SilverfishWakeUpFriends",
             MobGoal::SilverfishMergeWithStone => "SilverfishMergeWithStone",
             MobGoal::DrownedGoToWater => "DrownedGoToWater",
@@ -3865,6 +3912,10 @@ mod tests {
             MobGoal::SulfurCubeSearchForItems,
             MobGoal::ClimbPowderSnow,
             MobGoal::RaidGarden,
+            MobGoal::PandaSit,
+            MobGoal::PandaLieOnBack,
+            MobGoal::PandaSneeze,
+            MobGoal::PandaRoll,
             MobGoal::SilverfishWakeUpFriends,
             MobGoal::SilverfishMergeWithStone,
             MobGoal::DrownedGoToWater,
@@ -4086,7 +4137,7 @@ mod tests {
             let targeting = kind.is_feline()
                 || kind.is_hostile()
                 || kind.uses_persistent_anger()
-                || kind.is_rabbit();
+                || matches!(kind, RABBIT | PANDADATA);
             let rust: BTreeSet<&str> = goals_for_mob(kind)
                 .iter()
                 .map(|g| goal_manifest_name(*g))

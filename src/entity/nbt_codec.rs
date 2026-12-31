@@ -197,6 +197,16 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
         tag.insert("RabbitType", NbtTag::Int(rabbit.variant));
         tag.insert("MoreCarrotTicks", NbtTag::Int(rabbit.more_carrot_ticks));
     }
+    if let Some(panda) = entity.get::<&super::components::PandaState>() {
+        tag.insert(
+            "MainGene",
+            NbtTag::String(super::components::panda_gene_name(panda.main_gene).to_owned()),
+        );
+        tag.insert(
+            "HiddenGene",
+            NbtTag::String(super::components::panda_gene_name(panda.hidden_gene).to_owned()),
+        );
+    }
     if let Some(bird) = entity.get::<&super::components::ParrotState>() {
         tag.insert("Variant", NbtTag::Int(bird.variant));
         if bird.silent {
@@ -651,6 +661,16 @@ pub fn entity_from_nbt_at(
             _ => 0,
         };
         rabbit.more_carrot_ticks = tag.get_int("MoreCarrotTicks").unwrap_or(0).max(0);
+    }
+    if let Some(panda) = out.get_mut::<&mut super::components::PandaState>() {
+        panda.main_gene = tag
+            .get_string("MainGene")
+            .and_then(super::components::panda_gene_id)
+            .unwrap_or(0);
+        panda.hidden_gene = tag
+            .get_string("HiddenGene")
+            .and_then(super::components::panda_gene_id)
+            .unwrap_or(0);
     }
     if let Some(nav) = out.get_mut::<&mut MobNavigation>() {
         if let Some(NbtTag::List(path)) = tag.get("ZCraftPath") {

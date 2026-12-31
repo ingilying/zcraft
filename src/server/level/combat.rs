@@ -1134,7 +1134,7 @@ impl ServerLevel {
             };
             age.panic_damage_tick = tags
                 .has_damage_tag(
-                    if core.mob_kind == MobKind::Wolf {
+                    if matches!(core.mob_kind, MobKind::Wolf | crate::entity::ai::PANDADATA) {
                         "minecraft:panic_environmental_causes"
                     } else {
                         "minecraft:panic_causes"
@@ -1152,6 +1152,15 @@ impl ServerLevel {
                 .query_one_mut::<&mut crate::entity::Tameable>(victim_id)
         {
             tame.sitting = false;
+        }
+        if !died
+            && self.mob_kind(victim_id) == Some(crate::entity::ai::PANDADATA)
+            && let Some(panda) = self
+                .entities
+                .query_one_mut::<&mut crate::entity::components::PandaState>(victim_id)
+        {
+            panda.set_flag(crate::entity::components::PANDA_FLAG_SIT, false);
+            panda.eat_counter = 0;
         }
         if self.entities.player(victim_id).is_some() {
             self.release_parrots(victim_id);

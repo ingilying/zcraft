@@ -2072,6 +2072,9 @@ impl ServerLevel {
                         found.is_some()
                     }
                     MobGoal::Beg | MobGoal::LookAtPlayer if running => {
+                        if kind == crate::entity::ai::PANDADATA && !self.panda_can_perform(id) {
+                            return false;
+                        }
                         watching.get().is_some_and(|pid| {
                             if goal == MobGoal::Beg
                                 && !self.player_holds_tempt_item(pid, kind, goal)
@@ -2093,6 +2096,12 @@ impl ServerLevel {
                         })
                     }
                     MobGoal::Beg | MobGoal::LookAtPlayer => {
+                        if goal == MobGoal::LookAtPlayer
+                            && kind == crate::entity::ai::PANDADATA
+                            && !self.panda_can_perform(id)
+                        {
+                            return false;
+                        }
                         if goal != MobGoal::Beg && !try_look(&mut rng.borrow_mut()) {
                             return false;
                         }
@@ -2234,10 +2243,24 @@ impl ServerLevel {
                         if species == AvoidSpecies::Llama && pet {
                             return false;
                         }
-                        if species == AvoidSpecies::Monster && kind != crate::entity::ai::RABBIT {
+                        if species == AvoidSpecies::Monster
+                            && !matches!(
+                                kind,
+                                crate::entity::ai::RABBIT | crate::entity::ai::PANDADATA
+                            )
+                        {
                             return false;
                         }
                         if kind == crate::entity::ai::RABBIT && rabbit_evil {
+                            return false;
+                        }
+                        if kind == crate::entity::ai::PANDADATA
+                            && (!self
+                                .entities
+                                .get_comp::<crate::entity::components::PandaState>(id)
+                                .is_some_and(|p| p.is_worried())
+                                || !self.panda_can_perform(id))
+                        {
                             return false;
                         }
                         if species == AvoidSpecies::Player
@@ -2273,7 +2296,10 @@ impl ServerLevel {
                                         24.
                                     } else if species == AvoidSpecies::Monster {
                                         4.
-                                    } else if kind == crate::entity::ai::RABBIT {
+                                    } else if matches!(
+                                        kind,
+                                        crate::entity::ai::RABBIT | crate::entity::ai::PANDADATA
+                                    ) {
                                         8.
                                     } else {
                                         16.
@@ -2610,6 +2636,9 @@ impl ServerLevel {
                         if kind == crate::entity::ai::RABBIT && !rabbit_evil {
                             return false;
                         }
+                        if kind == crate::entity::ai::PANDADATA && !self.panda_can_perform(id) {
+                            return false;
+                        }
                         if running {
                             if !inputs.has_target
                                 || inputs.is_sitting
@@ -2668,6 +2697,8 @@ impl ServerLevel {
                         inputs.has_target
                             && !inputs.is_sitting
                             && !(kind == crate::entity::ai::RABBIT && !rabbit_evil)
+                            && !(kind == crate::entity::ai::PANDADATA
+                                && !self.panda_can_perform(id))
                     }
                     MobGoal::RangedBow => {
                         let holds = !(kind.is_abstract_skeleton() || kind == MobKind::Illusioner)
@@ -2735,7 +2766,84 @@ impl ServerLevel {
                         goal.is_some()
                     }
                     MobGoal::Breed => {
+                        if kind == crate::entity::ai::PANDADATA
+                            && self
+                                .entities
+                                .get_comp::<crate::entity::components::PandaState>(id)
+                                .is_none_or(|p| p.unhappy_counter > 0)
+                        {
+                            return false;
+                        }
                         !inputs.has_target && partner.is_some() && (!running || checks < 60)
+                    }
+                    MobGoal::PandaSit => {
+                        if kind != crate::entity::ai::PANDADATA {
+                            return false;
+                        }
+                        let Some(panda) = self
+                            .entities
+                            .get_comp::<crate::entity::components::PandaState>(id)
+                        else {
+                            return false;
+                        };
+                        if running {
+                            return panda.is_sitting() || panda.is_eating();
+                        }
+                        !baby
+                            && !inputs.in_water
+                            && self.panda_can_perform(id)
+                            && panda.unhappy_counter <= 0
+                            && self
+                                .entities
+                                .get_comp::<HandEquipment>(id)
+                                .is_some_and(|h| !h.main_hand.is_empty())
+                    }
+                    MobGoal::PandaLieOnBack => {
+                        if kind != crate::entity::ai::PANDADATA {
+                            return false;
+                        }
+                        if running {
+                            return self
+                                .entities
+                                .get_comp::<crate::entity::components::PandaState>(id)
+                                .is_some_and(|p| p.is_on_back());
+                        }
+                        self.entities
+                            .get_comp::<crate::entity::components::PandaState>(id)
+                            .is_some_and(|p| p.is_lazy())
+                            && self.panda_can_perform(id)
+                            && rng.borrow_mut().next_u32_bounded(reduced_tick_delay(400)) == 1
+                    }
+                    MobGoal::PandaSneeze => {
+                        if kind != crate::entity::ai::PANDADATA || running {
+                            return false;
+                        }
+                        let Some(panda) = self
+                            .entities
+                            .get_comp::<crate::entity::components::PandaState>(id)
+                        else {
+                            return false;
+                        };
+                        baby && self.panda_can_perform(id)
+                            && ((panda.is_weak()
+                                && rng.borrow_mut().next_u32_bounded(reduced_tick_delay(500)) == 1)
+                                || rng.borrow_mut().next_u32_bounded(reduced_tick_delay(6000)) == 1)
+                    }
+                    MobGoal::PandaRoll => {
+                        if kind != crate::entity::ai::PANDADATA || running {
+                            return false;
+                        }
+                        let Some(panda) = self
+                            .entities
+                            .get_comp::<crate::entity::components::PandaState>(id)
+                        else {
+                            return false;
+                        };
+                        (baby || panda.is_playful())
+                            && inputs.on_ground
+                            && self.panda_can_perform(id)
+                            && (rng.borrow_mut().next_u32_bounded(reduced_tick_delay(60)) == 1
+                                || rng.borrow_mut().next_u32_bounded(reduced_tick_delay(500)) == 1)
                     }
                     MobGoal::SitWhenOrdered => {
                         if running {
@@ -3150,6 +3258,48 @@ impl ServerLevel {
                             } else {
                                 None
                             };
+                        }
+                    }
+                    MobGoal::PandaSit => {
+                        if let Some(mut p) = self
+                            .entities
+                            .get_comp_mut::<crate::entity::components::PandaState>(id)
+                        {
+                            p.set_flag(crate::entity::components::PANDA_FLAG_SIT, started);
+                            if !started {
+                                p.eat_counter = 0;
+                            }
+                        }
+                        if !started
+                            && let Some(mut hand) = self.entities.get_comp_mut::<HandEquipment>(id)
+                        {
+                            hand.main_hand = ItemStack::empty();
+                        }
+                    }
+                    MobGoal::PandaLieOnBack => {
+                        if let Some(mut p) = self
+                            .entities
+                            .get_comp_mut::<crate::entity::components::PandaState>(id)
+                        {
+                            p.set_flag(crate::entity::components::PANDA_FLAG_ON_BACK, started);
+                        }
+                    }
+                    MobGoal::PandaSneeze if started => {
+                        if let Some(mut p) = self
+                            .entities
+                            .get_comp_mut::<crate::entity::components::PandaState>(id)
+                        {
+                            p.set_flag(crate::entity::components::PANDA_FLAG_SNEEZE, true);
+                            p.sneeze_counter = 0;
+                        }
+                    }
+                    MobGoal::PandaRoll if started => {
+                        if let Some(mut p) = self
+                            .entities
+                            .get_comp_mut::<crate::entity::components::PandaState>(id)
+                        {
+                            p.set_flag(crate::entity::components::PANDA_FLAG_ROLL, true);
+                            p.roll_counter = 0;
                         }
                     }
                     MobGoal::Panic if started => state.panic_start = panic_start.get(),
@@ -4858,7 +5008,8 @@ impl ServerLevel {
             let can_target = match mob_kind {
                 crate::entity::ai::OCELOT
                 | crate::entity::ai::RABBIT
-                | crate::entity::ai::POLAR_BEAR => true,
+                | crate::entity::ai::POLAR_BEAR
+                | crate::entity::ai::PANDADATA => true,
                 MobKind::Cat => owner_uuid.is_none(),
                 MobKind::Giant => false,
                 MobKind::IronGolem | MobKind::Enderman => true,
@@ -8195,7 +8346,8 @@ impl ServerLevel {
             )
             || kind.entity_type_name() == "minecraft:bee"
             || rabbit_alert
-            || polar_bear_baby_alert)
+            || polar_bear_baby_alert
+            || kind == crate::entity::ai::PANDADATA)
         {
             return;
         }
@@ -8234,6 +8386,11 @@ impl ServerLevel {
                 || (kind == MobKind::Wolf && self.tame_owner(id) != owner)
                 || (kind == crate::entity::ai::POLAR_BEAR
                     && other_age.is_some_and(|age| age.is_baby))
+                || (kind == crate::entity::ai::PANDADATA
+                    && !self
+                        .entities
+                        .get_comp::<crate::entity::components::PandaState>(id)
+                        .is_some_and(|p| p.is_aggressive()))
                 || self.ai_allies(id, attacker)
             {
                 continue;
@@ -9611,7 +9768,8 @@ impl ServerLevel {
             let can_target = match mob_kind {
                 crate::entity::ai::OCELOT
                 | crate::entity::ai::RABBIT
-                | crate::entity::ai::POLAR_BEAR => true,
+                | crate::entity::ai::POLAR_BEAR
+                | crate::entity::ai::PANDADATA => true,
                 MobKind::Cat => owner_uuid.is_none(),
                 MobKind::IronGolem => true,
                 _ if mob_kind.entity_type_name() == "minecraft:bee" => {
@@ -11730,6 +11888,12 @@ impl ServerLevel {
         }
     }
 
+    fn panda_can_perform(&self, id: EntityId) -> bool {
+        self.entities
+            .get_comp::<crate::entity::components::PandaState>(id)
+            .is_some_and(|p| super::panda_ai::can_perform_action(&p, self.level_data.thundering))
+    }
+
     fn polar_bear_has_nearby_baby(&self, id: EntityId, dim: &str, pos: Vec3) -> bool {
         let adult_box = Collider::for_mob(crate::entity::ai::POLAR_BEAR, false).bounding_box(pos);
         let area = crate::core::Aabb::new(
@@ -12638,6 +12802,7 @@ fn uses_melee_attack_goal(kind: MobKind) -> bool {
                 | crate::entity::ai::SILVERFISH
                 | crate::entity::ai::RABBIT
                 | crate::entity::ai::POLAR_BEAR
+                | crate::entity::ai::PANDADATA
         )
 }
 
@@ -12693,6 +12858,8 @@ fn melee_speed(kind: MobKind) -> f64 {
         1.4
     } else if kind == crate::entity::ai::POLAR_BEAR {
         1.25
+    } else if kind == crate::entity::ai::PANDADATA {
+        1.2
     } else {
         1.0
     }

@@ -26,6 +26,7 @@ mod mob_ai;
 mod mob_physics;
 mod navigation;
 mod net;
+mod panda_ai;
 mod parrot_ai;
 mod player_actions;
 mod player_data;
@@ -1111,6 +1112,7 @@ impl ServerLevel {
             self.profile.mark(TickPhase::Villagers);
             self.tick_mobs().await;
             self.tick_parrots();
+            self.tick_pandas();
             self.profile.mark(TickPhase::MobAi);
             self.tick_projectiles().await;
             self.profile.mark(TickPhase::Projectiles);

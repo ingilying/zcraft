@@ -842,6 +842,13 @@ impl ServerLevel {
         self.entities.get_comp::<Tameable>(id).map(|t| t.sitting)
     }
 
+    /// Panda gene pair and action flags for scenario assertions.
+    pub fn mob_panda_state(&self, id: EntityId) -> Option<(u8, u8, u8)> {
+        self.entities
+            .get_comp::<crate::entity::components::PandaState>(id)
+            .map(|p| (p.main_gene, p.hidden_gene, p.flags))
+    }
+
     /// Returns whether an ageable mob is a baby.
     pub fn mob_is_baby(&self, id: EntityId) -> Option<bool> {
         self.entities.get_comp::<Ageable>(id).map(|a| a.is_baby)

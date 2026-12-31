@@ -2172,6 +2172,69 @@ impl ServerLevel {
             return;
         }
 
+        if mob_kind == crate::entity::ai::PANDADATA && item_name == "minecraft:bamboo" {
+            if !matches!(hand, 0 | 1)
+                || !self.can_act(entity_id)
+                || !self.in_interaction_range(entity_id, target_id)
+            {
+                return;
+            }
+            if is_baby {
+                return;
+            }
+            let (age_ticks, love_ticks) = age_info
+                .map(|(a, _, _)| {
+                    (
+                        a,
+                        self.entities
+                            .get_comp::<Ageable>(target_id)
+                            .map_or(0, |x| x.love_ticks),
+                    )
+                })
+                .unwrap_or((0, 0));
+            if age_ticks == 0 && love_ticks == 0 {
+                self.consume_held_item(entity_id, held_slot);
+                if let Some((core, age)) = self
+                    .entities
+                    .query_one_mut::<(&mut MobCore, &mut Ageable)>(target_id)
+                {
+                    age.love_ticks = 600;
+                    core.persistence_required = true;
+                }
+                return;
+            }
+            let can_sit = self
+                .entities
+                .get_comp::<crate::entity::components::PandaState>(target_id)
+                .is_some_and(|p| {
+                    !p.is_sitting()
+                        && p.unhappy_counter <= 0
+                        && super::panda_ai::can_perform_action(&p, self.level_data.thundering)
+                });
+            if !can_sit {
+                return;
+            }
+            let state = self.get_world_block_sync(&target_dim, target_pos.block_pos());
+            if GameRegistries::global()
+                .block_name_static_from_state(state)
+                .is_some_and(|n| n == "minecraft:water")
+            {
+                return;
+            }
+            self.consume_held_item(entity_id, held_slot);
+            if let Some(bamboo) = ItemStack::from_name("minecraft:bamboo", 1) {
+                self.set_mob_main_hand(target_id, bamboo);
+            }
+            if let Some(panda) = self
+                .entities
+                .query_one_mut::<&mut crate::entity::components::PandaState>(target_id)
+            {
+                panda.set_flag(crate::entity::components::PANDA_FLAG_SIT, true);
+                panda.eat_counter = 1;
+            }
+            return;
+        }
+
         // 3. Feeding / breeding passive animals (marks persistent + spawns baby if partner in love)
         let axolotl_food = mob_kind.entity_type_name() == "minecraft:axolotl"
             && item_name == "minecraft:tropical_fish_bucket";

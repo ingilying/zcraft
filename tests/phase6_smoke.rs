@@ -14921,3 +14921,243 @@ async fn a6_polar_bear_targets_and_melee() {
         assert_eq!(level.mob_target(baby), Some(None));
     }
 }
+
+fn panda() -> MobKind {
+    MobKind::by_name("minecraft:panda").unwrap()
+}
+
+fn set_panda_genes(level: &mut ServerLevel, id: i32, main: &str, hidden: &str) {
+    use zcraft::nbt::NbtTag;
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    tag.insert("MainGene", NbtTag::String(main.to_owned()));
+    tag.insert("HiddenGene", NbtTag::String(hidden.to_owned()));
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+}
+
+#[tokio::test]
+async fn a6_panda_actions() {
+    use zcraft::entity::ai::AvoidSpecies;
+    use zcraft::nbt::NbtTag;
+    // Idle goals and tempt.
+    let (mut level, _rx) = a4_scene().await;
+    let pos = Vec3::new(8.5, 80., 8.5);
+    let id = level.spawn_mob(panda(), pos).unwrap();
+    set_panda_genes(&mut level, id, "normal", "normal");
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    level.set_world_block(BlockPos::new(8, 80, 8), water).await;
+    tick_until_goal(&mut level, id, MobGoal::Float).await;
+    level.set_world_block(BlockPos::new(8, 80, 8), 0).await;
+    level.set_entity_transform(id, pos, None, None, true);
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:bamboo", 16).unwrap())
+        })
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(13., 80., 8.5), None, None, true);
+    tick_until_goal(&mut level, id, MobGoal::TemptFood).await;
+    level
+        .with_player_mut(1, |p| p.inventory.set(36, ItemStack::empty()))
+        .unwrap();
+    for goal in [
+        MobGoal::LookAtPlayer,
+        MobGoal::RandomLookAround,
+        MobGoal::RandomStroll,
+    ] {
+        for _ in 0..1000 {
+            level.tick().await;
+            if level.mob_is_goal_running(id, goal) {
+                break;
+            }
+        }
+        assert!(level.mob_is_goal_running(id, goal), "{goal:?}");
+    }
+    assert!(level.hurt(id, Some(1), DamageKind::Lava, 1.));
+    tick_until_goal(&mut level, id, MobGoal::Panic).await;
+
+    // Breed goal with bamboo nearby.
+    let (mut level, _rx) = a4_scene().await;
+    level.set_entity_transform(1, Vec3::new(40., 80., 8.5), None, None, true);
+    let bamboo = GameRegistries::global()
+        .block_state_id("minecraft:bamboo")
+        .unwrap();
+    level
+        .set_world_block(BlockPos::new(10, 80, 8), bamboo)
+        .await;
+    let a = level.spawn_mob(panda(), Vec3::new(8.5, 80., 8.5)).unwrap();
+    let b = level.spawn_mob(panda(), Vec3::new(10.5, 80., 8.5)).unwrap();
+    set_panda_genes(&mut level, b, "normal", "normal");
+    for other in [a, b] {
+        let mut tag = level.entity_to_nbt(other).unwrap();
+        tag.insert("InLove", NbtTag::Int(600));
+        level.remove_entity(other);
+        assert!(level.spawn_entity_from_nbt(other, &tag));
+    }
+    tick_until_goal(&mut level, a, MobGoal::Breed).await;
+    for _ in 0..100 {
+        level.tick().await;
+    }
+    assert!(
+        level
+            .find_mobs_by_kind(panda())
+            .into_iter()
+            .any(|p| level.mob_is_baby(p) == Some(true))
+    );
+
+    // Worried pandas avoid players and monsters.
+    let (mut level, _rx) = a4_scene().await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(10.5, 80., 8.5), None, None, true);
+    let id = level.spawn_mob(panda(), pos).unwrap();
+    set_panda_genes(&mut level, id, "worried", "normal");
+    for _ in 0..300 {
+        level.tick().await;
+        if level.mob_is_goal_running(id, MobGoal::AvoidEntity(AvoidSpecies::Player)) {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(id, MobGoal::AvoidEntity(AvoidSpecies::Player)));
+    let (mut level, _rx) = a4_scene().await;
+    let id = level.spawn_mob(panda(), pos).unwrap();
+    set_panda_genes(&mut level, id, "worried", "normal");
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(10.5, 80., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(zombie, true);
+    for _ in 0..300 {
+        level.tick().await;
+        if level.mob_is_goal_running(id, MobGoal::AvoidEntity(AvoidSpecies::Monster)) {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(id, MobGoal::AvoidEntity(AvoidSpecies::Monster)));
+
+    // Aggressive panda melee + HurtByTargetGoal.
+    let (mut level, _rx) = a4_scene().await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(11.5, 80., 8.5), None, None, true);
+    let id = level.spawn_mob(panda(), pos).unwrap();
+    set_panda_genes(&mut level, id, "aggressive", "normal");
+    assert_eq!(level.mob_panda_state(id).unwrap().0, 6);
+    assert!(level.hurt(id, Some(1), DamageKind::Melee, 1.));
+    tick_until_target(&mut level, id, 1).await;
+    tick_until_goal(&mut level, id, MobGoal::MeleeChase).await;
+}
+
+#[tokio::test]
+async fn a6_panda_personality_actions() {
+    use zcraft::nbt::NbtTag;
+    // Lazy panda sits with bamboo and eventually finishes eating.
+    let (mut level, _rx) = a4_scene_with_seed(0).await;
+    level.set_entity_transform(1, Vec3::new(40., 80., 8.5), None, None, true);
+    let id = level.spawn_mob(panda(), Vec3::new(8.5, 80., 8.5)).unwrap();
+    set_panda_genes(&mut level, id, "lazy", "normal");
+    assert!(level.set_mob_main_hand(id, ItemStack::from_name("minecraft:bamboo", 1).unwrap()));
+    tick_until_goal(&mut level, id, MobGoal::PandaSit).await;
+    assert_ne!(level.mob_panda_state(id).unwrap().2 & 8, 0);
+    for _ in 0..3000 {
+        level.tick().await;
+        if level.mob_panda_state(id).unwrap().2 & 8 == 0 {
+            break;
+        }
+    }
+    assert_eq!(level.mob_panda_state(id).unwrap().2 & 8, 0);
+    // Interacting with bamboo feeds or seats the panda.
+    let (mut level, h, _rx) = a4_scene_handle().await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(10.5, 80., 8.5), None, None, true);
+    level.set_entity_transform(1, Vec3::new(10.5, 80., 8.5), None, None, true);
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:bamboo", 4).unwrap())
+        })
+        .unwrap();
+    let id = level.spawn_mob(panda(), Vec3::new(8.5, 80., 8.5)).unwrap();
+    set_panda_genes(&mut level, id, "lazy", "normal");
+    for _ in 0..2 {
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: id,
+            hand: 0,
+        });
+        level.tick().await;
+    }
+    assert_ne!(level.mob_panda_state(id).unwrap().2 & 8, 0);
+    assert_eq!(
+        level.with_player(1, |p| p.inventory.get(36).count).unwrap(),
+        2
+    );
+    // Lazy panda lies on back.
+    let (mut level, _rx) = a4_scene().await;
+    let id = level.spawn_mob(panda(), Vec3::new(8.5, 80., 8.5)).unwrap();
+    set_panda_genes(&mut level, id, "lazy", "normal");
+    for _ in 0..5000 {
+        level.tick().await;
+        if level.mob_panda_state(id).unwrap().2 & 16 != 0 {
+            break;
+        }
+    }
+    assert_ne!(level.mob_panda_state(id).unwrap().2 & 16, 0);
+    // Weak baby sneezes and clears the flag after 20 ticks.
+    let (mut level, _rx) = a4_scene().await;
+    let id = level
+        .spawn_baby_mob(
+            zcraft::world::DIM_OVERWORLD,
+            panda(),
+            Vec3::new(8.5, 80., 8.5),
+        )
+        .unwrap();
+    set_panda_genes(&mut level, id, "weak", "weak");
+    for _ in 0..5000 {
+        level.tick().await;
+        if level.mob_panda_state(id).unwrap().2 & 2 != 0 {
+            break;
+        }
+    }
+    assert_ne!(level.mob_panda_state(id).unwrap().2 & 2, 0);
+    for _ in 0..25 {
+        level.tick().await;
+    }
+    assert_eq!(level.mob_panda_state(id).unwrap().2 & 2, 0);
+    // Playful panda rolls and finishes after 32 steps.
+    let (mut level, _rx) = a4_scene().await;
+    let id = level.spawn_mob(panda(), Vec3::new(8.5, 80., 8.5)).unwrap();
+    set_panda_genes(&mut level, id, "playful", "normal");
+    for _ in 0..1000 {
+        level.tick().await;
+        if level.mob_panda_state(id).unwrap().2 & 4 != 0 {
+            break;
+        }
+    }
+    assert_ne!(level.mob_panda_state(id).unwrap().2 & 4, 0);
+    for _ in 0..40 {
+        level.tick().await;
+    }
+    assert_eq!(level.mob_panda_state(id).unwrap().2 & 4, 0);
+    // FollowParent.
+    let (mut level, _rx) = a4_scene().await;
+    let baby = level
+        .spawn_baby_mob(
+            zcraft::world::DIM_OVERWORLD,
+            panda(),
+            Vec3::new(8.5, 80., 8.5),
+        )
+        .unwrap();
+    let parent = level.spawn_mob(panda(), Vec3::new(12.5, 80., 8.5)).unwrap();
+    level.set_mob_no_ai(parent, true);
+    tick_until_goal(&mut level, baby, MobGoal::FollowParent).await;
+    // Gene roundtrip.
+    let tag = level.entity_to_nbt(baby).unwrap();
+    assert_eq!(tag.get_string("MainGene"), Some("normal"));
+    let _ = NbtTag::Int(0);
+}
