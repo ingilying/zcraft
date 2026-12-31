@@ -319,6 +319,10 @@ impl MobKind {
         matches!(self, Self::Cat | OCELOT)
     }
 
+    pub(crate) fn is_rabbit(self) -> bool {
+        matches!(self, Self::Generic(_)) && self.entity_type_name() == "minecraft:rabbit"
+    }
+
     pub fn is_hostile(self) -> bool {
         self.category() == MobCategory::Monster
     }
@@ -519,6 +523,8 @@ impl MobKind {
     pub fn move_speed(self) -> f64 {
         match self {
             Self::Wolf | Self::Cat | OCELOT => 0.3,
+            Self::Generic(species) if species.spec().entity == "minecraft:rabbit" => 0.3,
+            Self::Generic(species) if species.spec().entity == "minecraft:polar_bear" => 0.25,
             CAVE_SPIDER => 0.16,
             BOGGED | STRAY | PARCHED | HUSK => 0.14,
             SILVERFISH => 0.13,
@@ -853,6 +859,11 @@ impl MobKind {
                 "minecraft:rabbit_stew",
             ],
             Self::Cat | OCELOT => &["minecraft:cod", "minecraft:salmon"],
+            Self::Generic(_) if self.is_rabbit() => &[
+                "minecraft:carrot",
+                "minecraft:dandelion",
+                "minecraft:golden_carrot",
+            ],
             _ => &[],
         }
     }
@@ -867,6 +878,7 @@ pub enum AvoidSpecies {
     Wolf,
     Ocelot,
     Cat,
+    Monster,
 }
 
 /// Modular AI goal types evaluated by `GoalSelector`.
@@ -901,6 +913,7 @@ pub enum MobGoal {
     SulfurCubeTempt,
     SulfurCubeSearchForItems,
     ClimbPowderSnow,
+    RaidGarden,
     SilverfishWakeUpFriends,
     SilverfishMergeWithStone,
     DrownedGoToWater,
@@ -950,6 +963,7 @@ impl MobGoal {
                 | Self::CubeMobAttack
                 | Self::CubeMobFloat
                 | Self::ClimbPowderSnow
+                | Self::RaidGarden
                 | Self::MeleeChase
                 | Self::RangedBow
                 | Self::DrownedTridentAttack
@@ -998,6 +1012,7 @@ pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
         MobGoal::Beg | MobGoal::LookAtPlayer => GOAL_LOOK,
         MobGoal::RandomLookAround => GOAL_MOVE | GOAL_LOOK,
         MobGoal::EatBlock => GOAL_MOVE | GOAL_LOOK | GOAL_JUMP,
+        MobGoal::RaidGarden => GOAL_MOVE | GOAL_JUMP,
         MobGoal::Float | MobGoal::ClimbPowderSnow => GOAL_JUMP,
         MobGoal::CubeMobAttack | MobGoal::CubeMobRandomDirection => GOAL_LOOK,
         MobGoal::CubeMobFloat | MobGoal::CubeMobKeepOnJumping => GOAL_MOVE | GOAL_JUMP,
@@ -1087,6 +1102,7 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
         MobGoal::CubeMobRandomDirection => 4,
         MobGoal::CubeMobKeepOnJumping => 5,
         MobGoal::ClimbPowderSnow => 1,
+        MobGoal::RaidGarden => 5,
         MobGoal::SilverfishWakeUpFriends => 3,
         MobGoal::SilverfishMergeWithStone => 5,
         MobGoal::DrownedGoToWater => 1,
@@ -1166,6 +1182,19 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
         ("minecraft:cat", MobGoal::MeleeChase) => 9,
         ("minecraft:cat", MobGoal::Breed) => 10,
         ("minecraft:cat", MobGoal::LookAtPlayer) => 12,
+        ("minecraft:rabbit", MobGoal::Float | MobGoal::ClimbPowderSnow | MobGoal::Panic) => 1,
+        ("minecraft:rabbit", MobGoal::Breed) => 2,
+        ("minecraft:rabbit", MobGoal::TemptFood) => 3,
+        (
+            "minecraft:rabbit",
+            MobGoal::AvoidEntity(AvoidSpecies::Player | AvoidSpecies::Wolf | AvoidSpecies::Monster),
+        ) => 4,
+        ("minecraft:rabbit", MobGoal::RaidGarden) => 5,
+        ("minecraft:rabbit", MobGoal::LookAtPlayer) => 11,
+        ("minecraft:rabbit", MobGoal::MeleeChase) => 4,
+        ("minecraft:polar_bear", MobGoal::Float) => 0,
+        ("minecraft:polar_bear", MobGoal::MeleeChase | MobGoal::Panic) => 1,
+        ("minecraft:polar_bear", MobGoal::FollowParent) => 4,
         ("minecraft:cat" | "minecraft:witch" | "minecraft:ocelot", MobGoal::Float) => 1,
         ("minecraft:ocelot", MobGoal::AvoidEntity(AvoidSpecies::Player)) => 4,
         ("minecraft:ocelot", MobGoal::LeapAtTarget) => 7,
@@ -1307,7 +1336,7 @@ pub(crate) const fn default_target_goal_priority(goal: TargetGoal) -> u8 {
         | TargetGoal::PhantomAttackPlayer => 1,
         TargetGoal::OwnerHurt => 2,
         TargetGoal::WitchHealRaiders => 2,
-        TargetGoal::Nearest(TargetClass::Player) => 2,
+        TargetGoal::Nearest(TargetClass::Player) | TargetGoal::PolarBearAttackPlayers => 2,
         TargetGoal::Nearest(_) | TargetGoal::ResetUniversalAnger => 3,
     }
 }
@@ -1328,7 +1357,8 @@ const VEX: MobKind = generic_kind("minecraft:vex");
 const RAVAGER: MobKind = generic_kind("minecraft:ravager");
 const EVOKER: MobKind = generic_kind("minecraft:evoker");
 const BEE: MobKind = generic_kind("minecraft:bee");
-const POLAR_BEAR: MobKind = generic_kind("minecraft:polar_bear");
+pub(crate) const POLAR_BEAR: MobKind = generic_kind("minecraft:polar_bear");
+pub(crate) const RABBIT: MobKind = generic_kind("minecraft:rabbit");
 
 /// Registration priority of target `goal` on `kind`, per the Paper `addGoal` priority.
 pub(crate) const fn target_goal_priority(kind: MobKind, goal: TargetGoal) -> u8 {
@@ -1361,6 +1391,9 @@ pub(crate) const fn target_goal_priority(kind: MobKind, goal: TargetGoal) -> u8 
         (MobKind::Wolf, TargetGoal::HurtBy) => 3,
         // Wolf.registerGoals:145 at 4.
         (MobKind::Wolf, TargetGoal::Nearest(TargetClass::Player)) => 4,
+        (POLAR_BEAR, TargetGoal::PolarBearAttackPlayers) => 2,
+        (POLAR_BEAR, TargetGoal::Nearest(TargetClass::Fox)) => 4,
+        (RABBIT, TargetGoal::Nearest(TargetClass::Player | TargetClass::Wolf)) => 2,
         // ResetUniversalAngerTargetGoal priorities per species.
         (MobKind::ZombifiedPiglin | BEE, TargetGoal::ResetUniversalAnger) => 3,
         (MobKind::Enderman | MobKind::IronGolem, TargetGoal::ResetUniversalAnger) => 4,
@@ -1382,6 +1415,7 @@ pub(crate) const fn target_goal_interval(kind: MobKind, goal: TargetGoal) -> u32
         // IronGolem.registerGoals:79 passes 5.
         (MobKind::IronGolem, TargetGoal::Nearest(TargetClass::Hostile)) => 5,
         (MobKind::Witch, TargetGoal::WitchHealRaiders) => 500,
+        (POLAR_BEAR, TargetGoal::PolarBearAttackPlayers) => 20,
         _ => 10,
     }
 }
@@ -1425,6 +1459,8 @@ pub(crate) enum TargetClass {
     IronGolem,
     Piglin,
     Hostile,
+    Fox,
+    Wolf,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1436,6 +1472,7 @@ pub(crate) enum TargetGoal {
     EndermanLookForPlayer,
     PhantomAttackPlayer,
     WitchHealRaiders,
+    PolarBearAttackPlayers,
     Nearest(TargetClass),
     ResetUniversalAnger,
 }
@@ -1538,9 +1575,17 @@ impl TargetGoal {
         const BEE_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(BEE);
         const BEE_RESET_ANGER: GoalDefinition<TargetGoal> = ResetUniversalAnger.register(BEE);
         const POLAR_BEAR_HURT: GoalDefinition<TargetGoal> = HurtBy.register(POLAR_BEAR);
+        const POLAR_BEAR_ATTACK_PLAYERS: GoalDefinition<TargetGoal> =
+            PolarBearAttackPlayers.register(POLAR_BEAR);
         const POLAR_BEAR_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(POLAR_BEAR);
+        const POLAR_BEAR_FOX: GoalDefinition<TargetGoal> = Nearest(Fox).register(POLAR_BEAR);
         const POLAR_BEAR_RESET_ANGER: GoalDefinition<TargetGoal> =
             ResetUniversalAnger.register(POLAR_BEAR);
+        const RABBIT_TABLE: [GoalDefinition<TargetGoal>; 3] = TargetGoal::with_slots([
+            HurtBy.register(RABBIT),
+            Nearest(Player).register(RABBIT),
+            Nearest(Wolf).register(RABBIT),
+        ]);
 
         const CREEPER_TABLE: [GoalDefinition<TargetGoal>; 2] =
             TargetGoal::with_slots([CREEPER_PLAYER, CREEPER_HURT]);
@@ -1607,8 +1652,13 @@ impl TargetGoal {
         ]);
         const BEE_TABLE: [GoalDefinition<TargetGoal>; 3] =
             TargetGoal::with_slots([BEE_HURT, BEE_PLAYER, BEE_RESET_ANGER]);
-        const POLAR_BEAR_TABLE: [GoalDefinition<TargetGoal>; 3] =
-            TargetGoal::with_slots([POLAR_BEAR_HURT, POLAR_BEAR_PLAYER, POLAR_BEAR_RESET_ANGER]);
+        const POLAR_BEAR_TABLE: [GoalDefinition<TargetGoal>; 5] = TargetGoal::with_slots([
+            POLAR_BEAR_HURT,
+            POLAR_BEAR_ATTACK_PLAYERS,
+            POLAR_BEAR_PLAYER,
+            POLAR_BEAR_FOX,
+            POLAR_BEAR_RESET_ANGER,
+        ]);
         const SLIME_TABLE: [GoalDefinition<TargetGoal>; 2] =
             TargetGoal::with_slots([SLIME_PLAYER, SLIME_GOLEM]);
         const RAVAGER_TABLE: [GoalDefinition<TargetGoal>; 1] =
@@ -1641,6 +1691,7 @@ impl TargetGoal {
             MobKind::Wolf => &WOLF_TABLE,
             BEE => &BEE_TABLE,
             POLAR_BEAR => &POLAR_BEAR_TABLE,
+            RABBIT => &RABBIT_TABLE,
             SLIME => &SLIME_TABLE,
             RAVAGER => &RAVAGER_TABLE,
             VEX => &VEX_TABLE,
@@ -1969,6 +2020,29 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::SulfurCubeSearchForItems,
             MobGoal::CubeMobRandomDirection,
             MobGoal::CubeMobKeepOnJumping,
+        ],
+        RABBIT => &[
+            MobGoal::Float,
+            MobGoal::ClimbPowderSnow,
+            MobGoal::Panic,
+            MobGoal::Breed,
+            MobGoal::TemptFood,
+            MobGoal::AvoidEntity(AvoidSpecies::Player),
+            MobGoal::AvoidEntity(AvoidSpecies::Wolf),
+            MobGoal::AvoidEntity(AvoidSpecies::Monster),
+            MobGoal::RaidGarden,
+            MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::MeleeChase,
+        ],
+        POLAR_BEAR => &[
+            MobGoal::Float,
+            MobGoal::MeleeChase,
+            MobGoal::Panic,
+            MobGoal::FollowParent,
+            MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
         ],
         MobKind::Generic(_) if kind.is_hostile() && kind.attack_damage() > 0.0 => {
             &[MobGoal::MeleeChase, MobGoal::RandomStroll]
@@ -3721,6 +3795,7 @@ mod tests {
             MobGoal::SulfurCubeTempt => "SulfurCubeTempt",
             MobGoal::SulfurCubeSearchForItems => "SulfurCubeSearchForItems",
             MobGoal::ClimbPowderSnow => "ClimbPowderSnow",
+            MobGoal::RaidGarden => "RaidGarden",
             MobGoal::SilverfishWakeUpFriends => "SilverfishWakeUpFriends",
             MobGoal::SilverfishMergeWithStone => "SilverfishMergeWithStone",
             MobGoal::DrownedGoToWater => "DrownedGoToWater",
@@ -3750,6 +3825,7 @@ mod tests {
             MobGoal::FollowOwner => "FollowOwner",
             MobGoal::AvoidEntity(AvoidSpecies::Ocelot) => "AvoidOcelot",
             MobGoal::AvoidEntity(AvoidSpecies::Cat) => "AvoidCat",
+            MobGoal::AvoidEntity(AvoidSpecies::Monster) => "AvoidMonster",
             MobGoal::AvoidEntity(AvoidSpecies::Armadillo) => "AvoidArmadillo",
             MobGoal::AvoidEntity(AvoidSpecies::Player) => "AvoidPlayer",
             MobGoal::AvoidEntity(AvoidSpecies::Llama) => "AvoidLlama",
@@ -3788,6 +3864,7 @@ mod tests {
             MobGoal::SulfurCubeTempt,
             MobGoal::SulfurCubeSearchForItems,
             MobGoal::ClimbPowderSnow,
+            MobGoal::RaidGarden,
             MobGoal::SilverfishWakeUpFriends,
             MobGoal::SilverfishMergeWithStone,
             MobGoal::DrownedGoToWater,
@@ -3811,6 +3888,7 @@ mod tests {
             MobGoal::FollowOwner,
             MobGoal::AvoidEntity(AvoidSpecies::Ocelot),
             MobGoal::AvoidEntity(AvoidSpecies::Cat),
+            MobGoal::AvoidEntity(AvoidSpecies::Monster),
             MobGoal::AvoidEntity(AvoidSpecies::Player),
             MobGoal::AvoidEntity(AvoidSpecies::Llama),
             MobGoal::AvoidEntity(AvoidSpecies::Wolf),
@@ -3832,6 +3910,7 @@ mod tests {
             TargetGoal::EndermanLookForPlayer,
             TargetGoal::PhantomAttackPlayer,
             TargetGoal::WitchHealRaiders,
+            TargetGoal::PolarBearAttackPlayers,
             TargetGoal::Nearest(TargetClass::Player),
             TargetGoal::Nearest(TargetClass::Villager),
             TargetGoal::Nearest(TargetClass::IronGolem),
@@ -3844,6 +3923,8 @@ mod tests {
             TargetGoal::Nearest(TargetClass::Piglin),
             TargetGoal::Nearest(TargetClass::Hostile),
             TargetGoal::Nearest(TargetClass::BabyTurtle),
+            TargetGoal::Nearest(TargetClass::Fox),
+            TargetGoal::Nearest(TargetClass::Wolf),
             TargetGoal::ResetUniversalAnger,
         ]
         .into_iter()
@@ -3877,6 +3958,7 @@ mod tests {
             TargetGoal::EndermanLookForPlayer => "EndermanLookForPlayer",
             TargetGoal::PhantomAttackPlayer => "PhantomAttackPlayerTargetGoal",
             TargetGoal::WitchHealRaiders => "WitchHealRaiders",
+            TargetGoal::PolarBearAttackPlayers => "PolarBearAttackPlayers",
             TargetGoal::Nearest(TargetClass::Player) => "NearestPlayer",
             TargetGoal::Nearest(TargetClass::Villager) => "NearestVillager",
             TargetGoal::Nearest(TargetClass::IronGolem) => "NearestIronGolem",
@@ -3889,6 +3971,8 @@ mod tests {
             TargetGoal::Nearest(TargetClass::Piglin) => "NearestPiglin",
             TargetGoal::Nearest(TargetClass::Hostile) => "NearestHostile",
             TargetGoal::Nearest(TargetClass::BabyTurtle) => "NearestBabyTurtle",
+            TargetGoal::Nearest(TargetClass::Fox) => "NearestFox",
+            TargetGoal::Nearest(TargetClass::Wolf) => "NearestWolf",
             TargetGoal::ResetUniversalAnger => "ResetUniversalAnger",
         }
     }
@@ -3999,7 +4083,10 @@ mod tests {
             let id = row.split('\t').next().unwrap();
             let kind = MobKind::by_name(id).unwrap();
             let name = id.trim_start_matches("minecraft:");
-            let targeting = kind.is_feline() || kind.is_hostile() || kind.uses_persistent_anger();
+            let targeting = kind.is_feline()
+                || kind.is_hostile()
+                || kind.uses_persistent_anger()
+                || kind.is_rabbit();
             let rust: BTreeSet<&str> = goals_for_mob(kind)
                 .iter()
                 .map(|g| goal_manifest_name(*g))

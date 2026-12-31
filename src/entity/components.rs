@@ -1112,6 +1112,29 @@ pub struct Tameable {
     pub(crate) wolf_pose: (u8, bool),
 }
 
+/// Runtime & persisted state for `Rabbit` (`RabbitType`, `MoreCarrotTicks`,
+/// powder-snow contact and `RaidGardenGoal`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RabbitState {
+    pub variant: i32,
+    pub more_carrot_ticks: i32,
+    pub(crate) in_powder_snow: bool,
+    pub(crate) raid_block: Option<BlockPos>,
+    pub(crate) raid_next_start_tick: u16,
+    pub(crate) raid_try_ticks: i32,
+    pub(crate) raid_max_stay_ticks: i32,
+    pub(crate) raid_reached: bool,
+    pub(crate) can_raid: bool,
+    pub(crate) wants_to_raid: bool,
+}
+
+/// Runtime state for `PolarBear` (`DATA_STANDING_ID` and warning cooldown).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PolarBearState {
+    pub standing: bool,
+    pub(crate) warning_sound_ticks: i32,
+}
+
 #[derive(Default)]
 pub(crate) struct ParrotState {
     pub variant: i32,
@@ -1277,6 +1300,8 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
             | MobKind::Cat
             | super::ai::PARROT
             | super::ai::OCELOT
+            | super::ai::RABBIT
+            | super::ai::POLAR_BEAR
             | MobKind::Zombie
             | super::ai::HUSK
             | MobKind::Drowned
@@ -1399,6 +1424,15 @@ pub fn build_mob_entity(
         "minecraft:llama" | "minecraft:trader_llama"
     ) {
         builder.add(LlamaStrength(1));
+    }
+    if mob_kind == super::ai::RABBIT {
+        builder.add(RabbitState {
+            variant: (uuid.as_u128() % 6) as i32,
+            ..Default::default()
+        });
+    }
+    if mob_kind == super::ai::POLAR_BEAR {
+        builder.add(PolarBearState::default());
     }
     if mob_kind == super::ai::PARROT {
         builder.add(ParrotState {

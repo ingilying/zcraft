@@ -254,9 +254,12 @@ pub(in crate::server::level) struct Perception {
     pub inactive_mobs: Vec<(EntityId, hecs::Entity)>,
     armadillos: MobGrid,
     wolves: MobGrid,
+    ageable: MobGrid,
     llamas: MobGrid,
     turtles: MobGrid,
     rabbits: MobGrid,
+    foxes: MobGrid,
+    monsters: MobGrid,
     skeletons: MobGrid,
     wolf_prey: MobGrid,
     farm_animals: MobGrid,
@@ -304,8 +307,11 @@ impl Perception {
         let mut inactive_mobs: Vec<(EntityId, hecs::Entity)> = Vec::new();
         let mut armadillos = MobGrid::new();
         let mut wolves = MobGrid::new();
+        let mut ageable = MobGrid::new();
         let mut llamas = MobGrid::new();
         let mut rabbits = MobGrid::new();
+        let mut foxes = MobGrid::new();
+        let mut monsters = MobGrid::new();
         let mut skeletons = MobGrid::new();
         let mut wolf_prey = MobGrid::new();
         let mut turtles = MobGrid::new();
@@ -354,6 +360,12 @@ impl Perception {
                         .push((seq, handle));
                 } else if core.mob_kind.is_abstract_skeleton() {
                     skeletons
+                        .entry(spatial_cell(tf.position))
+                        .or_default()
+                        .push((seq, handle));
+                }
+                if entities.get_comp::<Ageable>(ident.id).is_some() {
+                    ageable
                         .entry(spatial_cell(tf.position))
                         .or_default()
                         .push((seq, handle));
@@ -437,6 +449,14 @@ impl Perception {
                         .entry(spatial_cell(tf.position))
                         .or_default()
                         .push((seq, handle)),
+                    k if k.entity_type_name() == "minecraft:fox" => foxes
+                        .entry(spatial_cell(tf.position))
+                        .or_default()
+                        .push((seq, handle)),
+                    k if k.is_hostile() => monsters
+                        .entry(spatial_cell(tf.position))
+                        .or_default()
+                        .push((seq, handle)),
                     MobKind::Cat => {
                         cats_grid
                             .entry(spatial_cell(tf.position))
@@ -488,9 +508,12 @@ impl Perception {
             inactive_mobs,
             armadillos,
             wolves,
+            ageable,
             llamas,
             turtles,
             rabbits,
+            foxes,
+            monsters,
             skeletons,
             wolf_prey,
             farm_animals,
@@ -527,7 +550,7 @@ impl Perception {
         let mut best: Option<(f64, usize, EntityId)> = None;
         for x in cells(origin.x, 9.) {
             for z in cells(origin.z, 9.) {
-                let Some(bucket) = self.farm_animals.get(&(x, z)) else {
+                let Some(bucket) = self.ageable.get(&(x, z)) else {
                     continue;
                 };
                 for &(seq, handle) in bucket {
@@ -591,6 +614,7 @@ impl Perception {
             AvoidSpecies::Armadillo => &self.armadillos,
             AvoidSpecies::Wolf => &self.wolves,
             AvoidSpecies::Llama => &self.llamas,
+            AvoidSpecies::Monster => &self.monsters,
         };
         if grid.is_empty() {
             return None;
@@ -656,6 +680,8 @@ impl Perception {
         let grid = match class {
             TargetClass::Villager => &self.villagers_grid,
             TargetClass::Rabbit => &self.rabbits,
+            TargetClass::Fox => &self.foxes,
+            TargetClass::Wolf => &self.wolves,
             TargetClass::AbstractSkeleton => &self.skeletons,
             TargetClass::WolfPrey => &self.wolf_prey,
             TargetClass::Chicken => &self.farm_animals,

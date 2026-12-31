@@ -14588,3 +14588,336 @@ async fn a6_parrot_imitates_nearby_zombie() {
     }
     panic!("no imitation sound");
 }
+
+fn rabbit() -> MobKind {
+    MobKind::by_name("minecraft:rabbit").unwrap()
+}
+
+fn polar_bear() -> MobKind {
+    MobKind::by_name("minecraft:polar_bear").unwrap()
+}
+
+#[tokio::test]
+async fn a6_rabbit_goals() {
+    use zcraft::nbt::NbtTag;
+    let (mut level, _rx) = a4_scene().await;
+    let pos = Vec3::new(8.5, 80., 8.5);
+    let id = level.spawn_mob(rabbit(), pos).unwrap();
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    let snow = GameRegistries::global()
+        .block_state_id("minecraft:powder_snow")
+        .unwrap();
+    level.set_world_block(BlockPos::new(8, 80, 8), water).await;
+    tick_until_goal(&mut level, id, MobGoal::Float).await;
+    level.set_world_block(BlockPos::new(8, 80, 8), snow).await;
+    level.set_entity_transform(id, pos, None, None, true);
+    tick_until_goal(&mut level, id, MobGoal::ClimbPowderSnow).await;
+    level.set_world_block(BlockPos::new(8, 80, 8), 0).await;
+    level.set_entity_transform(id, pos, None, None, true);
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:carrot", 8).unwrap())
+        })
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(10.5, 80., 8.5), None, None, true);
+    tick_until_goal(&mut level, id, MobGoal::TemptFood).await;
+    level
+        .with_player_mut(1, |p| p.inventory.set(36, ItemStack::empty()))
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(20.5, 80., 8.5), None, None, true);
+    // LookAtPlayer reaches 10 blocks; AvoidEntity(Player) starts at 8.
+    level.set_entity_transform(1, Vec3::new(17.5, 80., 8.5), None, None, true);
+    for _ in 0..600 {
+        level.tick().await;
+        if level.mob_is_goal_running(id, MobGoal::LookAtPlayer) {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(id, MobGoal::LookAtPlayer));
+    level.set_entity_transform(1, Vec3::new(40., 80., 8.5), None, None, true);
+    for _ in 0..1000 {
+        level.tick().await;
+        if level.mob_is_goal_running(id, MobGoal::RandomStroll) {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(id, MobGoal::RandomStroll));
+    let mate_pos = Vec3::new(11.5, 80., 12.5);
+    let mate = level.spawn_mob(rabbit(), mate_pos).unwrap();
+    for other in [id, mate] {
+        let mut tag = level.entity_to_nbt(other).unwrap();
+        tag.insert("InLove", NbtTag::Int(600));
+        level.remove_entity(other);
+        assert!(level.spawn_entity_from_nbt(other, &tag));
+    }
+    tick_until_goal(&mut level, id, MobGoal::Breed).await;
+    for _ in 0..100 {
+        level.tick().await;
+    }
+    assert!(
+        level
+            .find_mobs_by_kind(rabbit())
+            .into_iter()
+            .any(|r| level.mob_is_baby(r) == Some(true))
+    );
+    // Panic on damage.
+    let (mut level, _rx) = a4_scene().await;
+    let id = level.spawn_mob(rabbit(), Vec3::new(8.5, 80., 8.5)).unwrap();
+    assert!(level.hurt(id, Some(1), DamageKind::Lava, 1.));
+    tick_until_goal(&mut level, id, MobGoal::Panic).await;
+}
+
+#[tokio::test]
+async fn a6_rabbit_avoids_threats_and_raids_gardens() {
+    use zcraft::entity::ai::AvoidSpecies;
+    // Avoid player.
+    let (mut level, _rx) = a4_scene().await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(10.5, 80., 8.5), None, None, true);
+    let id = level.spawn_mob(rabbit(), Vec3::new(8.5, 80., 8.5)).unwrap();
+    for _ in 0..300 {
+        level.tick().await;
+        if level.mob_is_goal_running(id, MobGoal::AvoidEntity(AvoidSpecies::Player)) {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(id, MobGoal::AvoidEntity(AvoidSpecies::Player)));
+    // Avoid wolf.
+    let (mut level, _rx) = a4_scene().await;
+    let id = level.spawn_mob(rabbit(), Vec3::new(8.5, 80., 8.5)).unwrap();
+    let wolf = level
+        .spawn_mob(MobKind::Wolf, Vec3::new(10.5, 80., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(wolf, true);
+    for _ in 0..300 {
+        level.tick().await;
+        if level.mob_is_goal_running(id, MobGoal::AvoidEntity(AvoidSpecies::Wolf)) {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(id, MobGoal::AvoidEntity(AvoidSpecies::Wolf)));
+    // Avoid monster.
+    let (mut level, _rx) = a4_scene().await;
+    let id = level.spawn_mob(rabbit(), Vec3::new(8.5, 80., 8.5)).unwrap();
+    let zombie = level
+        .spawn_mob(MobKind::Zombie, Vec3::new(10.5, 80., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(zombie, true);
+    for _ in 0..300 {
+        level.tick().await;
+        if level.mob_is_goal_running(id, MobGoal::AvoidEntity(AvoidSpecies::Monster)) {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(id, MobGoal::AvoidEntity(AvoidSpecies::Monster)));
+    // RaidGarden: ripe carrots over farmland, blocked by mobGriefing.
+    let (mut level, _rx) = a4_scene().await;
+    let regs = GameRegistries::global();
+    let table = zcraft::core::BlockStateTable::global();
+    let farmland = regs.block_state_id("minecraft:farmland").unwrap();
+    let carrots = table.with_property(
+        regs.block_state_id("minecraft:carrots").unwrap(),
+        "age",
+        "7",
+    );
+    level
+        .set_world_block(BlockPos::new(12, 79, 8), farmland)
+        .await;
+    level
+        .set_world_block(BlockPos::new(12, 80, 8), carrots)
+        .await;
+    let id = level
+        .spawn_mob(rabbit(), Vec3::new(10.5, 80., 8.5))
+        .unwrap();
+    level.remove_mob_goal(id, MobGoal::RandomStroll);
+    level.remove_mob_goal(id, MobGoal::LookAtPlayer);
+    level.level_data.mob_griefing = false;
+    for _ in 0..100 {
+        level.tick().await;
+    }
+    assert_eq!(
+        level.get_world_block(BlockPos::new(12, 80, 8)).await,
+        carrots
+    );
+    level.level_data.mob_griefing = true;
+    let mut raided = false;
+    for _ in 0..600 {
+        level.tick().await;
+        if level.get_world_block(BlockPos::new(12, 80, 8)).await != carrots {
+            raided = true;
+            break;
+        }
+    }
+    assert!(raided);
+    let state = level.get_world_block(BlockPos::new(12, 80, 8)).await;
+    assert_eq!(
+        table
+            .get_property(state, "age")
+            .and_then(|a| a.parse::<u32>().ok()),
+        Some(6)
+    );
+    assert!(
+        level
+            .entity_to_nbt(id)
+            .unwrap()
+            .get_int("MoreCarrotTicks")
+            .is_some_and(|t| t > 0)
+    );
+}
+
+#[tokio::test]
+async fn a6_rabbit_evil_variant_targets_and_attacks() {
+    use zcraft::nbt::NbtTag;
+    let (mut level, _rx) = a4_scene().await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(12.5, 80., 8.5), None, None, true);
+    let id = level.spawn_mob(rabbit(), Vec3::new(9.5, 80., 8.5)).unwrap();
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    tag.insert("RabbitType", NbtTag::Int(99));
+    tag.insert("MoreCarrotTicks", NbtTag::Int(7));
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    let saved = level.entity_to_nbt(id).unwrap();
+    assert_eq!(saved.get_int("RabbitType"), Some(99));
+    assert_eq!(saved.get_int("MoreCarrotTicks"), Some(7));
+    tick_until_target(&mut level, id, 1).await;
+    tick_until_goal(&mut level, id, MobGoal::MeleeChase).await;
+    // HurtByTargetGoal also makes the killer bunny retaliate.
+    level.set_entity_transform(1, Vec3::new(10.5, 80., 8.5), None, None, true);
+    assert!(level.hurt(id, Some(1), DamageKind::Melee, 1.));
+    tick_until_target(&mut level, id, 1).await;
+    // Wolf target registration.
+    let (mut level, _rx) = a4_scene().await;
+    let id = level.spawn_mob(rabbit(), Vec3::new(8.5, 80., 8.5)).unwrap();
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    tag.insert("RabbitType", NbtTag::Int(99));
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    level.set_entity_transform(1, Vec3::new(40., 80., 8.5), None, None, true);
+    let wolf = level
+        .spawn_mob(MobKind::Wolf, Vec3::new(11.5, 80., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(wolf, true);
+    tick_until_target(&mut level, id, wolf).await;
+}
+
+#[tokio::test]
+async fn a6_polar_bear_goals() {
+    let (mut level, _rx) = a4_scene().await;
+    let pos = Vec3::new(8.5, 80., 8.5);
+    let id = level.spawn_mob(polar_bear(), pos).unwrap();
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    level.set_world_block(BlockPos::new(8, 80, 8), water).await;
+    tick_until_goal(&mut level, id, MobGoal::Float).await;
+    level.set_world_block(BlockPos::new(8, 80, 8), 0).await;
+    level.set_entity_transform(id, pos, None, None, true);
+    level.set_entity_transform(1, Vec3::new(13., 80., 8.5), None, None, true);
+    for goal in [
+        MobGoal::LookAtPlayer,
+        MobGoal::RandomLookAround,
+        MobGoal::RandomStroll,
+    ] {
+        for _ in 0..1000 {
+            level.tick().await;
+            if level.mob_is_goal_running(id, goal) {
+                break;
+            }
+        }
+        assert!(level.mob_is_goal_running(id, goal), "{goal:?}");
+    }
+    assert!(level.hurt(id, Some(1), DamageKind::Lava, 1.));
+    tick_until_goal(&mut level, id, MobGoal::Panic).await;
+    // FollowParent.
+    let (mut level, _rx) = a4_scene().await;
+    let baby = level
+        .spawn_baby_mob(zcraft::world::DIM_OVERWORLD, polar_bear(), pos)
+        .unwrap();
+    let parent = level
+        .spawn_mob(polar_bear(), Vec3::new(12.5, 80., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(parent, true);
+    tick_until_goal(&mut level, baby, MobGoal::FollowParent).await;
+}
+
+#[tokio::test]
+async fn a6_polar_bear_targets_and_melee() {
+    // Nearest fox target and melee attack.
+    let (mut level, _rx) = a4_scene().await;
+    level.set_entity_transform(1, Vec3::new(40., 80., 8.5), None, None, true);
+    let bear = level
+        .spawn_mob(polar_bear(), Vec3::new(8.5, 80., 8.5))
+        .unwrap();
+    let fox = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:fox").unwrap(),
+            Vec3::new(12.5, 80., 8.5),
+        )
+        .unwrap();
+    level.set_mob_no_ai(fox, true);
+    tick_until_target(&mut level, bear, fox).await;
+    tick_until_goal(&mut level, bear, MobGoal::MeleeChase).await;
+    for _ in 0..160 {
+        level.tick().await;
+        if level.entity_health(fox).is_some_and(|h| h < 10.) {
+            break;
+        }
+    }
+    assert!(level.entity_health(fox).is_some_and(|h| h < 10.));
+    // Baby bear does not target foxes.
+    let (mut level, _rx) = a4_scene().await;
+    level.set_entity_transform(1, Vec3::new(40., 80., 8.5), None, None, true);
+    let baby = level
+        .spawn_baby_mob(
+            zcraft::world::DIM_OVERWORLD,
+            polar_bear(),
+            Vec3::new(8.5, 80., 8.5),
+        )
+        .unwrap();
+    let fox = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:fox").unwrap(),
+            Vec3::new(12.5, 80., 8.5),
+        )
+        .unwrap();
+    level.set_mob_no_ai(fox, true);
+    for _ in 0..60 {
+        level.tick().await;
+        assert_eq!(level.mob_target(baby), Some(None));
+    }
+    // Adult near a baby targets a player (PolarBearAttackPlayersGoal).
+    let (mut level, _rx) = a4_scene().await;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    level.set_entity_transform(1, Vec3::new(14.5, 80., 8.5), None, None, true);
+    let adult = level
+        .spawn_mob(polar_bear(), Vec3::new(9.5, 80., 8.5))
+        .unwrap();
+    let baby = level
+        .spawn_baby_mob(
+            zcraft::world::DIM_OVERWORLD,
+            polar_bear(),
+            Vec3::new(10.5, 80., 8.5),
+        )
+        .unwrap();
+    level.set_mob_no_ai(baby, true);
+    tick_until_target(&mut level, adult, 1).await;
+    // HurtBy retaliation also targets the attacker.
+    assert!(level.hurt(adult, Some(1), DamageKind::Melee, 1.));
+    tick_until_target(&mut level, adult, 1).await;
+    // Baby bear does not acquire a target when hurt.
+    assert!(level.hurt(baby, Some(1), DamageKind::Melee, 1.));
+    for _ in 0..40 {
+        level.tick().await;
+        assert_eq!(level.mob_target(baby), Some(None));
+    }
+}

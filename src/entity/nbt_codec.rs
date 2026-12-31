@@ -193,6 +193,10 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
     if let Some(strength) = entity.get::<&super::components::LlamaStrength>() {
         tag.insert("Strength", NbtTag::Int(i32::from(strength.0)));
     }
+    if let Some(rabbit) = entity.get::<&super::components::RabbitState>() {
+        tag.insert("RabbitType", NbtTag::Int(rabbit.variant));
+        tag.insert("MoreCarrotTicks", NbtTag::Int(rabbit.more_carrot_ticks));
+    }
     if let Some(bird) = entity.get::<&super::components::ParrotState>() {
         tag.insert("Variant", NbtTag::Int(bird.variant));
         if bird.silent {
@@ -640,6 +644,13 @@ pub fn entity_from_nbt_at(
         if let Some(cat) = out.get_mut::<&mut super::components::CatState>() {
             cat.flags = flags;
         }
+    }
+    if let Some(rabbit) = out.get_mut::<&mut super::components::RabbitState>() {
+        rabbit.variant = match tag.get_int("RabbitType").unwrap_or(0) {
+            id @ (0 | 1 | 2 | 3 | 4 | 5 | 99) => id,
+            _ => 0,
+        };
+        rabbit.more_carrot_ticks = tag.get_int("MoreCarrotTicks").unwrap_or(0).max(0);
     }
     if let Some(nav) = out.get_mut::<&mut MobNavigation>() {
         if let Some(NbtTag::List(path)) = tag.get("ZCraftPath") {

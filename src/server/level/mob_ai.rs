@@ -185,7 +185,10 @@ fn can_scan_target(
         *remaining = reduced_tick_delay(60) as u8;
         return true;
     }
-    if !matches!(goal, TargetGoal::Nearest(_)) {
+    if !matches!(
+        goal,
+        TargetGoal::Nearest(_) | TargetGoal::PolarBearAttackPlayers
+    ) {
         return true;
     }
     let interval = reduced_tick_delay(target_goal_interval(kind, goal));
@@ -410,6 +413,8 @@ struct ActionGoalState {
     idle_target: Option<(EntityId, Vec3)>,
     door_stop: Option<BlockPos>,
     egg_start: bool,
+    raid_target: Option<BlockPos>,
+    raid_effect: Option<(String, BlockPos, u32)>,
 }
 
 fn try_stroll(rng: &mut LegacyRandomSource, no_action: u32) -> bool {
@@ -464,6 +469,8 @@ fn panic_speed(kind: MobKind) -> f64 {
         MobKind::Cat | MobKind::Wolf => 1.5,
         MobKind::Cow | crate::entity::ai::MOOSHROOM => 2.,
         MobKind::Sheep | MobKind::Pig | PARROT => 1.25,
+        crate::entity::ai::RABBIT => 2.2,
+        crate::entity::ai::POLAR_BEAR => 2.0,
         _ => 1.4,
     }
 }
@@ -652,6 +659,7 @@ fn can_continue_parent(age: i32, alive: bool, distance_squared: f64) -> bool {
 fn parent_speed(kind: MobKind) -> f64 {
     match kind {
         MobKind::Cow | crate::entity::ai::MOOSHROOM => 1.25,
+        crate::entity::ai::POLAR_BEAR => 1.25,
         _ => 1.1,
     }
 }
@@ -1881,6 +1889,28 @@ impl ServerLevel {
         if definitions.is_empty() {
             return ActionGoalState::default();
         }
+        if kind == crate::entity::ai::RABBIT
+            && let Some(mut rabbit) = self
+                .entities
+                .get_comp_mut::<crate::entity::components::RabbitState>(id)
+            && rabbit.more_carrot_ticks > 0
+        {
+            rabbit.more_carrot_ticks =
+                (rabbit.more_carrot_ticks - random.next_u32_bounded(3) as i32).max(0);
+        }
+        if kind == crate::entity::ai::POLAR_BEAR
+            && let Some(mut bear) = self
+                .entities
+                .get_comp_mut::<crate::entity::components::PolarBearState>(id)
+            && bear.warning_sound_ticks > 0
+        {
+            bear.warning_sound_ticks -= 1;
+        }
+        let rabbit_evil = kind == crate::entity::ai::RABBIT
+            && self
+                .entities
+                .get_comp::<crate::entity::components::RabbitState>(id)
+                .is_some_and(|rabbit| rabbit.variant == 99);
         let parent = if full_ai && definitions.iter().any(|d| d.goal == MobGoal::FollowParent) {
             self.select_parent(inputs)
         } else {
@@ -1893,7 +1923,7 @@ impl ServerLevel {
             .flatten();
         let rng = std::cell::RefCell::new(random);
         let nav_scratch = std::cell::RefCell::new(nav_eval);
-        let range: f64 = if kind.is_feline() {
+        let range: f64 = if kind.is_feline() || kind == crate::entity::ai::RABBIT {
             10.
         } else if kind.is_hostile() || matches!(kind, MobKind::Wolf | PARROT) {
             8.
@@ -2204,6 +2234,12 @@ impl ServerLevel {
                         if species == AvoidSpecies::Llama && pet {
                             return false;
                         }
+                        if species == AvoidSpecies::Monster && kind != crate::entity::ai::RABBIT {
+                            return false;
+                        }
+                        if kind == crate::entity::ai::RABBIT && rabbit_evil {
+                            return false;
+                        }
                         if species == AvoidSpecies::Player
                             && (pet
                                 || self
@@ -2218,8 +2254,15 @@ impl ServerLevel {
                         if running {
                             return look.escape.is_some() && self.active_block_goal(id).is_some();
                         }
+                        let line_of_sight = |pid: EntityId, p: Vec3| {
+                            BlockCollisionTable::global().clear_ray(
+                                eye,
+                                self.target_eye(pid, p),
+                                |b| self.get_world_block_sync(inputs.dim, b),
+                            )
+                        };
                         let Some((target, threat)) = (match species {
-                            AvoidSpecies::Player | AvoidSpecies::Llama => {
+                            AvoidSpecies::Player | AvoidSpecies::Llama | AvoidSpecies::Monster => {
                                 inputs.perception.nearest_threat(
                                     species,
                                     &self.entities,
@@ -2228,21 +2271,30 @@ impl ServerLevel {
                                     inputs.pos,
                                     if species == AvoidSpecies::Llama {
                                         24.
+                                    } else if species == AvoidSpecies::Monster {
+                                        4.
+                                    } else if kind == crate::entity::ai::RABBIT {
+                                        8.
                                     } else {
                                         16.
                                     },
-                                    |pid, p| {
-                                        BlockCollisionTable::global().clear_ray(
-                                            eye,
-                                            self.target_eye(pid, p),
-                                            |b| self.get_world_block_sync(inputs.dim, b),
-                                        )
-                                    },
+                                    line_of_sight,
                                 )
                             }
                             AvoidSpecies::Ocelot => inputs.avoid_ocelot,
                             AvoidSpecies::Cat => inputs.avoid_cat,
                             AvoidSpecies::Armadillo => inputs.avoid_armadillo,
+                            AvoidSpecies::Wolf if kind == crate::entity::ai::RABBIT => {
+                                inputs.perception.nearest_threat(
+                                    species,
+                                    &self.entities,
+                                    inputs.dim,
+                                    Collider::for_mob(kind, baby).bounding_box(inputs.pos),
+                                    inputs.pos,
+                                    10.,
+                                    line_of_sight,
+                                )
+                            }
                             AvoidSpecies::Wolf => inputs.avoid_wolf,
                         }) else {
                             return false;
@@ -2555,6 +2607,9 @@ impl ServerLevel {
                     }
                     MobGoal::CreeperSwell => inputs.can_swell,
                     MobGoal::MeleeChase if uses_melee_attack_goal(kind) => {
+                        if kind == crate::entity::ai::RABBIT && !rabbit_evil {
+                            return false;
+                        }
                         if running {
                             if !inputs.has_target
                                 || inputs.is_sitting
@@ -2609,7 +2664,11 @@ impl ServerLevel {
                                     .get_comp::<MobMount>(id)
                                     .is_some_and(|m| m.passenger_id.is_some()))
                     }
-                    MobGoal::MeleeChase => inputs.has_target && !inputs.is_sitting,
+                    MobGoal::MeleeChase => {
+                        inputs.has_target
+                            && !inputs.is_sitting
+                            && !(kind == crate::entity::ai::RABBIT && !rabbit_evil)
+                    }
                     MobGoal::RangedBow => {
                         let holds = !(kind.is_abstract_skeleton() || kind == MobKind::Illusioner)
                             || inputs.holds_bow;
@@ -2837,6 +2896,52 @@ impl ServerLevel {
                                 .get_comp::<PhantomState>(id)
                                 .is_some_and(|p| p.attack_phase == PhantomAttackPhase::Circle)
                     }
+                    MobGoal::RaidGarden => {
+                        if kind != crate::entity::ai::RABBIT {
+                            return false;
+                        }
+                        if running {
+                            return self
+                                .entities
+                                .get_comp::<crate::entity::components::RabbitState>(id)
+                                .is_some_and(|r| {
+                                    r.can_raid
+                                        && r.raid_block.is_some()
+                                        && r.raid_try_ticks >= -r.raid_max_stay_ticks
+                                        && r.raid_try_ticks <= 1200
+                                        && self.rabbit_raid_block_valid(
+                                            inputs.dim,
+                                            r.raid_block.unwrap(),
+                                        )
+                                });
+                        }
+                        let Some(mut r) = self
+                            .entities
+                            .get_comp_mut::<crate::entity::components::RabbitState>(id)
+                        else {
+                            return false;
+                        };
+                        if r.raid_next_start_tick > 0 {
+                            r.raid_next_start_tick -= 1;
+                            return false;
+                        }
+                        if !self.level_data.mob_griefing {
+                            return false;
+                        }
+                        r.can_raid = false;
+                        r.wants_to_raid = r.more_carrot_ticks <= 0;
+                        let wants = r.wants_to_raid;
+                        r.raid_next_start_tick =
+                            super::zombie_ai::remove_block_miss_delay(&mut rng.borrow_mut());
+                        if wants
+                            && let Some(found) =
+                                self.find_rabbit_raid_block(inputs.dim, inputs.pos.block_pos())
+                        {
+                            r.can_raid = true;
+                            r.raid_block = Some(found);
+                        }
+                        r.can_raid
+                    }
                     MobGoal::RandomStroll => {
                         !inputs.is_sitting
                             && (!running || kind != MobKind::Witch || !inputs.has_target)
@@ -2917,6 +3022,15 @@ impl ServerLevel {
                     continue;
                 }
                 match d.goal {
+                    MobGoal::RaidGarden if !started => {
+                        if let Some(mut r) = self
+                            .entities
+                            .get_comp_mut::<crate::entity::components::RabbitState>(id)
+                        {
+                            r.raid_block = None;
+                            r.raid_reached = false;
+                        }
+                    }
                     MobGoal::CubeMobAttack => {
                         if started {
                             if let Some(mut cube) = self.entities.get_comp_mut::<CubeMobState>(id) {
@@ -3258,6 +3372,48 @@ impl ServerLevel {
                 }
                 MobGoal::FollowParent => {
                     state.parent = age.as_ref().and_then(|a| a.follow_parent).map(|(id, _)| id)
+                }
+                MobGoal::RaidGarden if core.goal_selector.should_tick(def, full_ai) => {
+                    let mut consume = None;
+                    let mut consumed_crop = None;
+                    if let Some(mut r) = self
+                        .entities
+                        .get_comp_mut::<crate::entity::components::RabbitState>(id)
+                        && let Some(support) = r.raid_block
+                    {
+                        if r.raid_max_stay_ticks == 0 {
+                            r.raid_try_ticks = 0;
+                            r.raid_max_stay_ticks =
+                                super::zombie_ai::move_to_block_max_stay(&mut rng.borrow_mut());
+                        }
+                        let crop = support.offset(0, 1, 0);
+                        consumed_crop = Some(crop);
+                        let center = Vec3::new(
+                            f64::from(support.x) + 0.5,
+                            f64::from(support.y) + 1.0,
+                            f64::from(support.z) + 0.5,
+                        );
+                        if inputs.pos.distance_squared(center) > 1.0 {
+                            r.raid_reached = false;
+                            r.raid_try_ticks += 1;
+                        } else {
+                            r.raid_reached = true;
+                            r.raid_try_ticks -= 1;
+                            if r.can_raid {
+                                consume = self.rabbit_consume_carrot(inputs.dim, crop);
+                                if consume.is_some() {
+                                    r.more_carrot_ticks = 40;
+                                    r.can_raid = false;
+                                    r.raid_next_start_tick = 10;
+                                }
+                            }
+                        }
+                        state.raid_target = Some(crop);
+                        state.idle_goal = Some(MobGoal::RaidGarden);
+                    }
+                    if let (Some(new_state), Some(crop)) = (consume, consumed_crop) {
+                        state.raid_effect = Some((inputs.dim.to_owned(), crop, new_state));
+                    }
                 }
                 MobGoal::ClimbPowderSnow if core.goal_selector.should_tick(def, full_ai) => {
                     state.climbing_snow = true
@@ -4465,6 +4621,23 @@ impl ServerLevel {
                     collider,
                     &mut sf.in_powder_snow,
                 );
+            } else if mob_kind == crate::entity::ai::RABBIT {
+                let mut previous = self
+                    .entities
+                    .get_comp::<crate::entity::components::RabbitState>(mob_id)
+                    .is_some_and(|r| r.in_powder_snow);
+                can_climb_snow = endermite_can_climb(
+                    dim_cache.for_dim(&dim_id),
+                    mob_pos,
+                    collider,
+                    &mut previous,
+                );
+                if let Some(mut rabbit) = self
+                    .entities
+                    .get_comp_mut::<crate::entity::components::RabbitState>(mob_id)
+                {
+                    rabbit.in_powder_snow = previous;
+                }
             }
             let body_spec = NavigationBody {
                 kind: mob_kind,
@@ -4683,7 +4856,9 @@ impl ServerLevel {
             let angry_at = neutral.then(|| self.anger_target(mob_id)).flatten();
             let is_universally_angry = neutral && self.is_angry_at_all_players(mob_id);
             let can_target = match mob_kind {
-                crate::entity::ai::OCELOT => true,
+                crate::entity::ai::OCELOT
+                | crate::entity::ai::RABBIT
+                | crate::entity::ai::POLAR_BEAR => true,
                 MobKind::Cat => owner_uuid.is_none(),
                 MobKind::Giant => false,
                 MobKind::IronGolem | MobKind::Enderman => true,
@@ -4704,6 +4879,19 @@ impl ServerLevel {
                 }
                 _ => mob_kind.is_hostile() && !TargetGoal::registrations(mob_kind).is_empty(),
             };
+            let rabbit_evil = mob_kind == crate::entity::ai::RABBIT
+                && self
+                    .entities
+                    .get_comp::<crate::entity::components::RabbitState>(mob_id)
+                    .is_some_and(|rabbit| rabbit.variant == 99);
+            let polar_baby = mob_kind == crate::entity::ai::POLAR_BEAR
+                && self
+                    .entities
+                    .get_comp::<Ageable>(mob_id)
+                    .is_some_and(|age| age.is_baby);
+            let polar_attack_players_ready = mob_kind == crate::entity::ai::POLAR_BEAR
+                && !polar_baby
+                && self.polar_bear_has_nearby_baby(mob_id, &dim_id, mob_pos);
             let range = if mob_kind == MobKind::Phantom {
                 64.0
             } else {
@@ -4821,6 +5009,13 @@ impl ServerLevel {
                             definitions,
                             |def| {
                                 let goal = def.goal;
+                                if mob_kind == crate::entity::ai::RABBIT
+                                    && !rabbit_evil
+                                    && !(goal == TargetGoal::HurtBy
+                                        && pending == Some(Retaliation::Alert))
+                                {
+                                    return false;
+                                }
                                 if goal == TargetGoal::ResetUniversalAnger {
                                     return self.level_data.universal_anger
                                         && pending == Some(Retaliation::Direct)
@@ -4950,6 +5145,21 @@ impl ServerLevel {
                                             _ => None,
                                         }
                                     }
+                                    TargetGoal::PolarBearAttackPlayers => {
+                                        if !polar_attack_players_ready {
+                                            None
+                                        } else {
+                                            perception.players.get(&dim_id).and_then(|grid| {
+                                                grid.nearest_attackable_player(
+                                                    mob_kind,
+                                                    mob_pos,
+                                                    eye,
+                                                    range * 0.5,
+                                                    |id, pos, _| eligible(id, pos, true, false),
+                                                )
+                                            })
+                                        }
+                                    }
                                     TargetGoal::Nearest(TargetClass::Player) => {
                                         perception.players.get(&dim_id).and_then(|grid| {
                                             grid.nearest_attackable_player(
@@ -4994,6 +5204,7 @@ impl ServerLevel {
                                         |id, pos| {
                                             (class != TargetClass::BabyTurtle
                                                 || self.turtle_on_land(id, &dim_id, pos))
+                                                && (class != TargetClass::Fox || !polar_baby)
                                                 && eligible(
                                                     id,
                                                     pos,
@@ -5005,8 +5216,8 @@ impl ServerLevel {
                                     ),
                                     TargetGoal::ResetUniversalAnger => unreachable!(),
                                 };
-                                if goal == TargetGoal::HurtBy
-                                    && combat.retaliation_must_reach
+                                if ((goal == TargetGoal::HurtBy && combat.retaliation_must_reach)
+                                    || goal == TargetGoal::PolarBearAttackPlayers)
                                     && let Some((id, _)) = candidate
                                 {
                                     if !self.check_target_reach(
@@ -5163,6 +5374,12 @@ impl ServerLevel {
                             &changes.started,
                             hurt_by_target,
                         );
+                        if polar_baby && alert_attacker.is_some() {
+                            nearest = None;
+                            combat.target_entity = None;
+                            combat.hurt_target_mob = None;
+                            combat.target_selector.stop_flag(definitions, GOAL_TARGET);
+                        }
                         sync_hurt_target_mob(
                             combat,
                             definitions,
@@ -5199,6 +5416,9 @@ impl ServerLevel {
                     }
                     if let Some(attacker) = alert_attacker {
                         self.alert_nearby_mobs(mob_id, mob_kind, &dim_id, mob_pos, attacker);
+                        if polar_baby {
+                            nearest = None;
+                        }
                     }
                     if reset_universal_anger {
                         self.alert_universal_anger_same_type(
@@ -5473,6 +5693,44 @@ impl ServerLevel {
                     self.sheep_graze(mob_id, &dim_id, mob_pos.block_pos(), action_state.eat_start)
                         .await;
                 }
+                if let Some((raid_dim, crop_pos, new_state)) = action_state.raid_effect {
+                    let old_state = self.get_world_block_sync(&raid_dim, crop_pos);
+                    self.broadcast_within_range_in_dimension(
+                        &raid_dim,
+                        Vec3::new(
+                            f64::from(crop_pos.x) + 0.5,
+                            f64::from(crop_pos.y) + 0.5,
+                            f64::from(crop_pos.z) + 0.5,
+                        ),
+                        -1,
+                        64. * 64.,
+                        OutboundPacket::new(
+                            ids::PLAY_CB_LEVEL_EVENT,
+                            crate::protocol::packets::encode_level_event(
+                                2001,
+                                crop_pos,
+                                old_state as i32,
+                                false,
+                            ),
+                        ),
+                    );
+                    if new_state == 0
+                        && let Some(carrot) = ItemStack::from_name("minecraft:carrot", 1)
+                    {
+                        self.spawn_item_entity_in(
+                            &raid_dim,
+                            carrot,
+                            Vec3::new(
+                                f64::from(crop_pos.x) + 0.5,
+                                f64::from(crop_pos.y) + 0.5,
+                                f64::from(crop_pos.z) + 0.5,
+                            ),
+                            10,
+                        );
+                    }
+                    self.set_world_block_in(&raid_dim, crop_pos, new_state)
+                        .await;
+                }
                 if action_state.silverfish_wake {
                     self.silverfish_wake_friends(&dim_id, mob_pos.block_pos(), &mut target_random)
                         .await;
@@ -5608,6 +5866,8 @@ impl ServerLevel {
                         avoid_speed(sprinting, 0.8, 1.33)
                     } else if mob_kind == MobKind::Wolf {
                         1.5
+                    } else if mob_kind == crate::entity::ai::RABBIT {
+                        2.2
                     } else {
                         avoid_speed(sprinting, 1.0, 1.2)
                     };
@@ -6143,7 +6403,18 @@ impl ServerLevel {
                     }
                     let active_goal = action_state.idle_goal;
                     let idle_target = action_state.idle_target;
-                    if let Some(goal) = action_state.drowned_water {
+                    if let Some(goal) = action_state.raid_target {
+                        nav_speed_modifier = 0.7;
+                        self.tick_block_path(
+                            mob_handle,
+                            goal,
+                            &dim_id,
+                            dim_cache.for_dim(&dim_id),
+                            nav_eval,
+                            full_ai,
+                            0,
+                        );
+                    } else if let Some(goal) = action_state.drowned_water {
                         let need_path = self
                             .entities
                             .query_handle_mut::<&mut DrownedState>(mob_handle)
@@ -7903,6 +8174,16 @@ impl ServerLevel {
         pos: Vec3,
         attacker: EntityId,
     ) {
+        let rabbit_alert = kind == crate::entity::ai::RABBIT
+            && self
+                .entities
+                .get_comp::<crate::entity::components::RabbitState>(source)
+                .is_some_and(|rabbit| rabbit.variant == 99);
+        let polar_bear_baby_alert = kind == crate::entity::ai::POLAR_BEAR
+            && self
+                .entities
+                .get_comp::<Ageable>(source)
+                .is_some_and(|age| age.is_baby);
         if !(kind.is_zombie_family()
             || matches!(
                 kind,
@@ -7912,7 +8193,9 @@ impl ServerLevel {
                     | MobKind::Endermite
                     | crate::entity::ai::SILVERFISH
             )
-            || kind.entity_type_name() == "minecraft:bee")
+            || kind.entity_type_name() == "minecraft:bee"
+            || rabbit_alert
+            || polar_bear_baby_alert)
         {
             return;
         }
@@ -7925,7 +8208,7 @@ impl ServerLevel {
             return;
         };
         let alert_box = hurt_by_alert_box(pos, range);
-        for (ident, tf, other_collider, core, living) in self
+        for (ident, tf, other_collider, core, living, other_age) in self
             .entities
             .query::<(
                 &EntityIdentity,
@@ -7933,6 +8216,7 @@ impl ServerLevel {
                 &Collider,
                 &MobCore,
                 &LivingStats,
+                Option<&Ageable>,
             )>()
             .iter()
         {
@@ -7948,6 +8232,8 @@ impl ServerLevel {
                 || !same_alert_class
                 || !alert_box.intersects(&other_collider.bounding_box(tf.position))
                 || (kind == MobKind::Wolf && self.tame_owner(id) != owner)
+                || (kind == crate::entity::ai::POLAR_BEAR
+                    && other_age.is_some_and(|age| age.is_baby))
                 || self.ai_allies(id, attacker)
             {
                 continue;
@@ -9323,7 +9609,9 @@ impl ServerLevel {
             let angry_at = neutral.then(|| self.anger_target(mob_id)).flatten();
             let is_universally_angry = neutral && self.is_angry_at_all_players(mob_id);
             let can_target = match mob_kind {
-                crate::entity::ai::OCELOT => true,
+                crate::entity::ai::OCELOT
+                | crate::entity::ai::RABBIT
+                | crate::entity::ai::POLAR_BEAR => true,
                 MobKind::Cat => owner_uuid.is_none(),
                 MobKind::IronGolem => true,
                 _ if mob_kind.entity_type_name() == "minecraft:bee" => {
@@ -9343,6 +9631,19 @@ impl ServerLevel {
                 }
                 _ => mob_kind.is_hostile() && !TargetGoal::registrations(mob_kind).is_empty(),
             };
+            let rabbit_evil = mob_kind == crate::entity::ai::RABBIT
+                && self
+                    .entities
+                    .get_comp::<crate::entity::components::RabbitState>(mob_id)
+                    .is_some_and(|rabbit| rabbit.variant == 99);
+            let polar_baby = mob_kind == crate::entity::ai::POLAR_BEAR
+                && self
+                    .entities
+                    .get_comp::<Ageable>(mob_id)
+                    .is_some_and(|age| age.is_baby);
+            let polar_attack_players_ready = mob_kind == crate::entity::ai::POLAR_BEAR
+                && !polar_baby
+                && self.polar_bear_has_nearby_baby(mob_id, &dim_id, mob_pos);
             let range = if mob_kind == MobKind::Phantom {
                 64.0
             } else {
@@ -9383,6 +9684,17 @@ impl ServerLevel {
                                 mob_pos,
                                 collider,
                                 &mut sf.in_powder_snow,
+                            )
+                        })
+                } else if mob_kind == crate::entity::ai::RABBIT {
+                    self.entities
+                        .get_comp_mut::<crate::entity::components::RabbitState>(mob_id)
+                        .is_some_and(|mut rabbit| {
+                            endermite_can_climb(
+                                dim_cache.for_dim(&dim_id),
+                                mob_pos,
+                                collider,
+                                &mut rabbit.in_powder_snow,
                             )
                         })
                 } else {
@@ -9544,6 +9856,13 @@ impl ServerLevel {
                         definitions,
                         |def| {
                             let goal = def.goal;
+                            if mob_kind == crate::entity::ai::RABBIT
+                                && !rabbit_evil
+                                && !(goal == TargetGoal::HurtBy
+                                    && pending == Some(Retaliation::Alert))
+                            {
+                                return false;
+                            }
                             if goal == TargetGoal::ResetUniversalAnger {
                                 return self.level_data.universal_anger
                                     && pending == Some(Retaliation::Direct)
@@ -9653,6 +9972,21 @@ impl ServerLevel {
                                         _ => None,
                                     }
                                 }
+                                TargetGoal::PolarBearAttackPlayers => {
+                                    if !polar_attack_players_ready {
+                                        None
+                                    } else {
+                                        perception.players.get(&dim_id).and_then(|grid| {
+                                            grid.nearest_attackable_player(
+                                                mob_kind,
+                                                mob_pos,
+                                                eye,
+                                                range * 0.5,
+                                                |id, pos, _| eligible(id, pos, true, false),
+                                            )
+                                        })
+                                    }
+                                }
                                 TargetGoal::Nearest(TargetClass::Player) => {
                                     perception.players.get(&dim_id).and_then(|grid| {
                                         grid.nearest_attackable_player(
@@ -9697,6 +10031,7 @@ impl ServerLevel {
                                     |id, pos| {
                                         (class != TargetClass::BabyTurtle
                                             || self.turtle_on_land(id, &dim_id, pos))
+                                            && (class != TargetClass::Fox || !polar_baby)
                                             && eligible(
                                                 id,
                                                 pos,
@@ -9707,8 +10042,8 @@ impl ServerLevel {
                                 ),
                                 TargetGoal::ResetUniversalAnger => unreachable!(),
                             };
-                            if goal == TargetGoal::HurtBy
-                                && combat.retaliation_must_reach
+                            if ((goal == TargetGoal::HurtBy && combat.retaliation_must_reach)
+                                || goal == TargetGoal::PolarBearAttackPlayers)
                                 && let Some((id, _)) = candidate
                             {
                                 if !self.check_target_reach(
@@ -9743,6 +10078,12 @@ impl ServerLevel {
                         &changes.started,
                         hurt_by_target,
                     );
+                    if polar_baby && alert_attacker.is_some() {
+                        nearest = None;
+                        combat.target_entity = None;
+                        combat.hurt_target_mob = None;
+                        combat.target_selector.stop_flag(definitions, GOAL_TARGET);
+                    }
                     sync_hurt_target_mob(
                         combat,
                         definitions,
@@ -9779,6 +10120,9 @@ impl ServerLevel {
                 }
                 if let Some(attacker) = alert_attacker {
                     self.alert_nearby_mobs(mob_id, mob_kind, &dim_id, mob_pos, attacker);
+                    if polar_baby {
+                        nearest = None;
+                    }
                 }
                 if reset_universal_anger {
                     self.alert_universal_anger_same_type(
@@ -11333,6 +11677,87 @@ impl ServerLevel {
         }
     }
 
+    /// `RaidGardenGoal.isValidTarget`: a crop-support block with ripe carrots above.
+    fn rabbit_raid_block_valid(&self, dim: &str, support: BlockPos) -> bool {
+        let regs = GameRegistries::global();
+        let Some(support_name) =
+            regs.block_name_from_state(self.get_world_block_sync(dim, support))
+        else {
+            return false;
+        };
+        if !crate::core::TagRegistry::global()
+            .has_block_tag("minecraft:supports_crops", &support_name)
+        {
+            return false;
+        }
+        let crop_state = self.get_world_block_sync(dim, support.offset(0, 1, 0));
+        regs.block_name_from_state(crop_state).as_deref() == Some("minecraft:carrots")
+    }
+
+    fn rabbit_raid_target_ripe(&self, dim: &str, support: BlockPos) -> bool {
+        if !self.rabbit_raid_block_valid(dim, support) {
+            return false;
+        }
+        let table = BlockStateTable::global();
+        let crop_state = self.get_world_block_sync(dim, support.offset(0, 1, 0));
+        table
+            .get_property(crop_state, "age")
+            .and_then(|age| age.parse::<u32>().ok())
+            == Some(7)
+    }
+
+    /// `MoveToBlockGoal.findNearestBlock` scan order for `RaidGardenGoal`.
+    fn find_rabbit_raid_block(&self, dim: &str, origin: BlockPos) -> Option<BlockPos> {
+        super::zombie_ai::move_to_block_find_nearest(origin, 16, 1, 0, |pos| {
+            self.rabbit_raid_target_ripe(dim, pos)
+        })
+    }
+
+    fn rabbit_consume_carrot(&self, dim: &str, crop: BlockPos) -> Option<u32> {
+        let table = BlockStateTable::global();
+        let state = self.get_world_block_sync(dim, crop);
+        let regs = GameRegistries::global();
+        if regs.block_name_from_state(state).as_deref() != Some("minecraft:carrots") {
+            return None;
+        }
+        let age = table
+            .get_property(state, "age")
+            .and_then(|a| a.parse::<u32>().ok())?;
+        if age == 0 {
+            Some(0)
+        } else {
+            Some(table.with_property(state, "age", &(age - 1).to_string()))
+        }
+    }
+
+    fn polar_bear_has_nearby_baby(&self, id: EntityId, dim: &str, pos: Vec3) -> bool {
+        let adult_box = Collider::for_mob(crate::entity::ai::POLAR_BEAR, false).bounding_box(pos);
+        let area = crate::core::Aabb::new(
+            adult_box.min_x - 8.0,
+            adult_box.min_y - 4.0,
+            adult_box.min_z - 8.0,
+            adult_box.max_x + 8.0,
+            adult_box.max_y + 4.0,
+            adult_box.max_z + 8.0,
+        );
+        self.entities
+            .query::<(
+                &EntityIdentity,
+                &Transform,
+                &Collider,
+                &MobCore,
+                Option<&Ageable>,
+            )>()
+            .iter()
+            .any(|(ident, tf, col, core, age)| {
+                ident.id != id
+                    && ident.dimension == dim
+                    && core.mob_kind == crate::entity::ai::POLAR_BEAR
+                    && age.is_some_and(|a| a.is_baby)
+                    && area.intersects(&col.bounding_box(tf.position))
+            })
+    }
+
     fn sheep_food(&self, dim: &str, pos: BlockPos) -> Option<(BlockPos, u32)> {
         let regs = GameRegistries::global();
         let name = |p| regs.block_name_from_state(self.get_world_block_sync(dim, p));
@@ -12211,6 +12636,8 @@ fn uses_melee_attack_goal(kind: MobKind) -> bool {
                 | MobKind::Enderman
                 | MobKind::Endermite
                 | crate::entity::ai::SILVERFISH
+                | crate::entity::ai::RABBIT
+                | crate::entity::ai::POLAR_BEAR
         )
 }
 
@@ -12262,6 +12689,10 @@ fn melee_speed(kind: MobKind) -> f64 {
         1.2
     } else if kind == MobKind::Enderman {
         1.5
+    } else if kind == crate::entity::ai::RABBIT {
+        1.4
+    } else if kind == crate::entity::ai::POLAR_BEAR {
+        1.25
     } else {
         1.0
     }
