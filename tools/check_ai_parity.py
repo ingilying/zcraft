@@ -541,7 +541,7 @@ def check_goal_manifest(write):
     # Include the custom sulfur cube target and the giant's explicit no-goal row.
     actual = Counter(c[0] for c in rows if c[0] in a5_counts)
     check(actual == a5_counts, f"A5 manifest counts changed: {actual}")
-    a6_counts = {"bat": 1, "ocelot": 10}
+    a6_counts = {"bat": 1, "ocelot": 10, "cat": 16}
     actual = Counter(c[0] for c in rows if c[0] in a6_counts)
     check(actual == a6_counts, f"A6 manifest counts changed: {actual}")
     smoke_tests = set(re.findall(
