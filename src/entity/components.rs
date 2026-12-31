@@ -1153,6 +1153,8 @@ pub struct PandaState {
     pub roll_counter: u8,
     pub(crate) roll_dx: f64,
     pub(crate) roll_dz: f64,
+    pub(crate) unhappy_cooldown: u64,
+    pub(crate) ambient_timer: i32,
 }
 
 pub(crate) fn panda_gene_id(name: &str) -> Option<u8> {
@@ -1546,6 +1548,7 @@ pub fn build_mob_entity(
         builder.add(PandaState {
             main_gene: pick(bits),
             hidden_gene: pick(bits >> 64),
+            ambient_timer: 120,
             ..Default::default()
         });
     }

@@ -2766,13 +2766,26 @@ impl ServerLevel {
                         goal.is_some()
                     }
                     MobGoal::Breed => {
-                        if kind == crate::entity::ai::PANDADATA
-                            && self
+                        if kind == crate::entity::ai::PANDADATA && partner.is_some() {
+                            let unhappy = self
                                 .entities
                                 .get_comp::<crate::entity::components::PandaState>(id)
-                                .is_none_or(|p| p.unhappy_counter > 0)
-                        {
-                            return false;
+                                .is_none_or(|p| p.unhappy_counter > 0);
+                            if unhappy {
+                                return false;
+                            }
+                            if !self.panda_bamboo_nearby(inputs.dim, inputs.pos.block_pos()) {
+                                let now = self.current_tick;
+                                if let Some(mut panda) =
+                                    self.entities
+                                        .get_comp_mut::<crate::entity::components::PandaState>(id)
+                                    && panda.unhappy_cooldown <= now
+                                {
+                                    panda.unhappy_counter = 32;
+                                    panda.unhappy_cooldown = now + 600;
+                                }
+                                return false;
+                            }
                         }
                         !inputs.has_target && partner.is_some() && (!running || checks < 60)
                     }
@@ -7085,7 +7098,9 @@ impl ServerLevel {
                                 nav.path_index = 0;
                             }
                         } else {
-                            let step_speed = (mob_kind.move_speed() * nav_speed_modifier).min(dist);
+                            let step_speed = (self.mob_effective_speed(mob_id, mob_kind)
+                                * nav_speed_modifier)
+                                .min(dist);
                             let probe = Vec3::new(
                                 mob_pos.x + dx / dist * step_speed,
                                 mob_pos.y + dy / dist * step_speed,
@@ -7158,11 +7173,12 @@ impl ServerLevel {
                         ) {
                             water_landing =
                                 !on_ground && path_block(feet_state) == PathBlock::Water;
+                            let effective_speed = self.mob_effective_speed(mob_id, mob_kind);
                             let stuck = self
                                 .entities
                                 .query_handle_mut::<&mut MobNavigation>(mob_handle)
                                 .is_some_and(|nav| {
-                                    nav.navigation_stuck(mob_pos, mob_kind.move_speed(), wp)
+                                    nav.navigation_stuck(mob_pos, effective_speed, wp)
                                 });
                             if !stuck {
                                 let bb_width = collider.half_width * 2.0;
@@ -7317,7 +7333,7 @@ impl ServerLevel {
                             nav.direct_move = None;
                         }
                     } else {
-                        let step = mob_kind.move_speed() * speed_mult;
+                        let step = self.mob_effective_speed(mob_id, mob_kind) * speed_mult;
                         let probe = Vec3::new(
                             mob_pos.x + dx / len * step,
                             mob_pos.y,
@@ -7574,7 +7590,7 @@ impl ServerLevel {
                 self.witch_movement_speed(mob_id)
                     .unwrap_or_else(|| mob_kind.move_speed())
             } else {
-                mob_kind.move_speed()
+                self.mob_effective_speed(mob_id, mob_kind)
             };
             if let Some((
                 tf,
@@ -11885,6 +11901,36 @@ impl ServerLevel {
             Some(0)
         } else {
             Some(table.with_property(state, "age", &(age - 1).to_string()))
+        }
+    }
+
+    fn panda_bamboo_nearby(&self, dim: &str, origin: BlockPos) -> bool {
+        let regs = GameRegistries::global();
+        for dx in -8..=8 {
+            for dz in -8..=8 {
+                for dy in 0..3 {
+                    let p = origin.offset(dx, dy, dz);
+                    if regs.block_name_static_from_state(self.get_world_block_sync(dim, p))
+                        == Some("minecraft:bamboo")
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn mob_effective_speed(&self, id: EntityId, kind: MobKind) -> f64 {
+        if kind == crate::entity::ai::PANDADATA
+            && self
+                .entities
+                .get_comp::<crate::entity::components::PandaState>(id)
+                .is_some_and(|p| p.is_lazy())
+        {
+            0.07
+        } else {
+            kind.move_speed()
         }
     }
 

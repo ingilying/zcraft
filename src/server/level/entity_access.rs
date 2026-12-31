@@ -849,6 +849,37 @@ impl ServerLevel {
             .map(|p| (p.main_gene, p.hidden_gene, p.flags))
     }
 
+    pub fn mob_panda_counters(&self, id: EntityId) -> Option<(i32, i32, i32)> {
+        self.entities
+            .get_comp::<crate::entity::components::PandaState>(id)
+            .map(|p| (p.unhappy_counter, p.sneeze_counter, p.eat_counter))
+    }
+
+    /// Forces a panda into the sneeze animation (test and admin scenarios).
+    pub fn trigger_panda_sneeze(&mut self, id: EntityId) -> bool {
+        if let Some(mut panda) = self
+            .entities
+            .get_comp_mut::<crate::entity::components::PandaState>(id)
+        {
+            panda.set_flag(crate::entity::components::PANDA_FLAG_SNEEZE, true);
+            panda.sneeze_counter = 0;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn mob_panda_hand(&self, id: EntityId) -> Option<ItemStack> {
+        self.entities
+            .get_comp::<crate::entity::components::HandEquipment>(id)
+            .map(|h| h.main_hand.clone())
+    }
+
+    /// Sets the shared AI random seed for deterministic scenario checks.
+    pub fn set_ai_random_seed(&mut self, seed: i64) {
+        self.target_random = Some(crate::world::noise::LegacyRandomSource::new(seed));
+    }
+
     /// Returns whether an ageable mob is a baby.
     pub fn mob_is_baby(&self, id: EntityId) -> Option<bool> {
         self.entities.get_comp::<Ageable>(id).map(|a| a.is_baby)
