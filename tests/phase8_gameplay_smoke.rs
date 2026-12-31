@@ -801,7 +801,8 @@ async fn step12_phase8_gap_fixes_redstone_shulker_taming_and_mobs() {
         level.entity_uuid(1),
         "bone must tame wolf to player"
     );
-    // Second right-click toggles sitting
+    // Taming puts the wolf in a sitting pose; the next right-click stands it up.
+    assert!(level.mob_is_sitting(wolf_id).unwrap());
     tx.send(LevelAction::PlayerInteract {
         entity_id: 1,
         target_id: wolf_id,
@@ -809,7 +810,7 @@ async fn step12_phase8_gap_fixes_redstone_shulker_taming_and_mobs() {
     });
     level.tick().await;
     assert!(
-        level.mob_is_sitting(wolf_id).unwrap(),
+        !level.mob_is_sitting(wolf_id).unwrap(),
         "right-clicking owned wolf must toggle sitting"
     );
 
