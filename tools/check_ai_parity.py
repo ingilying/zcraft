@@ -541,6 +541,9 @@ def check_goal_manifest(write):
     # Include the custom sulfur cube target and the giant's explicit no-goal row.
     actual = Counter(c[0] for c in rows if c[0] in a5_counts)
     check(actual == a5_counts, f"A5 manifest counts changed: {actual}")
+    a6_counts = {"bat": 1, "ocelot": 10}
+    actual = Counter(c[0] for c in rows if c[0] in a6_counts)
+    check(actual == a6_counts, f"A6 manifest counts changed: {actual}")
     smoke_tests = set(re.findall(
         r"#\[(?:tokio::)?test(?:\([^\]]*\))?\]\s+(?:async )?fn (\w+)\(",
         (ROOT / "tests/phase6_smoke.rs").read_text(),
@@ -556,6 +559,13 @@ def check_goal_manifest(write):
         evidence = cols[9]
         if cols[0] in a4_counts:
             check(cols[8].startswith("pass:") and evidence != "-", f"A4 goal lacks regression coverage {cols}")
+        if cols[0] in a6_counts:
+            check(evidence.startswith("test:") and evidence[5:] in smoke_tests,
+                  f"A6 evidence must name a smoke test {cols}")
+            if cols[0] == "bat":
+                check(cols[1] == "none" and cols[8] == "absent", f"Unexpected bat goal {cols}")
+            else:
+                check(cols[8].startswith("pass:"), f"A6 goal lacks regression coverage {cols}")
         if cols[0] in a5_counts and evidence != "-":
             check(evidence[5:] in smoke_tests, f"A5 evidence must name a smoke test {cols}")
         if cols[0] == "giant":

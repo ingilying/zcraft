@@ -93,7 +93,7 @@
 
 ### A0 进度与复现
 
-- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：798 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 250 通过、127 近似、418 待办、3 无目标注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
+- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：798 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 260 通过、126 近似、409 待办、3 无目标注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
 - [x] 控制位。生成列 `flags` 记录每个注册目标的 `Goal.Flag` 集合：把注册表达式解析到 Paper 目标类，沿 `extends` 取最近一个在构造器中调用 `setFlags` 的类，并应用同一方法内后续对同一接收者的 `setFlags`，即 Guardian 对闲逛目标的改写。共解析 189 个目标类，41 个不占控制位。类名无法解析、重名或继承链不以 `Goal` 结尾时失败。
 - [x] Rust 侧对照。运行 `cargo test --lib goal_manifest_tracks_rust_registrations`（[测试](../src/entity/ai.rs#L3384)）：每个已建模的 Rust 注册必须有清单行认领，每个认领必须真实存在，`pass` 必须给出测试名，近似和通过行的控制位必须等于该物种在 Rust 中的声明。[mob_goal_flags](../src/entity/ai.rs#L848) 和 [target_goal_flags](../src/entity/ai.rs#L1119) 按物种取值，此项查出 14 行控制位与 Paper 不一致并已按 Paper 修正。
 - [ ] 清单仍缺触发与停止条件、其余构造参数、记忆读写和物种实际绑定测试。静态解析不处理字符串和注释中的括号。
@@ -327,6 +327,12 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 - [Bat.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ambient/Bat.java) 没有注册目标。移除通用 `RandomStroll`，由[独立 AI](../src/server/level/bat_ai.rs)检查倒挂、四格内的可见玩家和飞行目标。保留 `BatFlags` 的其他位，目标位置只在内存中维护。受伤时直接惊醒，失去支撑或发现附近玩家时播放起飞事件 1025，静音时跳过事件。
 - [顶块判断](../tools/BlockLightDump.java)使用 Paper 导出的 `isRedstoneConductor`。35,723 个状态中有 215 个与 `isSolidRender` 不同。[专服场景](../tests/phase6_smoke.rs#L13201)和[快照](../tests/fixtures/ai/a6_bat.json)覆盖石头、黏液块、荧石，检查倒挂高度（误差小于 0.00001 格）、受伤、撤去支撑、`NoAI` 和起飞后的水平位移。
 - Rust 回归覆盖[四格感知、视线遮挡与重载](../tests/phase6_smoke.rs#L13250)、[墙体碰撞、静音与压力板](../tests/phase6_smoke.rs#L13291)、[重新倒挂和迟加入同步](../tests/phase6_smoke.rs#L13329)。运行 `cargo test --locked --test phase6_smoke a6_bat`，设置 `ZCRAFT_PAPER_SERVER_JAR` 可重新采样。飞行随机轨迹尚未逐刻比对，真实客户端表现留待 A11。
+
+### A6 第二批　豹猫
+
+- [Ocelot.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/feline/Ocelot.java) 的 8 条行为和 2 条索敌注册已接入。[信任回归](../tests/phase6_smoke.rs#L13449)覆盖鳕鱼、鲑鱼、近处转头惊吓、避人和重载。未建立信任时，正在受引诱且距玩家不足 3 格的豹猫每次吃鱼有三分之一概率建立信任。保存 `Trusting`，同步元数据 18 和事件 40、41，不绑定主人。
+- [猎物与扑击](../tests/phase6_smoke.rs#L13520)和[水陆切换](../tests/phase6_smoke.rs#L13575)检查鸡、成年海龟、水中和陆上幼龟，验证扑击高度、潜行、冲刺和 3 点攻击伤害。另测[浮水、漫步和注视](../tests/phase6_smoke.rs#L13550)及[远距离移除条件](../tests/phase6_smoke.rs#L13629)。
+- [专服对照](../tests/phase6_smoke.rs#L13377)读取[固定场景](../tests/fixtures/ai/a6_ocelot.json)，检查初始信任标志以及 100 刻内鸡与陆上幼龟受伤、亲代进入繁殖冷却。运行 `cargo test --locked --test phase6_smoke a6_ocelot`，设置 `ZCRAFT_PAPER_SERVER_JAR` 可重新采样。喂鱼交互、惊吓与动作包只在 Rust 场景验证，随机概率分布及真实客户端表现留待 A11。
 
 ### A4–A10　逐族接入
 

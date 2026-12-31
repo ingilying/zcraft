@@ -50,7 +50,7 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 |---|---|---|---|---|
 | `wolf` | [Wolf](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/wolf/Wolf.java) | 枚举 | 坐下、护主、群体反击与传送落点 | [部分回归](../tests/phase6_smoke.rs#L2538) |
 | `cat` | [Cat](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/feline/Cat.java) | 枚举 | 驯服前后避人、跟随与床边休息 | 待核 |
-| `ocelot` | [Ocelot](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/feline/Ocelot.java) | 通用 | 信任改变避人、捕猎鸡 | 待核 |
+| `ocelot` | [Ocelot](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/feline/Ocelot.java) | 通用 | 信任、避人、捕猎鸡与陆上幼龟、繁殖 | [信任](../tests/phase6_smoke.rs#L13449)、[扑击](../tests/phase6_smoke.rs#L13520)、[空闲](../tests/phase6_smoke.rs#L13550)、[水陆与姿态](../tests/phase6_smoke.rs#L13575)、[移除](../tests/phase6_smoke.rs#L13629)、[专服对照](../tests/phase6_smoke.rs#L13377) |
 | `parrot` | [Parrot](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/parrot/Parrot.java) | 通用 | 跟随、模仿、落肩与离肩 | 待核 |
 | `rabbit` | [Rabbit](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/rabbit/Rabbit.java) | 通用 | 跳跃控制、偷吃作物、特殊变种敌意 | 待核 |
 | `fox` | [Fox](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fox/Fox.java) | 通用 | 睡眠、信任、扑雪和嘴部物品 | 待核 |
