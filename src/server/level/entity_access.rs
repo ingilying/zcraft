@@ -812,6 +812,13 @@ impl ServerLevel {
                 tame.assisted_at = None;
             }
             tame.owner_uuid = owner;
+            if owner.is_some()
+                && self.mob_kind(id) == Some(MobKind::Cat)
+                && let Some(combat) = self.entities.query_one_mut::<&mut MobCombatTarget>(id)
+            {
+                combat.target_entity = None;
+                combat.target_selector = Default::default();
+            }
             true
         } else {
             false

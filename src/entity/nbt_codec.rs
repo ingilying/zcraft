@@ -222,11 +222,13 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
         };
         tag.insert("state", NbtTag::String(name.to_owned()));
     }
-    if let Some(cat) = entity.get::<&super::components::OcelotState>() {
+    if let Some(cat) = entity.get::<&super::components::FelineState>() {
         if let Some(name) = cat.custom_name.as_deref() {
             tag.insert("CustomName", name.clone());
         }
-        tag.insert("Trusting", NbtTag::Byte(i8::from(cat.trusting)));
+        if entity.get::<&super::components::CatState>().is_none() {
+            tag.insert("Trusting", NbtTag::Byte(i8::from(cat.trusting)));
+        }
     }
     if let Some(bat) = entity.get::<&BatState>() {
         tag.insert("BatFlags", NbtTag::Byte(bat.flags as i8));
@@ -406,9 +408,10 @@ pub fn entity_from_nbt_at(
             _ => ArmadilloState::Idle,
         };
     }
-    if let Some(cat) = out.get_mut::<&mut super::components::OcelotState>() {
+    if let Some(cat) = out.get_mut::<&mut super::components::FelineState>() {
         cat.custom_name = tag.get("CustomName").cloned().map(Box::new);
-        cat.trusting = tag.get_byte("Trusting").unwrap_or_default() != 0;
+        cat.trusting =
+            mob_kind == super::ai::OCELOT && tag.get_byte("Trusting").unwrap_or_default() != 0;
     }
     if let Some(bat) = out.get_mut::<&mut BatState>() {
         bat.flags = tag.get_byte("BatFlags").unwrap_or_default() as u8;
@@ -593,6 +596,14 @@ pub fn entity_from_nbt_at(
         }
         if let Some(sitting) = tag.get_byte("Sitting") {
             tame.sitting = sitting != 0;
+        }
+        let flags = if tame.owner_uuid.is_some() {
+            4 | u8::from(tame.sitting)
+        } else {
+            0
+        };
+        if let Some(cat) = out.get_mut::<&mut super::components::CatState>() {
+            cat.flags = flags;
         }
     }
     if let Some(nav) = out.get_mut::<&mut MobNavigation>() {

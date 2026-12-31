@@ -255,6 +255,7 @@ pub(in crate::server::level) struct Perception {
     armadillos: MobGrid,
     wolves: MobGrid,
     turtles: MobGrid,
+    rabbits: MobGrid,
     farm_animals: MobGrid,
     pub villagers_grid: MobGrid,
     pub golems_grid: MobGrid,
@@ -300,6 +301,7 @@ impl Perception {
         let mut inactive_mobs: Vec<(EntityId, hecs::Entity)> = Vec::new();
         let mut armadillos = MobGrid::new();
         let mut wolves = MobGrid::new();
+        let mut rabbits = MobGrid::new();
         let mut turtles = MobGrid::new();
         let mut farm_animals: MobGrid = HashMap::new();
         let mut villagers_grid: MobGrid = HashMap::new();
@@ -401,6 +403,10 @@ impl Perception {
                             .or_default()
                             .push((seq, handle))
                     }
+                    k if k.entity_type_name() == "minecraft:rabbit" => rabbits
+                        .entry(spatial_cell(tf.position))
+                        .or_default()
+                        .push((seq, handle)),
                     MobKind::Cat => {
                         cats_grid
                             .entry(spatial_cell(tf.position))
@@ -453,6 +459,7 @@ impl Perception {
             armadillos,
             wolves,
             turtles,
+            rabbits,
             farm_animals,
             villagers_grid,
             golems_grid,
@@ -614,6 +621,7 @@ impl Perception {
     ) -> Option<(EntityId, Vec3)> {
         let grid = match class {
             TargetClass::Villager => &self.villagers_grid,
+            TargetClass::Rabbit => &self.rabbits,
             TargetClass::Chicken => &self.farm_animals,
             TargetClass::BabyTurtle => &self.turtles,
             TargetClass::IronGolem => &self.golems_grid,

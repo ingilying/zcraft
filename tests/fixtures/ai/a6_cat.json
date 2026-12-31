@@ -1,0 +1,14 @@
+[
+  {
+    "rabbit_hurt": true,
+    "turtle_hurt": true,
+    "pet_rabbit_hurt": false,
+    "owner": true,
+    "sitting": true,
+    "position": [
+      28.5,
+      80.0,
+      4.5
+    ]
+  }
+]

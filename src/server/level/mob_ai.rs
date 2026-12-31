@@ -143,7 +143,11 @@ fn retains_target_in_sight_memory(
     }) else {
         return true;
     };
-    if matches!(kind, MobKind::Phantom | crate::entity::ai::OCELOT) || !active.goal.tracks_sight() {
+    if matches!(
+        kind,
+        MobKind::Phantom | MobKind::Cat | crate::entity::ai::OCELOT
+    ) || !active.goal.tracks_sight()
+    {
         return true;
     }
     if visible() {
@@ -450,6 +454,7 @@ fn swell_in_reach(
 
 fn panic_speed(kind: MobKind) -> f64 {
     match kind {
+        MobKind::Cat => 1.5,
         MobKind::Cow | crate::entity::ai::MOOSHROOM => 2.,
         MobKind::Sheep | MobKind::Pig => 1.25,
         _ => 1.4,
@@ -490,7 +495,7 @@ fn panic_water(origin: BlockPos, mut water: impl FnMut(BlockPos) -> bool) -> Opt
 
 fn tempt_speed(kind: MobKind) -> f64 {
     match kind {
-        crate::entity::ai::OCELOT => 0.6,
+        MobKind::Cat | crate::entity::ai::OCELOT => 0.6,
         MobKind::Pig => 1.2,
         MobKind::Cow | crate::entity::ai::MOOSHROOM => 1.25,
         MobKind::Sheep => 1.1,
@@ -1378,12 +1383,16 @@ impl ServerLevel {
         pos: Vec3,
     ) -> Option<(EntityId, Vec3)> {
         let age = self.entities.get_comp::<Ageable>(id)?;
+        if kind == MobKind::Cat && self.mob_owner_uuid(id).flatten().is_none() {
+            return None;
+        }
         if age.love_ticks == 0 || age.is_baby || age.age_ticks != 0 {
             return None;
         }
         let valid =
             |ident: &EntityIdentity, other: &Ageable, living: &LivingStats, core: &MobCore| {
                 ident.id != id
+                    && (kind != MobKind::Cat || self.mob_owner_uuid(ident.id).flatten().is_some())
                     && ident.dimension == dim
                     && !other.is_baby
                     && other.age_ticks == 0
@@ -1858,13 +1867,14 @@ impl ServerLevel {
         } else {
             None
         };
+        let pet = kind == MobKind::Cat && self.mob_owner_uuid(id).flatten().is_some();
         let has_breed = definitions.iter().any(|d| d.goal == MobGoal::Breed);
         let partner = (full_ai && has_breed && !inputs.has_target)
             .then(|| self.breeding_partner(id, kind, inputs.dim, inputs.pos))
             .flatten();
         let rng = std::cell::RefCell::new(random);
         let nav_scratch = std::cell::RefCell::new(nav_eval);
-        let range: f64 = if kind == crate::entity::ai::OCELOT {
+        let range: f64 = if kind.is_feline() {
             10.
         } else if kind.is_hostile() {
             8.
@@ -1915,7 +1925,7 @@ impl ServerLevel {
             let evaluate = |def: &GoalDefinition<MobGoal>, running: bool| {
                 let goal = def.goal;
                 if let Some(slot) = goal.tempt_slot() {
-                    if inputs.has_target && kind != crate::entity::ai::OCELOT {
+                    if (inputs.has_target && !kind.is_feline()) || pet {
                         return false;
                     }
                     if cooldown[slot].get() > 0 {
@@ -1923,11 +1933,14 @@ impl ServerLevel {
                         return false;
                     }
                     if running
-                        && kind == crate::entity::ai::OCELOT
+                        && kind.is_feline()
                         && let Some(mut cat) = self
                             .entities
-                            .get_comp_mut::<crate::entity::components::OcelotState>(id)
+                            .get_comp_mut::<crate::entity::components::FelineState>(id)
                         && !cat.trusting
+                        && !cat
+                            .lure
+                            .is_some_and(|(p, _)| cat.selected_player == Some(p))
                         && let Some((player, last)) = &mut cat.lure
                     {
                         let Some(now) = self.entity_transform(*player) else {
@@ -1960,14 +1973,28 @@ impl ServerLevel {
                             }
                         })
                     });
-                    if kind == crate::entity::ai::OCELOT
+                    if kind.is_feline()
                         && let Some(mut cat) = self
                             .entities
-                            .get_comp_mut::<crate::entity::components::OcelotState>(id)
+                            .get_comp_mut::<crate::entity::components::FelineState>(id)
                         && let Some((pid, _)) = target
                         && (!running || cat.lure.is_none_or(|(old, _)| old != pid))
                     {
                         cat.lure = self.entity_transform(pid).map(|tf| (pid, tf));
+                    }
+                    if kind == MobKind::Cat
+                        && let Some((pid, _)) = target
+                        && let Some(mut cat) = self
+                            .entities
+                            .get_comp_mut::<crate::entity::components::FelineState>(id)
+                    {
+                        if cat.selected_player.is_none()
+                            && rng.borrow_mut().next_u32_bounded(300) == 0
+                        {
+                            cat.selected_player = Some(pid);
+                        } else if rng.borrow_mut().next_u32_bounded(250) == 0 {
+                            cat.selected_player = None;
+                        }
                     }
                     targets[slot].set(target);
                     return target.is_some();
@@ -2146,10 +2173,11 @@ impl ServerLevel {
                     }
                     MobGoal::AvoidEntity(species) => {
                         if species == AvoidSpecies::Player
-                            && self
-                                .entities
-                                .get_comp::<crate::entity::components::OcelotState>(id)
-                                .is_some_and(|cat| cat.trusting)
+                            && (pet
+                                || self
+                                    .entities
+                                    .get_comp::<crate::entity::components::FelineState>(id)
+                                    .is_some_and(|cat| cat.trusting))
                         {
                             return false;
                         }
@@ -2599,12 +2627,45 @@ impl ServerLevel {
                     MobGoal::Breed => {
                         !inputs.has_target && partner.is_some() && (!running || checks < 60)
                     }
+                    MobGoal::SitWhenOrdered => {
+                        if running {
+                            return inputs.is_sitting;
+                        }
+                        if !pet || !inputs.on_ground || inputs.in_water {
+                            return false;
+                        }
+                        self.tame_owner(id).is_none_or(|owner| {
+                            inputs.is_sitting
+                                && !(inputs.owner_distance.is_some_and(|d| d < 144.)
+                                    && self.mob_hurt_by_target(owner).flatten().is_some())
+                        })
+                    }
+                    MobGoal::CatRelaxOnOwner => {
+                        pet && !inputs.is_sitting
+                            && self.cat_bed_goal(id, inputs.dim, inputs.pos, running)
+                    }
+                    MobGoal::CatLieOnBlock | MobGoal::CatSitOnBlock => {
+                        pet && !inputs.is_sitting
+                            && self.cat_block_goal(
+                                id,
+                                inputs.dim,
+                                inputs.pos,
+                                goal,
+                                running,
+                                &mut rng.borrow_mut(),
+                            )
+                    }
                     MobGoal::FollowOwner => {
                         !inputs.has_target
                             && !inputs.is_sitting
-                            && inputs
-                                .owner_distance
-                                .is_some_and(|d| if running { d > 4.0 } else { d >= 100.0 })
+                            && (kind != MobKind::Cat || self.cat_can_follow(id))
+                            && inputs.owner_distance.is_some_and(|d| {
+                                if running {
+                                    d > if kind == MobKind::Cat { 25. } else { 4. }
+                                } else {
+                                    d >= 100.0
+                                }
+                            })
                     }
                     MobGoal::RandomStroll if farm_or_hostile => {
                         // Controlling passengers already disable MOVE in
@@ -2814,7 +2875,7 @@ impl ServerLevel {
                             && let Some(mut velocity) = self.entities.get_comp_mut::<Velocity>(id)
                         {
                             velocity.0 = leap_velocity(inputs.pos, target, velocity.0);
-                            if kind == crate::entity::ai::OCELOT {
+                            if kind.is_feline() {
                                 velocity.0.y = f64::from(0.3_f32);
                             }
                         }
@@ -3055,7 +3116,7 @@ impl ServerLevel {
                 || changes.stopped.iter().any(|&slot| {
                     all_defs.iter().any(|d| {
                         d.slot == slot
-                            && d.flags & GOAL_MOVE != 0
+                            && (d.flags & GOAL_MOVE != 0 || d.goal == MobGoal::CatRelaxOnOwner)
                             && d.goal != MobGoal::RandomLookAround
                     })
                 })
@@ -4221,7 +4282,7 @@ impl ServerLevel {
                     continue;
                 };
                 nav.repath_cooldown = nav.repath_cooldown.saturating_sub(1);
-                if core.mob_kind != crate::entity::ai::OCELOT
+                if !core.mob_kind.is_feline()
                     && (!uses_melee_attack_goal(core.mob_kind)
                         || !core.goal_selector.is_running_in(
                             mob_goal_definitions(core.mob_kind),
@@ -4558,6 +4619,7 @@ impl ServerLevel {
             let is_universally_angry = neutral && self.is_angry_at_all_players(mob_id);
             let can_target = match mob_kind {
                 crate::entity::ai::OCELOT => true,
+                MobKind::Cat => owner_uuid.is_none(),
                 MobKind::Giant => false,
                 MobKind::IronGolem | MobKind::Enderman => true,
                 _ if mob_kind.entity_type_name() == "minecraft:bee" => {
@@ -4870,12 +4932,7 @@ impl ServerLevel {
                                         |id, pos| {
                                             (class != TargetClass::BabyTurtle
                                                 || self.turtle_on_land(id, &dim_id, pos))
-                                                && eligible(
-                                                    id,
-                                                    pos,
-                                                    mob_kind != crate::entity::ai::OCELOT,
-                                                    false,
-                                                )
+                                                && eligible(id, pos, !mob_kind.is_feline(), false)
                                         },
                                     ),
                                     TargetGoal::ResetUniversalAnger => unreachable!(),
@@ -5378,7 +5435,28 @@ impl ServerLevel {
                     && holds_bow;
                 combat_goal = action_state.combat_goal;
 
-                if mob_kind.is_zombie_family()
+                let cat_destination = if mob_kind == MobKind::Cat {
+                    self.cat_rest_step(mob_id, mob_pos, full_ai, &dim_id, &mut metadata_broadcasts)
+                } else {
+                    None
+                };
+                let sitting_pose = if mob_kind == MobKind::Cat {
+                    self.mob_is_goal_running(mob_id, MobGoal::SitWhenOrdered)
+                } else {
+                    is_sitting
+                };
+                if let Some((goal, speed)) = cat_destination {
+                    nav_speed_modifier = speed;
+                    self.tick_block_path(
+                        mob_handle,
+                        goal,
+                        &dim_id,
+                        dim_cache.for_dim(&dim_id),
+                        nav_eval,
+                        full_ai,
+                        0,
+                    );
+                } else if mob_kind.is_zombie_family()
                     && let Some((goal, reach, force_path)) = self
                         .zombie_blocks(
                             mob_id,
@@ -5434,7 +5512,7 @@ impl ServerLevel {
                         );
                     }
                 } else if let Some((_, goal, sprinting)) = action_state.escape {
-                    nav_speed_modifier = if mob_kind == crate::entity::ai::OCELOT {
+                    nav_speed_modifier = if mob_kind.is_feline() {
                         avoid_speed(sprinting, 0.8, 1.33)
                     } else {
                         avoid_speed(sprinting, 1.0, 1.2)
@@ -5448,7 +5526,7 @@ impl ServerLevel {
                         full_ai,
                         0,
                     );
-                } else if is_sitting {
+                } else if sitting_pose {
                     if let Some((nav, controls)) = self
                         .entities
                         .query_handle_mut::<(&mut MobNavigation, &mut MobControls)>(mob_handle)
@@ -5476,7 +5554,7 @@ impl ServerLevel {
                         nav.direct_move = Some((hpos, speed_mult));
                         controls.look_control.set_look_at_default(target_eye);
                     }
-                } else if mob_kind == crate::entity::ai::OCELOT
+                } else if mob_kind.is_feline()
                     && combat_goal == Some(MobGoal::MeleeChase)
                     && let Some((target_id, target_pos)) = nearest
                 {
@@ -6075,14 +6153,15 @@ impl ServerLevel {
                     .then_some(action_state.stroll)
                     .flatten();
                     if let Some(goal) = stroll_goal {
-                        nav_speed_modifier =
-                            if matches!(mob_kind, MobKind::Creeper | crate::entity::ai::OCELOT)
-                                || mob_kind.is_spider()
-                            {
-                                0.8
-                            } else {
-                                1.0
-                            };
+                        nav_speed_modifier = if matches!(
+                            mob_kind,
+                            MobKind::Creeper | MobKind::Cat | crate::entity::ai::OCELOT
+                        ) || mob_kind.is_spider()
+                        {
+                            0.8
+                        } else {
+                            1.0
+                        };
                         let mut issue_stroll_path = false;
                         if let Some(idle) = self
                             .entities
@@ -6254,7 +6333,7 @@ impl ServerLevel {
                             Some(MobGoal::TemptFood | MobGoal::TemptStick)
                         ) {
                             tempt_speed(mob_kind)
-                        } else if mob_kind == crate::entity::ai::OCELOT {
+                        } else if mob_kind.is_feline() {
                             0.8
                         } else {
                             1.
@@ -6275,7 +6354,72 @@ impl ServerLevel {
                             && let Some((owner_id, owner)) = owner_pos
                         {
                             let owner_eye = self.target_eye(owner_id, owner);
-                            if let Some((nav, controls)) =
+                            if mob_kind == MobKind::Cat {
+                                nav_speed_modifier = 1.;
+                                if mob_pos.distance_squared(owner) >= 144. {
+                                    if full_ai {
+                                        let cache = dim_cache.for_dim(&dim_id);
+                                        for _ in 0..10 {
+                                            let dx = target_random.next_u32_bounded(7) as i32 - 3;
+                                            let dz = target_random.next_u32_bounded(7) as i32 - 3;
+                                            if dx.abs() < 2 && dz.abs() < 2 {
+                                                continue;
+                                            }
+                                            let p = owner.block_pos().offset(
+                                                dx,
+                                                target_random.next_u32_bounded(3) as i32 - 1,
+                                                dz,
+                                            );
+                                            if cache.is_loaded(p.chunk_pos())
+                                                && super::navigation::static_path_type(
+                                                    cache,
+                                                    NavigationKind::Ground,
+                                                    p,
+                                                ) == path_type::WALKABLE
+                                                && BlockPathTypeTable::global()
+                                                    .type_id(cache.get_block(p.offset(0, -1, 0)))
+                                                    != path_type::LEAVES
+                                                && mob_can_occupy_feet_cached(cache, body_spec, p)
+                                                    .is_some()
+                                            {
+                                                self.set_entity_transform(
+                                                    mob_id,
+                                                    Vec3::new(
+                                                        p.x as f64 + 0.5,
+                                                        p.y as f64,
+                                                        p.z as f64 + 0.5,
+                                                    ),
+                                                    None,
+                                                    None,
+                                                    true,
+                                                );
+                                                if let Some(mut nav) = self
+                                                    .entities
+                                                    .get_comp_mut::<MobNavigation>(mob_id)
+                                                {
+                                                    nav.stop();
+                                                }
+                                                break;
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    self.tick_block_path(
+                                        mob_handle,
+                                        owner.block_pos(),
+                                        &dim_id,
+                                        dim_cache.for_dim(&dim_id),
+                                        nav_eval,
+                                        full_ai,
+                                        1,
+                                    );
+                                    if let Some(mut controls) =
+                                        self.entities.get_comp_mut::<MobControls>(mob_id)
+                                    {
+                                        controls.look_control.set_look_at_default(owner_eye);
+                                    }
+                                }
+                            } else if let Some((nav, controls)) =
                                 self.entities
                                     .query_handle_mut::<(&mut MobNavigation, &mut MobControls)>(
                                         mob_handle,
@@ -6323,7 +6467,12 @@ impl ServerLevel {
                                                 parent.age_ticks = 6000;
                                                 parent.love_ticks = 0;
                                             }
-                                            births.push((dim_id.clone(), mob_kind, mob_pos));
+                                            births.push((
+                                                dim_id.clone(),
+                                                mob_kind,
+                                                mob_pos,
+                                                owner_uuid,
+                                            ));
                                         }
                                     }
                                 }
@@ -6777,7 +6926,7 @@ impl ServerLevel {
                 } else {
                     0
                 };
-                let aggressive = if mob_kind == crate::entity::ai::OCELOT {
+                let aggressive = if mob_kind.is_feline() {
                     false
                 } else if mob_kind.is_zombie_family() {
                     matches!(
@@ -6862,8 +7011,8 @@ impl ServerLevel {
                     &mut brain_side_effects,
                 );
             }
-            if mob_kind == crate::entity::ai::OCELOT
-                && let Some((cat,controls))=self.entities.query_handle_mut::<(&mut crate::entity::components::OcelotState,&MobControls)>(mob_handle)
+            if mob_kind.is_feline()
+                && let Some((cat,controls))=self.entities.query_handle_mut::<(&mut crate::entity::components::FelineState,&MobControls)>(mob_handle)
             {
                 use crate::protocol::entity_data::{DATA_POSE,POSE_CROUCHING,POSE_STANDING,shared_flags};
                 let movement = &controls.move_control;
@@ -7146,8 +7295,12 @@ impl ServerLevel {
             _,
         ) = self.stroll_queue.finish();
         self.navigation_scratch = scratch;
-        for (dim, kind, pos) in births {
-            self.spawn_baby_mob(&dim, kind, pos);
+        for (dim, kind, pos, owner) in births {
+            if let Some(child) = self.spawn_baby_mob(&dim, kind, pos)
+                && kind == MobKind::Cat
+            {
+                self.set_mob_owner_uuid(child, owner);
+            }
             self.spawn_experience_orbs(&dim, pos, 3);
         }
         for id in grown_babies {
@@ -9066,6 +9219,7 @@ impl ServerLevel {
             let is_universally_angry = neutral && self.is_angry_at_all_players(mob_id);
             let can_target = match mob_kind {
                 crate::entity::ai::OCELOT => true,
+                MobKind::Cat => owner_uuid.is_none(),
                 MobKind::IronGolem => true,
                 _ if mob_kind.entity_type_name() == "minecraft:bee" => {
                     angry_at.is_some()
@@ -9441,12 +9595,7 @@ impl ServerLevel {
                                     |id, pos| {
                                         (class != TargetClass::BabyTurtle
                                             || self.turtle_on_land(id, &dim_id, pos))
-                                            && eligible(
-                                                id,
-                                                pos,
-                                                mob_kind != crate::entity::ai::OCELOT,
-                                                false,
-                                            )
+                                            && eligible(id, pos, !mob_kind.is_feline(), false)
                                     },
                                 ),
                                 TargetGoal::ResetUniversalAnger => unreachable!(),
@@ -11229,6 +11378,22 @@ impl ServerLevel {
 
     /// Paper `EnderMan.teleport(double, double, double)` + `LivingEntity.randomTeleport`.
     pub fn enderman_random_teleport(&mut self, mob_id: EntityId, x: f64, y: f64, z: f64) -> bool {
+        self.living_random_teleport(mob_id, Vec3::new(x, y, z), true)
+    }
+
+    pub(super) fn living_random_teleport(
+        &mut self,
+        mob_id: EntityId,
+        target: Vec3,
+        enderman: bool,
+    ) -> bool {
+        let Vec3 { x, y, z } = target;
+        let excluded = if enderman {
+            "minecraft:enderman_does_not_teleport_to"
+        } else {
+            "minecraft:cat_does_not_teleport_to"
+        };
+
         if self
             .entities
             .get_comp::<MobMount>(mob_id)
@@ -11272,11 +11437,7 @@ impl ServerLevel {
         let Some(landed_name) = landed_name else {
             return false;
         };
-        if tags.has_tag(
-            "block",
-            "minecraft:enderman_does_not_teleport_to",
-            landed_name,
-        ) {
+        if tags.has_tag("block", excluded, landed_name) {
             return false;
         }
         let dest = Vec3::new(x, ty, z);
@@ -11295,11 +11456,7 @@ impl ServerLevel {
                             return false;
                         }
                         if let Some(name) = regs.block_name_static_from_state(state)
-                            && tags.has_tag(
-                                "block",
-                                "minecraft:enderman_does_not_teleport_to",
-                                name,
-                            )
+                            && tags.has_tag("block", excluded, name)
                         {
                             return false;
                         }
@@ -11314,7 +11471,7 @@ impl ServerLevel {
         // Paper `EnderMan.canRandomlyTeleportTo`: block below landing pos must not contain water.
         let pos_below = BlockPos::new(x.floor() as i32, ty.floor() as i32 - 1, z.floor() as i32);
         let below_state = self.get_world_block_sync(&dim, pos_below);
-        if BlockPathTypeTable::global().type_id(below_state) == path_type::WATER {
+        if enderman && BlockPathTypeTable::global().type_id(below_state) == path_type::WATER {
             return false;
         }
         let old_pos = if let Some((tf, vel, nav)) =
@@ -11333,19 +11490,28 @@ impl ServerLevel {
         } else {
             return false;
         };
-        let portal_particle = GameplayTables::global()
-            .particle_type_id("minecraft:portal")
-            .unwrap_or(70) as i32;
-        for pt in [old_pos, dest] {
-            let body =
-                encode_level_particles(false, false, pt, [0.5, 0.8, 0.5], 0.1, 16, portal_particle);
-            self.broadcast_within_range_in_dimension(
-                &dim,
-                pt,
-                -1,
-                64.0 * 64.0,
-                OutboundPacket::new(ids::PLAY_CB_LEVEL_PARTICLES, body),
-            );
+        if enderman {
+            let portal_particle = GameplayTables::global()
+                .particle_type_id("minecraft:portal")
+                .unwrap_or(70) as i32;
+            for pt in [old_pos, dest] {
+                let body = encode_level_particles(
+                    false,
+                    false,
+                    pt,
+                    [0.5, 0.8, 0.5],
+                    0.1,
+                    16,
+                    portal_particle,
+                );
+                self.broadcast_within_range_in_dimension(
+                    &dim,
+                    pt,
+                    -1,
+                    64.0 * 64.0,
+                    OutboundPacket::new(ids::PLAY_CB_LEVEL_PARTICLES, body),
+                );
+            }
         }
         self.broadcast_to_observers(
             &dim,
@@ -12128,7 +12294,7 @@ fn stroll_ground(
         return random_ground(cache, query, rng, 10, 7, false);
     }
     let land = rng.next_f32()
-        >= if query.kind == crate::entity::ai::OCELOT {
+        >= if query.kind.is_feline() {
             1.0000001e-5
         } else {
             0.001

@@ -66,20 +66,24 @@ impl ServerLevel {
             Xoroshiro128PlusPlus::from_seed(self.level_data.seed ^ (self.current_tick as i64));
         let mut to_despawn: Vec<(String, EntityId)> = Vec::new();
 
-        for (ident, tf, mob, cure, villager, enderman, cat, leash) in self.entities.query_mut::<(
-            &EntityIdentity,
-            &Transform,
-            &mut MobCore,
-            Option<&crate::entity::components::ZombieVillagerCuring>,
-            Option<&crate::entity::VillagerState>,
-            Option<&crate::entity::components::EndermanState>,
-            Option<&mut crate::entity::components::OcelotState>,
-            Option<&crate::entity::Leashable>,
-        )>() {
+        for (ident, tf, mob, cure, villager, enderman, cat, tame, leash) in
+            self.entities.query_mut::<(
+                &EntityIdentity,
+                &Transform,
+                &mut MobCore,
+                Option<&crate::entity::components::ZombieVillagerCuring>,
+                Option<&crate::entity::VillagerState>,
+                Option<&crate::entity::components::EndermanState>,
+                Option<&mut crate::entity::components::FelineState>,
+                Option<&crate::entity::Tameable>,
+                Option<&crate::entity::Leashable>,
+            )>()
+        {
             if let Some(cat) = cat {
                 cat.ticks = cat.ticks.saturating_add(1);
                 if cat.ticks <= 2400
                     || cat.trusting
+                    || tame.is_some_and(|t| t.owner_uuid.is_some())
                     || cat.custom_name.is_some()
                     || leash.is_some_and(|l| l.leashed_to.is_some())
                 {

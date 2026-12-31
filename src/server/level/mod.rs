@@ -18,6 +18,7 @@ mod entity_access;
 mod entity_push;
 pub use entity_push::{CollisionRule, CollisionTeam};
 mod bat_ai;
+mod cat_ai;
 mod environment;
 mod explosion;
 mod inventory;
@@ -2015,16 +2016,20 @@ impl ServerLevel {
             ));
         }
         let mut mob_metadata = Vec::new();
-        if mob_opt.is_some_and(|m| m.mob_kind == crate::entity::ai::OCELOT)
+        if mob_opt.is_some_and(|m| m.mob_kind.is_feline())
             && let Some(cat) = self
                 .entities
-                .get_comp::<crate::entity::components::OcelotState>(target_id)
+                .get_comp::<crate::entity::components::FelineState>(target_id)
         {
             use crate::protocol::entity_data::{
                 DATA_OCELOT_TRUSTING, DATA_POSE, DATA_SHARED_FLAGS, EntityDataValue,
                 POSE_CROUCHING, shared_flags,
             };
-            mob_metadata.push((DATA_OCELOT_TRUSTING, EntityDataValue::Boolean(cat.trusting)));
+            if mob_opt.is_some_and(|m| m.mob_kind == MobKind::Cat) {
+                mob_metadata.extend(self.cat_metadata(target_id));
+            } else {
+                mob_metadata.push((DATA_OCELOT_TRUSTING, EntityDataValue::Boolean(cat.trusting)));
+            }
             if cat.crouching {
                 mob_metadata.push((DATA_POSE, EntityDataValue::Pose(POSE_CROUCHING)));
             }

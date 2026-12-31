@@ -350,8 +350,22 @@ pub fn entity_blocks_building(
 }
 
 #[derive(Default)]
-pub(crate) struct OcelotState {
+pub(crate) struct CatState {
+    pub flags: u8,
+    pub lying: bool,
+    pub relaxing: bool,
+    pub bed_ticks: u16,
+    pub rest_target: Option<BlockPos>,
+    pub block_target: Option<BlockPos>,
+    pub next_search: [u32; 2],
+    pub travel_ticks: i32,
+    pub max_stay: i32,
+}
+
+#[derive(Default)]
+pub(crate) struct FelineState {
     pub trusting: bool,
+    pub selected_player: Option<EntityId>,
     pub ticks: u32,
     pub crouching: bool,
     pub sprinting: bool,
@@ -1364,8 +1378,11 @@ pub fn build_mob_entity(
     if mob_kind == MobKind::Enderman {
         builder.add(EndermanState::default());
     }
-    if mob_kind == super::ai::OCELOT {
-        builder.add(OcelotState::default());
+    if mob_kind == MobKind::Cat {
+        builder.add(CatState::default());
+    }
+    if mob_kind.is_feline() {
+        builder.add(FelineState::default());
     }
     if mob_kind == MobKind::Bat {
         builder.add(BatState {

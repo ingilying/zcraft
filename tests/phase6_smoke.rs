@@ -13652,3 +13652,352 @@ async fn a6_ocelot_despawn_respects_trust_and_age() {
     assert!(level.has_entity(trusting));
     assert!(level.has_entity(named));
 }
+
+#[tokio::test]
+async fn a6_cat_matches_dedicated_paper() {
+    use zcraft::nbt::NbtTag;
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a6_cat.json"), &["--cat"]);
+    let expected = &frames[0];
+    let (mut level, _rx) = a4_scene().await;
+    let [_wild, pet, _hunter] = [(4.5, 4.5), (28.5, 4.5), (4.5, 26.5)]
+        .map(|(x, z)| level.spawn_mob(MobKind::Cat, Vec3::new(x, 80., z)).unwrap());
+    let mut tag = level.entity_to_nbt(pet).unwrap();
+    tag.insert("Owner", NbtTag::IntArray(vec![1, 2, 3, 4]));
+    tag.insert("Sitting", NbtTag::Byte(1));
+    level.remove_entity(pet);
+    assert!(level.spawn_entity_from_nbt(pet, &tag));
+    let [rabbit, near_pet] = [5.5, 29.5].map(|x| {
+        level
+            .spawn_mob(MobKind::by_name("rabbit").unwrap(), Vec3::new(x, 80., 4.5))
+            .unwrap()
+    });
+    let turtle = level
+        .spawn_baby_mob(
+            zcraft::world::DIM_OVERWORLD,
+            MobKind::by_name("turtle").unwrap(),
+            Vec3::new(5.5, 80., 26.5),
+        )
+        .unwrap();
+    let prey = [
+        (rabbit, "rabbit_hurt"),
+        (near_pet, "pet_rabbit_hurt"),
+        (turtle, "turtle_hurt"),
+    ]
+    .map(|(id, key)| {
+        level.set_mob_no_ai(id, true);
+        (id, key, level.entity_health(id).unwrap())
+    });
+    for _ in 0..100 {
+        level.tick().await;
+    }
+    for (id, key, hp) in prey {
+        assert_eq!(
+            expected[key],
+            level.entity_health(id).is_none_or(|h| h < hp),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        expected["owner"],
+        level.mob_owner_uuid(pet).flatten().is_some()
+    );
+    assert_eq!(expected["sitting"], level.mob_is_sitting(pet).unwrap());
+    assert!(level.mob_is_goal_running(pet, MobGoal::SitWhenOrdered));
+    let pos = level.entity_position(pet).unwrap();
+    assert_eq!(
+        expected["position"],
+        serde_json::json!([pos.x, pos.y, pos.z])
+    );
+}
+#[tokio::test]
+async fn a6_cat_taming() {
+    use zcraft::entity::ai::AvoidSpecies;
+
+    let (mut level, h, mut rx) = a4_scene_handle().await;
+    let player = Vec3::new(6.5, 80., 8.5);
+    level.set_entity_transform(1, player, Some(0.), Some(0.), true);
+    level
+        .with_player_mut(1, |p| {
+            p.game_mode = GameMode::Survival;
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:cod", 64).unwrap());
+        })
+        .unwrap();
+    let cat = level
+        .spawn_mob(MobKind::Cat, Vec3::new(8.5, 80., 8.5))
+        .unwrap();
+    tick_until_goal(&mut level, cat, MobGoal::TemptFood).await;
+    let avoid = MobGoal::AvoidEntity(AvoidSpecies::Player);
+    assert!(!level.mob_is_goal_running(cat, avoid));
+    level.set_entity_transform(1, player, Some(6.), None, true);
+    tick_until_goal(&mut level, cat, avoid).await;
+    assert!(!level.mob_is_goal_running(cat, MobGoal::TemptFood));
+    level.remove_entity(cat);
+    let cat = level
+        .spawn_mob(MobKind::Cat, Vec3::new(8.5, 80., 8.5))
+        .unwrap();
+    tick_until_goal(&mut level, cat, MobGoal::TemptFood).await;
+    drain(&mut rx);
+    for _ in 0..40 {
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: cat,
+            hand: 0,
+        });
+        level.tick().await;
+
+        if level.mob_owner_uuid(cat).flatten().is_some() {
+            break;
+        }
+    }
+    assert_eq!(level.mob_owner_uuid(cat).unwrap(), level.entity_uuid(1));
+    assert_eq!(level.mob_is_sitting(cat), Some(true));
+    let events = drain(&mut rx);
+    let attempts = 64 - level.with_player(1, |p| p.inventory.get(36).count).unwrap();
+    let event_count = |event| {
+        events
+            .iter()
+            .filter(|p| {
+                p.id == ids::PLAY_CB_ENTITY_EVENT
+                    && p.body == zcraft::protocol::packets::encode_entity_event(cat, event)
+            })
+            .count()
+    };
+    assert_eq!(event_count(7), 1);
+    assert_eq!(event_count(6) + 1, attempts as usize);
+    assert!(
+        level
+            .entity_to_nbt(cat)
+            .unwrap()
+            .get_byte("Trusting")
+            .is_none()
+    );
+    level.with_living_mut(cat, |l| l.health = 5.);
+    let interact = || {
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: cat,
+            hand: 0,
+        })
+    };
+    interact();
+    level.tick().await;
+    assert_eq!(level.entity_health(cat), Some(7.));
+    assert_eq!(level.mob_is_sitting(cat), Some(true));
+    level.with_player_mut(1, |p| p.inventory.set(36, ItemStack::empty()));
+    interact();
+    level.tick().await;
+    assert_eq!(level.mob_is_sitting(cat), Some(false));
+    let far = Vec3::new(24.5, 80., 8.5);
+    level.set_entity_transform(1, far, None, None, true);
+    tick_until_goal(&mut level, cat, MobGoal::FollowOwner).await;
+    for _ in 0..12 {
+        level.tick().await;
+    }
+    assert!(level.entity_position(cat).unwrap().distance_squared(far) < 21.);
+    assert!(!level.mob_is_goal_running(cat, avoid));
+}
+
+#[tokio::test]
+async fn a6_cat_breed() {
+    let (mut level, h, _rx) = a4_scene_handle().await;
+    level.with_player_mut(1, |p| {
+        p.inventory
+            .set(36, ItemStack::from_name("minecraft:salmon", 4).unwrap())
+    });
+    let owner = level.entity_uuid(1);
+    for x in [13.5, 14.5] {
+        let id = level
+            .spawn_mob(MobKind::Cat, Vec3::new(x, 80., 11.5))
+            .unwrap();
+        level.set_mob_owner_uuid(id, owner);
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: id,
+            hand: 0,
+        });
+    }
+    level.with_player_mut(1, |p| p.game_mode = GameMode::Survival);
+    level.tick().await;
+    level.with_player_mut(1, |p| p.inventory.set(36, ItemStack::empty()));
+    for _ in 0..100 {
+        level.tick().await;
+    }
+    let cats = level.find_mobs_by_kind(MobKind::Cat);
+    assert_eq!(cats.len(), 3);
+    let baby = cats
+        .into_iter()
+        .find(|&id| level.mob_is_baby(id) == Some(true))
+        .unwrap();
+    assert_eq!(level.mob_owner_uuid(baby), Some(owner));
+}
+
+#[tokio::test]
+async fn a6_cat_prey() {
+    let (mut level, _rx) = a4_scene().await;
+    let cat = level
+        .spawn_mob(MobKind::Cat, Vec3::new(8.5, 80., 8.5))
+        .unwrap();
+    let turtle = MobKind::by_name("turtle").unwrap();
+    for (kind, x) in [(MobKind::Cow, 7.5), (turtle, 9.5)] {
+        let prey = level.spawn_mob(kind, Vec3::new(x, 80., 8.5)).unwrap();
+        level.set_mob_no_ai(prey, true);
+    }
+    level.remove_mob_goal(cat, MobGoal::RandomStroll);
+    for _ in 0..80 {
+        level.tick().await;
+        assert_eq!(level.mob_target(cat), Some(None));
+    }
+    let rabbit = level
+        .spawn_mob(
+            MobKind::by_name("rabbit").unwrap(),
+            Vec3::new(11.5, 80., 8.5),
+        )
+        .unwrap();
+    level.set_mob_no_ai(rabbit, true);
+    level.remove_mob_goal(cat, MobGoal::MeleeChase);
+    tick_until_target(&mut level, cat, rabbit).await;
+    for _ in 0..100 {
+        if level.mob_is_goal_running(cat, MobGoal::LeapAtTarget) {
+            break;
+        }
+        level.tick().await;
+    }
+    assert!(level.mob_is_goal_running(cat, MobGoal::LeapAtTarget));
+    assert!((level.entity_position(cat).unwrap().y - 80.3).abs() < 1e-5);
+    level.set_mob_owner_uuid(cat, level.entity_uuid(1));
+    assert_eq!(level.mob_target(cat), Some(None));
+}
+
+#[tokio::test]
+async fn a6_cat_idle() {
+    let (mut level, _rx) = a4_scene().await;
+    let cat = level
+        .spawn_mob(MobKind::Cat, Vec3::new(8.5, 80., 8.5))
+        .unwrap();
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    let pos = BlockPos::new(8, 80, 8);
+    level.set_world_block(pos, water).await;
+    tick_until_goal(&mut level, cat, MobGoal::Float).await;
+    level.set_world_block(pos, 0).await;
+    for goal in [MobGoal::LookAtPlayer, MobGoal::RandomStroll] {
+        for _ in 0..1000 {
+            let mut near = level.entity_position(cat).unwrap();
+            near.x += 8.;
+            level.set_entity_transform(1, near, None, None, true);
+            level.tick().await;
+            if level.mob_is_goal_running(cat, goal) {
+                break;
+            }
+        }
+        assert!(level.mob_is_goal_running(cat, goal), "{goal:?}");
+    }
+    assert!(level.hurt(cat, Some(1), DamageKind::Melee, 1.));
+    tick_until_goal(&mut level, cat, MobGoal::Panic).await;
+}
+
+#[tokio::test]
+async fn a6_cat_rest() {
+    use zcraft::protocol::entity_data::{EntityDataValue, decode_set_entity_data};
+    for (goal, name, height) in [
+        (MobGoal::CatSitOnBlock, "minecraft:chest", 81.),
+        (MobGoal::CatLieOnBlock, "minecraft:red_bed", 83.),
+        (MobGoal::CatRelaxOnOwner, "minecraft:red_bed", 81.),
+    ] {
+        let (mut level, mut rx) = a4_scene().await;
+        let block = BlockPos::new(8, 80, 8);
+        let state = GameRegistries::global().block_state_id(name).unwrap();
+        let chunk = level
+            .chunks
+            .get_or_load_chunk(ChunkPos::new(0, 0))
+            .await
+            .unwrap();
+        chunk.write().unwrap().set_block(8, 80, 8, state);
+        if goal == MobGoal::CatRelaxOnOwner {
+            let table = zcraft::core::BlockStateTable::global();
+            let bed = table.with_property(state, "facing", "north");
+            chunk
+                .write()
+                .unwrap()
+                .set_block(8, 80, 8, table.with_property(bed, "part", "head"));
+            chunk
+                .write()
+                .unwrap()
+                .set_block(8, 80, 9, table.with_property(bed, "part", "foot"));
+            level.set_entity_transform(1, Vec3::new(8.5, 80.5625, 8.5), None, None, true);
+            level.with_player_mut(1, |p| p.sleeping_pos = Some(block));
+        }
+        let cat = level
+            .spawn_mob(MobKind::Cat, Vec3::new(8.5, height, 8.5))
+            .unwrap();
+        level.set_mob_owner_uuid(cat, level.entity_uuid(1));
+        tick_until_goal(&mut level, cat, goal).await;
+        for _ in 0..24 {
+            level.tick().await;
+        }
+        let packets = drain(&mut rx);
+        let saw = |entry| {
+            packets.iter().any(|p| {
+                p.id == ids::PLAY_CB_SET_ENTITY_DATA
+                    && decode_set_entity_data(&p.body)
+                        .is_ok_and(|(id, data)| id == cat && data.contains(&entry))
+            })
+        };
+        if goal == MobGoal::CatSitOnBlock {
+            assert!(saw((18, EntityDataValue::Byte(5))));
+            assert_eq!(level.mob_is_sitting(cat), Some(false));
+        } else {
+            if goal == MobGoal::CatRelaxOnOwner {
+                assert!(saw((22, EntityDataValue::Boolean(true))));
+            }
+            assert!(
+                saw((21, EntityDataValue::Boolean(true))),
+                "{goal:?} {:?} {:?}",
+                level.entity_position(cat),
+                level.entity_position(1)
+            );
+        }
+        if goal == MobGoal::CatRelaxOnOwner {
+            let gifts = [
+                "rabbit_hide",
+                "rabbit_foot",
+                "chicken",
+                "feather",
+                "rotten_flesh",
+                "string",
+                "phantom_membrane",
+            ]
+            .map(|name| {
+                GameRegistries::global()
+                    .item_id(&format!("minecraft:{name}"))
+                    .unwrap()
+            });
+            assert!(!level.any_item_entity(|i| gifts.contains(&i.stack.item_id)));
+            for _ in 0..16 {
+                level.with_player_mut(1, |p| {
+                    p.sleeping_pos = Some(block);
+                    p.sleep_ticks = 99;
+                });
+                level.tick().await;
+                assert_eq!(level.with_player(1, |p| p.sleeping_pos), Some(None));
+                if level.any_item_entity(|i| gifts.contains(&i.stack.item_id)) {
+                    break;
+                }
+                level.with_player_mut(1, |p| p.sleeping_pos = Some(block));
+                tick_until_goal(&mut level, cat, goal).await;
+            }
+            assert_eq!(
+                level.count_item_entities(|i| gifts.contains(&i.stack.item_id)),
+                1
+            );
+        }
+        level.with_player_mut(1, |p| p.sleeping_pos = None);
+        chunk.write().unwrap().set_block(8, 80, 8, 0);
+        for _ in 0..6 {
+            level.tick().await;
+        }
+        assert!(!level.mob_is_goal_running(cat, goal));
+    }
+}

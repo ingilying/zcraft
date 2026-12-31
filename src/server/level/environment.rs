@@ -117,7 +117,7 @@ impl ServerLevel {
                     Option<&PlayerState>,
                     Option<&MobCore>,
                     Option<&super::effects::MobMotionEffects>,
-                    Option<&crate::entity::components::OcelotState>,
+                    Option<&crate::entity::components::FelineState>,
                 )>()
             {
                 if living.dead
