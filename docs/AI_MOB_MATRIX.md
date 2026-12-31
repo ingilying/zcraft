@@ -48,7 +48,7 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 
 | 注册名 | Paper 类 | Rust | 重点验收场景 | 进度 |
 |---|---|---|---|---|
-| `wolf` | [Wolf](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/wolf/Wolf.java) | 枚举 | 坐下、护主、群体反击与传送落点 | [部分回归](../tests/phase6_smoke.rs#L2538) |
+| `wolf` | [Wolf](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/wolf/Wolf.java) | 枚举 | 驯服、护主、群体反击、避让羊驼与捕猎 | [护主](../tests/phase6_smoke.rs#L2538)、[狼群](../tests/phase6_smoke.rs#L2629)、[驯服与跟随](../tests/phase6_smoke.rs#L14063)、[避让](../tests/phase6_smoke.rs#L14129)、[繁殖](../tests/phase6_smoke.rs#L14165)、[猎物筛选](../tests/phase6_smoke.rs#L14293)、[专服对照](../tests/phase6_smoke.rs#L14006) |
 | `cat` | [Cat](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/feline/Cat.java) | 枚举 | 驯服前后避人、捕猎、跟随、床边休息与赠礼 | [驯服与跟随](../tests/phase6_smoke.rs#L13713)、[繁殖](../tests/phase6_smoke.rs#L13802)、[扑击](../tests/phase6_smoke.rs#L13836)、[空闲与恐慌](../tests/phase6_smoke.rs#L13873)、[休息](../tests/phase6_smoke.rs#L13902)、[专服对照](../tests/phase6_smoke.rs#L13657) |
 | `ocelot` | [Ocelot](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/feline/Ocelot.java) | 通用 | 信任、避人、捕猎鸡与陆上幼龟、繁殖 | [信任](../tests/phase6_smoke.rs#L13449)、[扑击](../tests/phase6_smoke.rs#L13520)、[空闲](../tests/phase6_smoke.rs#L13550)、[水陆与姿态](../tests/phase6_smoke.rs#L13575)、[移除](../tests/phase6_smoke.rs#L13629)、[专服对照](../tests/phase6_smoke.rs#L13377) |
 | `parrot` | [Parrot](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/parrot/Parrot.java) | 通用 | 跟随、模仿、落肩与离肩 | 待核 |

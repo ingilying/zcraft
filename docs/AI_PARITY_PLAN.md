@@ -93,7 +93,7 @@
 
 ### A0 进度与复现
 
-- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：798 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 276 通过、124 近似、395 待办、3 无目标注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
+- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：798 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 295 通过、117 近似、383 待办、3 无目标注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
 - [x] 控制位。生成列 `flags` 记录每个注册目标的 `Goal.Flag` 集合：把注册表达式解析到 Paper 目标类，沿 `extends` 取最近一个在构造器中调用 `setFlags` 的类，并应用同一方法内后续对同一接收者的 `setFlags`，即 Guardian 对闲逛目标的改写。共解析 189 个目标类，41 个不占控制位。类名无法解析、重名或继承链不以 `Goal` 结尾时失败。
 - [x] Rust 侧对照。运行 `cargo test --lib goal_manifest_tracks_rust_registrations`（[测试](../src/entity/ai.rs#L3384)）：每个已建模的 Rust 注册必须有清单行认领，每个认领必须真实存在，`pass` 必须给出测试名，近似和通过行的控制位必须等于该物种在 Rust 中的声明。[mob_goal_flags](../src/entity/ai.rs#L848) 和 [target_goal_flags](../src/entity/ai.rs#L1119) 按物种取值，此项查出 14 行控制位与 Paper 不一致并已按 Paper 修正。
 - [ ] 清单仍缺触发与停止条件、其余构造参数、记忆读写和物种实际绑定测试。静态解析不处理字符串和注释中的括号。
@@ -339,6 +339,12 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 - [Cat.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/feline/Cat.java) 的 14 条行为与 2 条索敌注册已接入。[驯服与跟随](../tests/phase6_smoke.rs#L13713)检查近距离惊吓、避人、喂鱼消耗与事件 6、7、主人治疗、空手切换坐下和远距离传送。野猫每次吃鱼有三分之一概率驯服，成功后清除猎物并下达坐下指令。[繁殖](../tests/phase6_smoke.rs#L13802)检查幼猫继承主人。
 - [休息](../tests/phase6_smoke.rs#L13902)区分主人指令与实际坐姿，检查箱子上坐下、床上卧倒、睡眠陪伴的元数据 18、21、22 和起身。主世界全员睡满 100 刻跳到清晨时，陪睡的猫有 70% 概率尝试传送并按内置赠礼表掉落物品。另测[扑击与取消捕猎](../tests/phase6_smoke.rs#L13836)和[浮水、恐慌、漫步、注视](../tests/phase6_smoke.rs#L13873)。
 - [专服对照](../tests/phase6_smoke.rs#L13657)读取[固定场景](../tests/fixtures/ai/a6_cat.json)，核对 100 刻后野猫身边的兔子和陆上幼龟受伤、坐下的家猫保留主人与位置且旁边的兔子无伤。运行 `cargo test --locked --test phase6_smoke a6_cat`，设置 `ZCRAFT_PAPER_SERVER_JAR` 可重新采样。交互、跟随、休息和赠礼仅有 Rust 回归。未覆盖自定义时间线、随机分布、花色和项圈继承或真实客户端显示。
+
+### A6 第四批　狼
+
+- [Wolf.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/wolf/Wolf.java) 的 12 条行为和 8 条索敌注册均有回归。[护主与协助](../tests/phase6_smoke.rs#L2538)、[同主狼群反击](../tests/phase6_smoke.rs#L2629)优先于自主捕猎。野狼捕猎羊、兔子、狐狸及陆上幼龟。[驯服后](../tests/phase6_smoke.rs#L14293)清除猎物，仍会攻击骷髅系生物。
+- [驯服与跟随](../tests/phase6_smoke.rs#L14063)检查乞食、骨头驯服、坐下、喂食治疗、重载和远距离传送。未愤怒的野狼每根骨头有三分之一概率驯服，成功时生命值和上限升至 40。距主人至少 10 格开始跟随，2 格内停止，达到 12 格尝试安全传送。[近战反击](../tests/phase6_smoke.rs#L14269)与[环境伤害恐慌](../tests/phase6_smoke.rs#L14236)分开处理。另测[避开羊驼](../tests/phase6_smoke.rs#L14129)、[幼狼继承主人](../tests/phase6_smoke.rs#L14165)和[扑击](../tests/phase6_smoke.rs#L14199)。
+- [专服对照](../tests/phase6_smoke.rs#L14006)读取[固定场景](../tests/fixtures/ai/a6_wolf.json)，核对 100 刻后野狼身边的羊、骷髅和陆上幼龟受伤，坐下的家狼保持原位且身边的羊无伤。运行 `cargo test --locked --test phase6_smoke wolf`，设置 `ZCRAFT_PAPER_SERVER_JAR` 可重新采样。其余交互和目标切换仅做 Rust 回归。羊驼强度读取 `Strength`，缺省为 1，生成分布留到羊驼批次。未验证狼铠、项圈、甩水动画或真实客户端表现。
 
 ### A4–A10　逐族接入
 
