@@ -66,14 +66,26 @@ impl ServerLevel {
             Xoroshiro128PlusPlus::from_seed(self.level_data.seed ^ (self.current_tick as i64));
         let mut to_despawn: Vec<(String, EntityId)> = Vec::new();
 
-        for (ident, tf, mob, cure, villager, enderman) in self.entities.query_mut::<(
+        for (ident, tf, mob, cure, villager, enderman, cat, leash) in self.entities.query_mut::<(
             &EntityIdentity,
             &Transform,
             &mut MobCore,
             Option<&crate::entity::components::ZombieVillagerCuring>,
             Option<&crate::entity::VillagerState>,
             Option<&crate::entity::components::EndermanState>,
+            Option<&mut crate::entity::components::OcelotState>,
+            Option<&crate::entity::Leashable>,
         )>() {
+            if let Some(cat) = cat {
+                cat.ticks = cat.ticks.saturating_add(1);
+                if cat.ticks <= 2400
+                    || cat.trusting
+                    || cat.custom_name.is_some()
+                    || leash.is_some_and(|l| l.leashed_to.is_some())
+                {
+                    continue;
+                }
+            }
             let zv_protected = mob.mob_kind == MobKind::ZombieVillager
                 && (cure.is_some_and(|c| c.is_converting()) || villager.is_some_and(|v| v.xp > 0));
             let em_protected = mob.mob_kind == MobKind::Enderman

@@ -143,7 +143,7 @@ fn retains_target_in_sight_memory(
     }) else {
         return true;
     };
-    if kind == MobKind::Phantom || !active.goal.tracks_sight() {
+    if matches!(kind, MobKind::Phantom | crate::entity::ai::OCELOT) || !active.goal.tracks_sight() {
         return true;
     }
     if visible() {
@@ -490,6 +490,7 @@ fn panic_water(origin: BlockPos, mut water: impl FnMut(BlockPos) -> bool) -> Opt
 
 fn tempt_speed(kind: MobKind) -> f64 {
     match kind {
+        crate::entity::ai::OCELOT => 0.6,
         MobKind::Pig => 1.2,
         MobKind::Cow | crate::entity::ai::MOOSHROOM => 1.25,
         MobKind::Sheep => 1.1,
@@ -1863,7 +1864,13 @@ impl ServerLevel {
             .flatten();
         let rng = std::cell::RefCell::new(random);
         let nav_scratch = std::cell::RefCell::new(nav_eval);
-        let range: f64 = if kind.is_hostile() { 8. } else { 6. };
+        let range: f64 = if kind == crate::entity::ai::OCELOT {
+            10.
+        } else if kind.is_hostile() {
+            8.
+        } else {
+            6.
+        };
         let eye = inputs.eye;
         let mut idle = self
             .entities
@@ -1908,12 +1915,36 @@ impl ServerLevel {
             let evaluate = |def: &GoalDefinition<MobGoal>, running: bool| {
                 let goal = def.goal;
                 if let Some(slot) = goal.tempt_slot() {
-                    if inputs.has_target {
+                    if inputs.has_target && kind != crate::entity::ai::OCELOT {
                         return false;
                     }
                     if cooldown[slot].get() > 0 {
                         cooldown[slot].set(cooldown[slot].get() - 1);
                         return false;
+                    }
+                    if running
+                        && kind == crate::entity::ai::OCELOT
+                        && let Some(mut cat) = self
+                            .entities
+                            .get_comp_mut::<crate::entity::components::OcelotState>(id)
+                        && !cat.trusting
+                        && let Some((player, last)) = &mut cat.lure
+                    {
+                        let Some(now) = self.entity_transform(*player) else {
+                            return false;
+                        };
+                        if inputs.pos.distance_squared(now.position) < 36. {
+                            if last.position.distance_squared(now.position) > 0.1_f64.powi(2)
+                                || (now.yaw - last.yaw).abs() > 5.
+                                || (now.pitch - last.pitch).abs() > 5.
+                            {
+                                return false;
+                            }
+                        } else {
+                            last.position = now.position;
+                        }
+                        last.yaw = now.yaw;
+                        last.pitch = now.pitch;
                     }
                     let range = if goal == MobGoal::SulfurCubeTempt {
                         8.0
@@ -1929,6 +1960,15 @@ impl ServerLevel {
                             }
                         })
                     });
+                    if kind == crate::entity::ai::OCELOT
+                        && let Some(mut cat) = self
+                            .entities
+                            .get_comp_mut::<crate::entity::components::OcelotState>(id)
+                        && let Some((pid, _)) = target
+                        && (!running || cat.lure.is_none_or(|(old, _)| old != pid))
+                    {
+                        cat.lure = self.entity_transform(pid).map(|tf| (pid, tf));
+                    }
                     targets[slot].set(target);
                     return target.is_some();
                 }
@@ -2105,12 +2145,35 @@ impl ServerLevel {
                         goal.is_some()
                     }
                     MobGoal::AvoidEntity(species) => {
+                        if species == AvoidSpecies::Player
+                            && self
+                                .entities
+                                .get_comp::<crate::entity::components::OcelotState>(id)
+                                .is_some_and(|cat| cat.trusting)
+                        {
+                            return false;
+                        }
                         // AvoidEntityGoal checks visibility only on acquisition. Once
                         // started, the path owns MOVE until navigation is finished.
                         if running {
                             return look.escape.is_some() && self.active_block_goal(id).is_some();
                         }
                         let Some((target, threat)) = (match species {
+                            AvoidSpecies::Player => inputs.perception.nearest_threat(
+                                species,
+                                &self.entities,
+                                inputs.dim,
+                                Collider::for_mob(kind, baby).bounding_box(inputs.pos),
+                                inputs.pos,
+                                16.,
+                                |pid, p| {
+                                    BlockCollisionTable::global().clear_ray(
+                                        eye,
+                                        self.target_eye(pid, p),
+                                        |b| self.get_world_block_sync(inputs.dim, b),
+                                    )
+                                },
+                            ),
                             AvoidSpecies::Ocelot => inputs.avoid_ocelot,
                             AvoidSpecies::Cat => inputs.avoid_cat,
                             AvoidSpecies::Armadillo => inputs.avoid_armadillo,
@@ -2751,6 +2814,9 @@ impl ServerLevel {
                             && let Some(mut velocity) = self.entities.get_comp_mut::<Velocity>(id)
                         {
                             velocity.0 = leap_velocity(inputs.pos, target, velocity.0);
+                            if kind == crate::entity::ai::OCELOT {
+                                velocity.0.y = f64::from(0.3_f32);
+                            }
                         }
                     }
                     MobGoal::BreakDoor => {
@@ -4155,10 +4221,12 @@ impl ServerLevel {
                     continue;
                 };
                 nav.repath_cooldown = nav.repath_cooldown.saturating_sub(1);
-                if !uses_melee_attack_goal(core.mob_kind)
-                    || !core
-                        .goal_selector
-                        .is_running_in(mob_goal_definitions(core.mob_kind), MobGoal::MeleeChase)
+                if core.mob_kind != crate::entity::ai::OCELOT
+                    && (!uses_melee_attack_goal(core.mob_kind)
+                        || !core.goal_selector.is_running_in(
+                            mob_goal_definitions(core.mob_kind),
+                            MobGoal::MeleeChase,
+                        ))
                 {
                     core.attack_cooldown = core.attack_cooldown.saturating_sub(1);
                 }
@@ -4489,6 +4557,7 @@ impl ServerLevel {
             let angry_at = neutral.then(|| self.anger_target(mob_id)).flatten();
             let is_universally_angry = neutral && self.is_angry_at_all_players(mob_id);
             let can_target = match mob_kind {
+                crate::entity::ai::OCELOT => true,
                 MobKind::Giant => false,
                 MobKind::IronGolem | MobKind::Enderman => true,
                 _ if mob_kind.entity_type_name() == "minecraft:bee" => {
@@ -4801,7 +4870,12 @@ impl ServerLevel {
                                         |id, pos| {
                                             (class != TargetClass::BabyTurtle
                                                 || self.turtle_on_land(id, &dim_id, pos))
-                                                && eligible(id, pos, true, false)
+                                                && eligible(
+                                                    id,
+                                                    pos,
+                                                    mob_kind != crate::entity::ai::OCELOT,
+                                                    false,
+                                                )
                                         },
                                     ),
                                     TargetGoal::ResetUniversalAnger => unreachable!(),
@@ -5360,7 +5434,11 @@ impl ServerLevel {
                         );
                     }
                 } else if let Some((_, goal, sprinting)) = action_state.escape {
-                    nav_speed_modifier = avoid_speed(sprinting, 1.0, 1.2);
+                    nav_speed_modifier = if mob_kind == crate::entity::ai::OCELOT {
+                        avoid_speed(sprinting, 0.8, 1.33)
+                    } else {
+                        avoid_speed(sprinting, 1.0, 1.2)
+                    };
                     self.tick_block_path(
                         mob_handle,
                         goal,
@@ -5397,6 +5475,39 @@ impl ServerLevel {
                         nav.path_index = 0;
                         nav.direct_move = Some((hpos, speed_mult));
                         controls.look_control.set_look_at_default(target_eye);
+                    }
+                } else if mob_kind == crate::entity::ai::OCELOT
+                    && combat_goal == Some(MobGoal::MeleeChase)
+                    && let Some((target_id, target_pos)) = nearest
+                {
+                    let target_eye = self.target_eye(target_id, target_pos);
+                    if let Some(mut controls) = self.entities.get_comp_mut::<MobControls>(mob_id) {
+                        controls.look_control.set_look_at(target_eye, 30., 30.);
+                    }
+                    let dist = mob_pos.distance_squared(target_pos);
+                    let reach = (collider.half_width * 4.).powi(2);
+                    nav_speed_modifier = if dist > reach && dist < 16. {
+                        1.33
+                    } else if dist < 225. {
+                        0.6
+                    } else {
+                        0.8
+                    };
+                    self.tick_block_path(
+                        mob_handle,
+                        target_pos.block_pos(),
+                        &dim_id,
+                        dim_cache.for_dim(&dim_id),
+                        nav_eval,
+                        full_ai,
+                        0,
+                    );
+                    if let Some(mut core) = self.entities.get_comp_mut::<MobCore>(mob_id) {
+                        core.attack_cooldown = core.attack_cooldown.saturating_sub(1);
+                        if dist <= reach && core.attack_cooldown == 0 {
+                            core.attack_cooldown = 20;
+                            melee_attacks.push((mob_id, target_id, mob_kind.attack_damage()));
+                        }
                     }
                 } else if combat_goal.is_some()
                     && let Some((target_id, target_pos)) = nearest
@@ -5964,12 +6075,14 @@ impl ServerLevel {
                     .then_some(action_state.stroll)
                     .flatten();
                     if let Some(goal) = stroll_goal {
-                        nav_speed_modifier = if mob_kind == MobKind::Creeper || mob_kind.is_spider()
-                        {
-                            0.8
-                        } else {
-                            1.0
-                        };
+                        nav_speed_modifier =
+                            if matches!(mob_kind, MobKind::Creeper | crate::entity::ai::OCELOT)
+                                || mob_kind.is_spider()
+                            {
+                                0.8
+                            } else {
+                                1.0
+                            };
                         let mut issue_stroll_path = false;
                         if let Some(idle) = self
                             .entities
@@ -6141,6 +6254,8 @@ impl ServerLevel {
                             Some(MobGoal::TemptFood | MobGoal::TemptStick)
                         ) {
                             tempt_speed(mob_kind)
+                        } else if mob_kind == crate::entity::ai::OCELOT {
+                            0.8
                         } else {
                             1.
                         };
@@ -6662,7 +6777,9 @@ impl ServerLevel {
                 } else {
                     0
                 };
-                let aggressive = if mob_kind.is_zombie_family() {
+                let aggressive = if mob_kind == crate::entity::ai::OCELOT {
+                    false
+                } else if mob_kind.is_zombie_family() {
                     matches!(
                         combat_goal,
                         Some(MobGoal::SpearUse | MobGoal::DrownedTridentAttack)
@@ -6744,6 +6861,22 @@ impl ServerLevel {
                     &mut metadata_broadcasts,
                     &mut brain_side_effects,
                 );
+            }
+            if mob_kind == crate::entity::ai::OCELOT
+                && let Some((cat,controls))=self.entities.query_handle_mut::<(&mut crate::entity::components::OcelotState,&MobControls)>(mob_handle)
+            {
+                use crate::protocol::entity_data::{DATA_POSE,POSE_CROUCHING,POSE_STANDING,shared_flags};
+                let movement = &controls.move_control;
+                let crouching=movement.has_wanted() && movement.speed_modifier==0.6;
+                let sprinting=movement.has_wanted() && movement.speed_modifier==1.33;
+                if (cat.crouching,cat.sprinting)!=(crouching,sprinting) {
+                    cat.crouching=crouching;
+                    cat.sprinting=sprinting;
+                    metadata_broadcasts.push((dim_id.clone(),mob_id,vec![
+                        (DATA_POSE, EntityDataValue::Pose(if crouching {POSE_CROUCHING} else {POSE_STANDING})),
+                        (DATA_SHARED_FLAGS,EntityDataValue::Byte(shared_flags(was_burning,false,sprinting)))
+                    ]));
+                }
             }
             // Stage 6: Controls in Paper order — moveControl -> lookControl -> jumpControl.
             let cache = dim_cache.for_dim(&dim_id);
@@ -8932,6 +9065,7 @@ impl ServerLevel {
             let angry_at = neutral.then(|| self.anger_target(mob_id)).flatten();
             let is_universally_angry = neutral && self.is_angry_at_all_players(mob_id);
             let can_target = match mob_kind {
+                crate::entity::ai::OCELOT => true,
                 MobKind::IronGolem => true,
                 _ if mob_kind.entity_type_name() == "minecraft:bee" => {
                     angry_at.is_some()
@@ -9307,7 +9441,12 @@ impl ServerLevel {
                                     |id, pos| {
                                         (class != TargetClass::BabyTurtle
                                             || self.turtle_on_land(id, &dim_id, pos))
-                                            && eligible(id, pos, true, false)
+                                            && eligible(
+                                                id,
+                                                pos,
+                                                mob_kind != crate::entity::ai::OCELOT,
+                                                false,
+                                            )
                                     },
                                 ),
                                 TargetGoal::ResetUniversalAnger => unreachable!(),
@@ -11988,7 +12127,12 @@ fn stroll_ground(
         }
         return random_ground(cache, query, rng, 10, 7, false);
     }
-    let land = rng.next_f32() >= 0.001;
+    let land = rng.next_f32()
+        >= if query.kind == crate::entity::ai::OCELOT {
+            1.0000001e-5
+        } else {
+            0.001
+        };
     random_ground(cache, query, rng, 10, 7, land)
 }
 

@@ -1810,6 +1810,76 @@ impl ServerLevel {
             return;
         }
 
+        if mob_kind == crate::entity::ai::OCELOT && mob_kind.tempt_item_names().contains(&item_name)
+        {
+            if !matches!(hand, 0 | 1)
+                || !self.can_act(entity_id)
+                || !self.in_interaction_range(entity_id, target_id)
+                || self.with_player(entity_id, |p| {
+                    super::systems::cooldown::is_item_on_cooldown(p, p.inventory.get(held_slot))
+                }) != Some(false)
+            {
+                return;
+            }
+            // A trusting ocelot is still a wild animal. No owner or sitting command is assigned.
+            if self.mob_is_goal_running(target_id, crate::entity::ai::MobGoal::TemptFood)
+                && self
+                    .entity_position(entity_id)
+                    .is_some_and(|p| p.distance_squared(target_pos) < 9.)
+                && let Some(cat) = self
+                    .entities
+                    .query_one_mut::<&mut crate::entity::components::OcelotState>(target_id)
+                && !cat.trusting
+            {
+                let success = self
+                    .target_random
+                    .get_or_insert_with(|| {
+                        crate::world::noise::LegacyRandomSource::new(self.level_data.seed)
+                    })
+                    .next_u32_bounded(3)
+                    == 0;
+                cat.trusting = success;
+                self.consume_held_item(entity_id, held_slot);
+                if success
+                    && let Ok(body) = encode_set_entity_data(
+                        target_id,
+                        &[(
+                            crate::protocol::entity_data::DATA_OCELOT_TRUSTING,
+                            EntityDataValue::Boolean(true),
+                        )],
+                    )
+                {
+                    self.broadcast_to_observers(
+                        &target_dim,
+                        target_id,
+                        false,
+                        OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
+                    );
+                }
+                self.broadcast_to_observers(
+                    &target_dim,
+                    target_id,
+                    false,
+                    OutboundPacket::new(
+                        ids::PLAY_CB_ENTITY_EVENT,
+                        crate::protocol::packets::encode_entity_event(
+                            target_id,
+                            if success { 41 } else { 40 },
+                        ),
+                    ),
+                );
+                return;
+            }
+            if is_baby && let Some(age) = self.entities.query_one_mut::<&mut Ageable>(target_id) {
+                if !age.age_locked && age.age_ticks < 0 {
+                    let seconds = (age.age_ticks.saturating_neg() / 20) / 10;
+                    age.age_ticks += seconds * 20;
+                    self.consume_held_item(entity_id, held_slot);
+                }
+                return;
+            }
+        }
+
         // 1b. Taming Wolf with bone / Cat with raw fish.
         if (mob_kind == MobKind::Wolf && item_name == "minecraft:bone")
             || (mob_kind == MobKind::Cat
@@ -1981,6 +2051,7 @@ impl ServerLevel {
                 mob_kind,
                 MobKind::Cow
                     | crate::entity::ai::MOOSHROOM
+                    | crate::entity::ai::OCELOT
                     | MobKind::Sheep
                     | MobKind::Pig
                     | MobKind::Chicken

@@ -533,6 +533,19 @@ impl Perception {
         mut eligible: impl FnMut(EntityId, Vec3) -> bool,
     ) -> Option<(EntityId, Vec3)> {
         let grid = match species {
+            AvoidSpecies::Player => {
+                return self.players.get(dimension)?.nearest_attackable_player(
+                    crate::entity::ai::OCELOT,
+                    origin,
+                    origin,
+                    max_dist,
+                    |id, pos, _| {
+                        pos.y < mob_box.max_y + 3.
+                            && pos.y + 1.8 > mob_box.min_y - 3.
+                            && eligible(id, pos)
+                    },
+                );
+            }
             AvoidSpecies::Ocelot => &self.ocelots_grid,
             AvoidSpecies::Cat => &self.cats_grid,
             AvoidSpecies::Armadillo => &self.armadillos,
@@ -601,6 +614,7 @@ impl Perception {
     ) -> Option<(EntityId, Vec3)> {
         let grid = match class {
             TargetClass::Villager => &self.villagers_grid,
+            TargetClass::Chicken => &self.farm_animals,
             TargetClass::BabyTurtle => &self.turtles,
             TargetClass::IronGolem => &self.golems_grid,
             TargetClass::Axolotl => &self.axolotls_grid,
@@ -638,6 +652,10 @@ impl Perception {
                     };
                     if ident.dimension != dimension
                         || living.dead
+                        || (class == TargetClass::Chicken
+                            && !entities
+                                .get_comp::<MobCore>(ident.id)
+                                .is_some_and(|m| m.mob_kind == MobKind::Chicken))
                         || !search_box.intersects(&collider.bounding_box(tf.position))
                     {
                         continue;

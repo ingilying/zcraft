@@ -107,7 +107,7 @@ impl ServerLevel {
             let current_tick = self.current_tick;
             let mut chunk_cache = super::world_sim::DimChunkCache::new(dimensions, fallback_chunks);
 
-            for (ident, act, tf, col, living, player_opt, mob_opt, effects) in
+            for (ident, act, tf, col, living, player_opt, mob_opt, effects, cat) in
                 self.entities.query_mut::<(
                     &EntityIdentity,
                     &ActivationState,
@@ -117,6 +117,7 @@ impl ServerLevel {
                     Option<&PlayerState>,
                     Option<&MobCore>,
                     Option<&super::effects::MobMotionEffects>,
+                    Option<&crate::entity::components::OcelotState>,
                 )>()
             {
                 if living.dead
@@ -356,7 +357,13 @@ impl ServerLevel {
                     entries.push((
                         DATA_SHARED_FLAGS,
                         EntityDataValue::Byte(player_opt.map_or_else(
-                            || shared_flags(now_on_fire, sneaking, sprinting),
+                            || {
+                                shared_flags(
+                                    now_on_fire,
+                                    sneaking,
+                                    sprinting || cat.is_some_and(|c| c.sprinting),
+                                )
+                            },
                             |p| p.shared_flags(now_on_fire),
                         )),
                     ));

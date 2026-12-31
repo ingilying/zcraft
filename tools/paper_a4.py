@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -22,6 +22,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
             raise RuntimeError("Unloaded A4 probe chunk")
     animals = ["cow", "mooshroom", "sheep", "pig", "chicken"]
     console.command("fill 0 79 -16 47 79 31 dirt")
+    if ocelot:
+        return ocelot_scene(console)
     if bat:
         return bat_scene(console)
     if witch:
@@ -533,6 +535,31 @@ def endermite_scene(console):
     return frames
 
 
+def ocelot_scene(console):
+    console.command(
+        'summon ocelot 4.5 80 4.5 {Trusting:1b,PersistenceRequired:1b,Tags:["hunter"]}',
+        'summon chicken 5.5 80 4.5 {NoAI:1b,Tags:["prey"]}',
+        'summon ocelot 28.5 80 4.5 {PersistenceRequired:1b,Tags:["wild"]}',
+        'summon turtle 29.5 80 4.5 {Age:-24000,NoAI:1b,Tags:["hatchling"]}',
+        'summon ocelot 8.5 80 26.5 {Trusting:1b,InLove:600,Tags:["mother"]}',
+        'summon ocelot 9.5 80 26.5 {Trusting:1b,InLove:600,Tags:["father"]}',
+    )
+    def value(tag, key):
+        raw = console.command(f"data get entity @e[tag={tag},limit=1] {key}")
+        match = re.search(r"entity data: ([-.0-9]+)", raw)
+        if not match:
+            raise RuntimeError(raw)
+        return float(match.group(1))
+
+    frame = {"trusted": int(value("hunter", "Trusting")), "wild": int(value("wild", "Trusting"))}
+    console.step(100)
+    for key, tag, health in (("chicken", "prey", 4), ("turtle", "hatchling", 30)):
+        raw = console.command(f"execute unless entity @e[tag={tag}] run say GONE")
+        frame[key] = "[Server] GONE" in raw or value(tag, "Health") < health
+    frame["bred"] = value("mother", "Age") > 0 and value("father", "Age") > 0
+    return [frame]
+
+
 def bat_scene(console):
     console.command(
         "fill 3 83 3 13 83 5 stone",
@@ -994,4 +1021,5 @@ if __name__ == "__main__":
                 "--phantom" in sys.argv[2:],
                 "--witch" in sys.argv[2:],
                 "--bat" in sys.argv[2:],
+                "--ocelot" in sys.argv[2:],
             ), indent=2))

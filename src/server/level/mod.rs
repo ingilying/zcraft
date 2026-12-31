@@ -2015,6 +2015,30 @@ impl ServerLevel {
             ));
         }
         let mut mob_metadata = Vec::new();
+        if mob_opt.is_some_and(|m| m.mob_kind == crate::entity::ai::OCELOT)
+            && let Some(cat) = self
+                .entities
+                .get_comp::<crate::entity::components::OcelotState>(target_id)
+        {
+            use crate::protocol::entity_data::{
+                DATA_OCELOT_TRUSTING, DATA_POSE, DATA_SHARED_FLAGS, EntityDataValue,
+                POSE_CROUCHING, shared_flags,
+            };
+            mob_metadata.push((DATA_OCELOT_TRUSTING, EntityDataValue::Boolean(cat.trusting)));
+            if cat.crouching {
+                mob_metadata.push((DATA_POSE, EntityDataValue::Pose(POSE_CROUCHING)));
+            }
+            if cat.sprinting {
+                let fire = self
+                    .entities
+                    .living(target_id)
+                    .is_some_and(|l| l.fire_ticks > 0);
+                mob_metadata.push((
+                    DATA_SHARED_FLAGS,
+                    EntityDataValue::Byte(shared_flags(fire, false, true)),
+                ));
+            }
+        }
         if mob_opt.is_some_and(|m| m.mob_kind == MobKind::Bat)
             && let Some(bat) = self
                 .entities

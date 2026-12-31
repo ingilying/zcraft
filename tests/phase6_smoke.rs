@@ -13368,3 +13368,287 @@ async fn a6_bat_returns_to_roost_and_syncs_late_observers() {
             })
     }));
 }
+
+fn ocelot() -> MobKind {
+    MobKind::by_name("minecraft:ocelot").unwrap()
+}
+
+#[tokio::test]
+async fn a6_ocelot_matches_dedicated_paper() {
+    use zcraft::nbt::NbtTag;
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a6_ocelot.json"), &["--ocelot"]);
+    let expected = &frames[0];
+    let (mut level, _rx) = a4_scene().await;
+    let [hunter, wild, mother, father] = [(4.5, 4.5), (28.5, 4.5), (8.5, 26.5), (9.5, 26.5)]
+        .map(|(x, z)| level.spawn_mob(ocelot(), Vec3::new(x, 80., z)).unwrap());
+    for id in [hunter, mother, father] {
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        tag.insert("Trusting", NbtTag::Byte(1));
+        if id != hunter {
+            tag.insert("InLove", NbtTag::Int(600));
+        }
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+    }
+    let chick = level
+        .spawn_mob(MobKind::Chicken, Vec3::new(5.5, 80., 4.5))
+        .unwrap();
+    let turtle = level
+        .spawn_baby_mob(
+            zcraft::world::DIM_OVERWORLD,
+            MobKind::by_name("minecraft:turtle").unwrap(),
+            Vec3::new(29.5, 80., 4.5),
+        )
+        .unwrap();
+    level.set_mob_no_ai(chick, true);
+    level.set_mob_no_ai(turtle, true);
+    for (id, key) in [(hunter, "trusted"), (wild, "wild")] {
+        assert_eq!(
+            expected[key],
+            level
+                .entity_to_nbt(id)
+                .unwrap()
+                .get_byte("Trusting")
+                .unwrap()
+        );
+    }
+    for _ in 0..100 {
+        level.tick().await;
+    }
+    for (id, key, hp) in [(chick, "chicken", 4.), (turtle, "turtle", 30.)] {
+        assert_eq!(
+            expected[key],
+            level.entity_health(id).is_none_or(|h| h < hp),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        expected["bred"],
+        [mother, father].iter().all(|&id| level
+            .entity_to_nbt(id)
+            .unwrap()
+            .get_int("Age")
+            .is_some_and(|v| v > 0))
+    );
+    let children: Vec<_> = level
+        .find_mobs_by_kind(ocelot())
+        .into_iter()
+        .filter(|&id| level.mob_is_baby(id) == Some(true))
+        .collect();
+    assert_eq!(children.len(), 1);
+    assert_eq!(
+        level
+            .entity_to_nbt(children[0])
+            .unwrap()
+            .get_byte("Trusting"),
+        Some(0)
+    );
+}
+
+#[tokio::test]
+async fn a6_ocelot_trust() {
+    use zcraft::entity::ai::AvoidSpecies;
+    use zcraft::protocol::entity_data::{
+        DATA_OCELOT_TRUSTING, EntityDataValue, decode_set_entity_data,
+    };
+    let (mut level, h, mut rx) = a4_scene_handle().await;
+    let player = Vec3::new(6.5, 80., 8.5);
+    level.set_entity_transform(1, player, Some(0.), Some(0.), true);
+    level
+        .with_player_mut(1, |p| {
+            p.game_mode = GameMode::Survival;
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:cod", 64).unwrap());
+        })
+        .unwrap();
+    let cat = level.spawn_mob(ocelot(), Vec3::new(8.5, 80., 8.5)).unwrap();
+    tick_until_goal(&mut level, cat, MobGoal::TemptFood).await;
+    let avoid = MobGoal::AvoidEntity(AvoidSpecies::Player);
+    assert!(!level.mob_is_goal_running(cat, avoid));
+    level.set_entity_transform(1, player, Some(6.), None, true);
+    tick_until_goal(&mut level, cat, avoid).await;
+    assert!(!level.mob_is_goal_running(cat, MobGoal::TemptFood));
+    level.remove_entity(cat);
+    let cat = level.spawn_mob(ocelot(), Vec3::new(8.5, 80., 8.5)).unwrap();
+    tick_until_goal(&mut level, cat, MobGoal::TemptFood).await;
+    drain(&mut rx);
+    for _ in 0..40 {
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: cat,
+            hand: 0,
+        });
+        level.tick().await;
+        if level.entity_to_nbt(cat).unwrap().get_byte("Trusting") == Some(1) {
+            break;
+        }
+    }
+    let tag = level.entity_to_nbt(cat).unwrap();
+    assert_eq!(tag.get_byte("Trusting"), Some(1));
+    assert_eq!(tag.get_int("InLove"), None);
+    assert!(level.with_player(1, |p| p.inventory.get(36).count).unwrap() < 64);
+    let packets = drain(&mut rx);
+    assert!(packets.iter().any(|p| p.id == ids::PLAY_CB_SET_ENTITY_DATA
+        && decode_set_entity_data(&p.body).is_ok_and(|(id, data)| id == cat
+            && data.contains(&(DATA_OCELOT_TRUSTING, EntityDataValue::Boolean(true))))));
+    assert!(packets.iter().any(|p| p.id == ids::PLAY_CB_ENTITY_EVENT
+        && p.body == zcraft::protocol::packets::encode_entity_event(cat, 41)));
+    level.remove_entity(cat);
+    assert!(level.spawn_entity_from_nbt(cat, &tag));
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:salmon", 2).unwrap())
+        })
+        .unwrap();
+    tick_until_goal(&mut level, cat, MobGoal::TemptFood).await;
+    level.set_entity_transform(1, Vec3::new(6., 80., 8.5), Some(90.), None, true);
+    for _ in 0..6 {
+        level.tick().await;
+    }
+    assert!(level.mob_is_goal_running(cat, MobGoal::TemptFood));
+    level
+        .with_player_mut(1, |p| p.inventory.set(36, ItemStack::empty()))
+        .unwrap();
+    for _ in 0..60 {
+        level.tick().await;
+        assert!(!level.mob_is_goal_running(cat, avoid));
+    }
+}
+
+#[tokio::test]
+async fn a6_ocelot_prey() {
+    let (mut level, _rx) = a4_scene().await;
+    let cat = level.spawn_mob(ocelot(), Vec3::new(8.5, 80., 8.5)).unwrap();
+    let turtle = MobKind::by_name("turtle").unwrap();
+    for (kind, x) in [(MobKind::Cow, 7.5), (turtle, 9.5)] {
+        let prey = level.spawn_mob(kind, Vec3::new(x, 80., 8.5)).unwrap();
+        level.set_mob_no_ai(prey, true);
+    }
+    level.remove_mob_goal(cat, MobGoal::RandomStroll);
+    for _ in 0..80 {
+        level.tick().await;
+        assert_eq!(level.mob_target(cat), Some(None));
+    }
+    let chicken = level
+        .spawn_mob(MobKind::Chicken, Vec3::new(11.5, 80., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(chicken, true);
+    level.remove_mob_goal(cat, MobGoal::MeleeChase);
+    tick_until_target(&mut level, cat, chicken).await;
+    for _ in 0..100 {
+        if level.mob_is_goal_running(cat, MobGoal::LeapAtTarget) {
+            break;
+        }
+        level.tick().await;
+    }
+    assert!(level.mob_is_goal_running(cat, MobGoal::LeapAtTarget));
+    assert!((level.entity_position(cat).unwrap().y - 80.3).abs() < 1e-5);
+}
+
+#[tokio::test]
+async fn a6_ocelot_idle() {
+    let (mut level, _rx) = a4_scene().await;
+    let cat = level.spawn_mob(ocelot(), Vec3::new(8.5, 80., 8.5)).unwrap();
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    let pos = BlockPos::new(8, 80, 8);
+    level.set_world_block(pos, water).await;
+    tick_until_goal(&mut level, cat, MobGoal::Float).await;
+    level.set_world_block(pos, 0).await;
+    for goal in [MobGoal::LookAtPlayer, MobGoal::RandomStroll] {
+        for _ in 0..1000 {
+            let mut near = level.entity_position(cat).unwrap();
+            near.x += 8.;
+            level.set_entity_transform(1, near, None, None, true);
+            level.tick().await;
+            if level.mob_is_goal_running(cat, goal) {
+                break;
+            }
+        }
+        assert!(level.mob_is_goal_running(cat, goal), "{goal:?}");
+    }
+}
+
+#[tokio::test]
+async fn a6_ocelot_hunts_on_land_and_changes_gait() {
+    use zcraft::protocol::entity_data::{
+        DATA_POSE, DATA_SHARED_FLAGS, EntityDataValue, FLAG_SPRINTING, POSE_CROUCHING,
+        decode_set_entity_data,
+    };
+    let (mut level, mut rx) = a4_scene().await;
+    let cat = level.spawn_mob(ocelot(), Vec3::new(8.5, 80., 8.5)).unwrap();
+    level.remove_mob_goal(cat, MobGoal::RandomStroll);
+    level.remove_mob_goal(cat, MobGoal::LeapAtTarget);
+    let turtle = level
+        .spawn_baby_mob(
+            zcraft::world::DIM_OVERWORLD,
+            MobKind::by_name("turtle").unwrap(),
+            Vec3::new(14.5, 80., 8.5),
+        )
+        .unwrap();
+    level.set_mob_no_ai(turtle, true);
+    let pool = BlockPos::new(14, 80, 8);
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    level.set_world_block(pool, water).await;
+    for _ in 0..80 {
+        level.tick().await;
+        assert_eq!(level.mob_target(cat), Some(None));
+    }
+    level.set_entity_transform(turtle, Vec3::new(8.5, 80., 1.5), None, None, true);
+    drain(&mut rx);
+    tick_until_target(&mut level, cat, turtle).await;
+    for _ in 0..120 {
+        level.tick().await;
+        if level.entity_health(turtle).unwrap() < 30. {
+            break;
+        }
+    }
+    assert_eq!(level.entity_health(turtle), Some(27.));
+    let mut crouched = false;
+    let mut sprinted = false;
+    for packet in drain(&mut rx) {
+        if packet.id == ids::PLAY_CB_SET_ENTITY_DATA
+            && let Ok((id, data)) = decode_set_entity_data(&packet.body)
+            && id == cat
+        {
+            crouched |= data.contains(&(DATA_POSE, EntityDataValue::Pose(POSE_CROUCHING)));
+            sprinted |= data.contains(&(DATA_SHARED_FLAGS, EntityDataValue::Byte(FLAG_SPRINTING)));
+        }
+    }
+    assert!(
+        crouched && sprinted,
+        "crouched={crouched} sprinted={sprinted}"
+    );
+}
+
+#[tokio::test]
+async fn a6_ocelot_despawn_respects_trust_and_age() {
+    let (mut level, _rx) = zombie_scene("Observer").await;
+    let [wild, trusting, named] =
+        [200., 201., 202.].map(|x| level.spawn_mob(ocelot(), Vec3::new(x, -48., 4.5)).unwrap());
+    for (id, key, value) in [
+        (trusting, "Trusting", zcraft::nbt::NbtTag::Byte(1)),
+        (
+            named,
+            "CustomName",
+            zcraft::nbt::NbtTag::String("Forest".into()),
+        ),
+    ] {
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        tag.insert(key, value);
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+    }
+    for _ in 0..2400 {
+        level.tick_despawn_sphere();
+    }
+    assert!(level.has_entity(wild));
+    level.tick_despawn_sphere();
+    assert!(!level.has_entity(wild));
+    assert!(level.has_entity(trusting));
+    assert!(level.has_entity(named));
+}

@@ -349,6 +349,16 @@ pub fn entity_blocks_building(
     }
 }
 
+#[derive(Default)]
+pub(crate) struct OcelotState {
+    pub trusting: bool,
+    pub ticks: u32,
+    pub crouching: bool,
+    pub sprinting: bool,
+    pub custom_name: Option<Box<crate::nbt::NbtTag>>,
+    pub lure: Option<(EntityId, Transform)>,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BatState {
     pub flags: u8,
@@ -1237,6 +1247,7 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
             | MobKind::ZombieVillager
             | MobKind::Wolf
             | MobKind::Cat
+            | super::ai::OCELOT
             | MobKind::Zombie
             | super::ai::HUSK
             | MobKind::Drowned
@@ -1266,6 +1277,7 @@ pub const fn mob_has_leashable(kind: MobKind) -> bool {
             | MobKind::Chicken
             | MobKind::Wolf
             | MobKind::Cat
+            | super::ai::OCELOT
             | MobKind::IronGolem
     )
 }
@@ -1351,6 +1363,9 @@ pub fn build_mob_entity(
     }
     if mob_kind == MobKind::Enderman {
         builder.add(EndermanState::default());
+    }
+    if mob_kind == super::ai::OCELOT {
+        builder.add(OcelotState::default());
     }
     if mob_kind == MobKind::Bat {
         builder.add(BatState {

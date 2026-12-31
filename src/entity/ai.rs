@@ -514,6 +514,7 @@ impl MobKind {
 
     pub fn move_speed(self) -> f64 {
         match self {
+            OCELOT => 0.3,
             CAVE_SPIDER => 0.16,
             BOGGED | STRAY | PARCHED | HUSK => 0.14,
             SILVERFISH => 0.13,
@@ -826,7 +827,7 @@ impl MobKind {
                 "minecraft:pitcher_pod",
             ],
             Self::Wolf => &["minecraft:beef", "minecraft:porkchop", "minecraft:mutton"],
-            Self::Cat => &["minecraft:cod", "minecraft:salmon"],
+            Self::Cat | OCELOT => &["minecraft:cod", "minecraft:salmon"],
             _ => &[],
         }
     }
@@ -835,6 +836,7 @@ impl MobKind {
 /// Candidate species for independent AvoidEntityGoal registrations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AvoidSpecies {
+    Player,
     Armadillo,
     Wolf,
     Ocelot,
@@ -1106,7 +1108,12 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
         ) => 1,
         ("minecraft:pig", MobGoal::FollowParent) => 5,
         // Witch.registerGoals:68 FloatGoal at 1, :71/:72 LookAt/RandomLookAround at 3.
-        ("minecraft:witch", MobGoal::Float) => 1,
+        ("minecraft:witch" | "minecraft:ocelot", MobGoal::Float) => 1,
+        ("minecraft:ocelot", MobGoal::AvoidEntity(AvoidSpecies::Player)) => 4,
+        ("minecraft:ocelot", MobGoal::LeapAtTarget) => 7,
+        ("minecraft:ocelot", MobGoal::MeleeChase) => 8,
+        ("minecraft:ocelot", MobGoal::Breed) => 9,
+        ("minecraft:ocelot", MobGoal::LookAtPlayer) => 11,
         ("minecraft:witch", MobGoal::LookAtPlayer | MobGoal::RandomLookAround) => 3,
         // Squid.registerGoals:60 `SquidRandomMovementGoal` at 0.
         ("minecraft:glow_squid" | "minecraft:squid", MobGoal::RandomStroll) => 0,
@@ -1248,6 +1255,7 @@ pub(crate) const fn default_target_goal_priority(goal: TargetGoal) -> u8 {
 }
 
 /// Generated species that need their own target table.
+pub(crate) const OCELOT: MobKind = generic_kind("minecraft:ocelot");
 pub(crate) const MOOSHROOM: MobKind = generic_kind("minecraft:mooshroom");
 pub(crate) const ARMADILLO: MobKind = generic_kind("minecraft:armadillo");
 pub(crate) const CAVE_SPIDER: MobKind = generic_kind("minecraft:cave_spider");
@@ -1266,6 +1274,7 @@ const POLAR_BEAR: MobKind = generic_kind("minecraft:polar_bear");
 /// Registration priority of target `goal` on `kind`, per the Paper `addGoal` priority.
 pub(crate) const fn target_goal_priority(kind: MobKind, goal: TargetGoal) -> u8 {
     match (kind, goal) {
+        (OCELOT, TargetGoal::Nearest(_)) => 1,
         (
             MobKind::Zombie | MobKind::ZombieVillager | HUSK | MobKind::Drowned,
             TargetGoal::Nearest(TargetClass::BabyTurtle),
@@ -1342,6 +1351,7 @@ pub(crate) const fn target_goal_flags(kind: MobKind, goal: TargetGoal) -> u8 {
 /// in registration order, and the incumbent keeps TARGET while it is valid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetClass {
+    Chicken,
     BabyTurtle,
     Axolotl,
     Endermite,
@@ -1445,6 +1455,10 @@ impl TargetGoal {
             EndermanLookForPlayer.register(MobKind::Enderman);
         const ENDERMAN_MITE: GoalDefinition<TargetGoal> =
             Nearest(Endermite).register(MobKind::Enderman);
+        const OCELOT_TABLE: [GoalDefinition<TargetGoal>; 2] = TargetGoal::with_slots([
+            Nearest(Chicken).register(OCELOT),
+            Nearest(BabyTurtle).register(OCELOT),
+        ]);
         const ENDERMAN_RESET_ANGER: GoalDefinition<TargetGoal> =
             ResetUniversalAnger.register(MobKind::Enderman);
         const GOLEM_RESET_ANGER: GoalDefinition<TargetGoal> =
@@ -1532,6 +1546,7 @@ impl TargetGoal {
             TargetGoal::with_slots([PLAYER]);
 
         match kind {
+            OCELOT => &OCELOT_TABLE,
             MobKind::Giant => &[],
             MobKind::Generic(_) if kind.entity_type_name() == "minecraft:ender_dragon" => &[],
             MobKind::Creeper => &CREEPER_TABLE,
@@ -1812,6 +1827,16 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
     match kind {
         MobKind::Giant => &[],
         MobKind::Generic(_) if kind.entity_type_name() == "minecraft:ender_dragon" => &[],
+        OCELOT => &[
+            MobGoal::Float,
+            MobGoal::TemptFood,
+            MobGoal::LeapAtTarget,
+            MobGoal::MeleeChase,
+            MobGoal::Breed,
+            MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::AvoidEntity(AvoidSpecies::Player),
+        ],
         MOOSHROOM => goals_for_mob(MobKind::Cow),
         MobKind::Spider | CAVE_SPIDER => &[
             MobGoal::Float,
@@ -3612,6 +3637,7 @@ mod tests {
             MobGoal::AvoidEntity(AvoidSpecies::Ocelot) => "AvoidOcelot",
             MobGoal::AvoidEntity(AvoidSpecies::Cat) => "AvoidCat",
             MobGoal::AvoidEntity(AvoidSpecies::Armadillo) => "AvoidArmadillo",
+            MobGoal::AvoidEntity(AvoidSpecies::Player) => "AvoidPlayer",
             MobGoal::AvoidEntity(AvoidSpecies::Wolf) => "AvoidWolf",
             MobGoal::MeleeChase => "MeleeChase",
             MobGoal::RangedBow => "RangedBow",
@@ -3663,6 +3689,7 @@ mod tests {
             MobGoal::FollowOwner,
             MobGoal::AvoidEntity(AvoidSpecies::Ocelot),
             MobGoal::AvoidEntity(AvoidSpecies::Cat),
+            MobGoal::AvoidEntity(AvoidSpecies::Player),
             MobGoal::AvoidEntity(AvoidSpecies::Wolf),
             MobGoal::MeleeChase,
             MobGoal::RangedBow,
@@ -3686,6 +3713,7 @@ mod tests {
             TargetGoal::Nearest(TargetClass::Villager),
             TargetGoal::Nearest(TargetClass::IronGolem),
             TargetGoal::Nearest(TargetClass::Axolotl),
+            TargetGoal::Nearest(TargetClass::Chicken),
             TargetGoal::Nearest(TargetClass::Endermite),
             TargetGoal::Nearest(TargetClass::Piglin),
             TargetGoal::Nearest(TargetClass::Hostile),
@@ -3727,6 +3755,7 @@ mod tests {
             TargetGoal::Nearest(TargetClass::Villager) => "NearestVillager",
             TargetGoal::Nearest(TargetClass::IronGolem) => "NearestIronGolem",
             TargetGoal::Nearest(TargetClass::Axolotl) => "NearestAxolotl",
+            TargetGoal::Nearest(TargetClass::Chicken) => "NearestChicken",
             TargetGoal::Nearest(TargetClass::Endermite) => "NearestEndermite",
             TargetGoal::Nearest(TargetClass::Piglin) => "NearestPiglin",
             TargetGoal::Nearest(TargetClass::Hostile) => "NearestHostile",
@@ -3841,7 +3870,7 @@ mod tests {
             let id = row.split('\t').next().unwrap();
             let kind = MobKind::by_name(id).unwrap();
             let name = id.trim_start_matches("minecraft:");
-            let targeting = kind.is_hostile() || kind.uses_persistent_anger();
+            let targeting = kind == OCELOT || kind.is_hostile() || kind.uses_persistent_anger();
             let rust: BTreeSet<&str> = goals_for_mob(kind)
                 .iter()
                 .map(|g| goal_manifest_name(*g))

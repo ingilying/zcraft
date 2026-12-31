@@ -222,6 +222,12 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
         };
         tag.insert("state", NbtTag::String(name.to_owned()));
     }
+    if let Some(cat) = entity.get::<&super::components::OcelotState>() {
+        if let Some(name) = cat.custom_name.as_deref() {
+            tag.insert("CustomName", name.clone());
+        }
+        tag.insert("Trusting", NbtTag::Byte(i8::from(cat.trusting)));
+    }
     if let Some(bat) = entity.get::<&BatState>() {
         tag.insert("BatFlags", NbtTag::Byte(bat.flags as i8));
         if bat.silent {
@@ -399,6 +405,10 @@ pub fn entity_from_nbt_at(
             Some("unrolling") => ArmadilloState::Unrolling,
             _ => ArmadilloState::Idle,
         };
+    }
+    if let Some(cat) = out.get_mut::<&mut super::components::OcelotState>() {
+        cat.custom_name = tag.get("CustomName").cloned().map(Box::new);
+        cat.trusting = tag.get_byte("Trusting").unwrap_or_default() != 0;
     }
     if let Some(bat) = out.get_mut::<&mut BatState>() {
         bat.flags = tag.get_byte("BatFlags").unwrap_or_default() as u8;

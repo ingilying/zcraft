@@ -1,0 +1,9 @@
+[
+  {
+    "trusted": 1,
+    "wild": 0,
+    "chicken": true,
+    "turtle": true,
+    "bred": true
+  }
+]
