@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -24,6 +24,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
     console.command("fill 0 79 -16 47 79 31 dirt")
     if parrot:
         return parrot_scene(console)
+    if panda:
+        return panda_scene(console)
     if wolf:
         return wolf_scene(console)
     if cat:
@@ -556,6 +558,20 @@ def parrot_scene(console):
                    "variant": int(re.search(r"entity data: (\d+)", console.command(pet + "Variant")).group(1)),
                    "owner": "[I; 1, 2, 3, 4]" in console.command(pet + "Owner"),
                    "sitting": "entity data: 1b" in console.command(pet + "Sitting")})
+    return frames
+
+
+def panda_scene(console):
+    console.command(
+        'summon panda 4.5 80 4.5 {NoAI:1b,MainGene:"lazy",HiddenGene:"weak",Tags:["pet"]}',
+        'summon panda 28.5 80 4.5 {NoAI:1b,MainGene:"aggressive",HiddenGene:"normal",Tags:["other"]}')
+    console.step(100)
+    frames = []
+    for tag in ("pet", "other"):
+        entity = f"@e[tag={tag},limit=1] "
+        main = re.search(r'entity data: "?([a-z_]+)', console.command("data get entity " + entity + "MainGene")).group(1)
+        hidden = re.search(r'entity data: "?([a-z_]+)', console.command("data get entity " + entity + "HiddenGene")).group(1)
+        frames.append({"position": list(probe_position(console, tag)), "main": main, "hidden": hidden})
     return frames
 
 
@@ -1092,4 +1108,5 @@ if __name__ == "__main__":
                 "--cat" in sys.argv[2:],
                 "--wolf" in sys.argv[2:],
                 "--parrot" in sys.argv[2:],
+                "--panda" in sys.argv[2:],
             ), indent=2))

@@ -15157,7 +15157,223 @@ async fn a6_panda_personality_actions() {
     level.set_mob_no_ai(parent, true);
     tick_until_goal(&mut level, baby, MobGoal::FollowParent).await;
     // Gene roundtrip.
+    set_panda_genes(&mut level, baby, "lazy", "weak");
     let tag = level.entity_to_nbt(baby).unwrap();
-    assert_eq!(tag.get_string("MainGene"), Some("normal"));
+    assert_eq!(tag.get_string("MainGene"), Some("lazy"));
+    assert_eq!(tag.get_string("HiddenGene"), Some("weak"));
     let _ = NbtTag::Int(0);
+}
+
+#[tokio::test]
+async fn a6_panda_uncovered_behaviors() {
+    use zcraft::nbt::NbtTag;
+    use zcraft::protocol::PacketReader;
+    use zcraft::world::noise::LegacyRandomSource;
+    // Breeding without bamboo sets the unhappy counter and plays cant_breed at 29.
+    let (mut level, mut rx) = a4_scene().await;
+    level.set_entity_transform(1, Vec3::new(20.5, 80., 8.5), None, None, true);
+    let a = level.spawn_mob(panda(), Vec3::new(8.5, 80., 8.5)).unwrap();
+    let b = level.spawn_mob(panda(), Vec3::new(10.5, 80., 8.5)).unwrap();
+    for other in [a, b] {
+        let mut tag = level.entity_to_nbt(other).unwrap();
+        tag.insert("InLove", NbtTag::Int(600));
+        level.remove_entity(other);
+        assert!(level.spawn_entity_from_nbt(other, &tag));
+    }
+    for _ in 0..300 {
+        level.tick().await;
+        if level.mob_panda_counters(a).unwrap().0 > 0 {
+            break;
+        }
+    }
+    assert!(level.mob_panda_counters(a).unwrap().0 > 0);
+    assert!(!level.mob_is_goal_running(a, MobGoal::Breed));
+    let event = zcraft::core::GameplayTables::global()
+        .sound_event_id("minecraft:entity.panda.cant_breed")
+        .unwrap();
+    let mut heard = false;
+    for _ in 0..40 {
+        level.tick().await;
+        if drain(&mut rx).iter().any(|p| {
+            p.id == ids::PLAY_CB_SOUND
+                && PacketReader::new(&p.body).read_varint().ok() == Some(event as i32 + 1)
+        }) {
+            heard = true;
+            break;
+        }
+    }
+    assert!(heard);
+    // Adult panda picks up bamboo from the ground into its main hand.
+    let (mut level, _rx) = a4_scene().await;
+    level.set_entity_transform(1, Vec3::new(20.5, 80., 8.5), None, None, true);
+    let id = level.spawn_mob(panda(), Vec3::new(8.5, 80., 8.5)).unwrap();
+    set_panda_genes(&mut level, id, "normal", "normal");
+    let bamboo = ItemStack::from_name("minecraft:bamboo", 2).unwrap();
+    level
+        .spawn_item_entity_in(
+            zcraft::world::DIM_OVERWORLD,
+            bamboo.clone(),
+            Vec3::new(8.5, 80., 8.5),
+            0,
+        )
+        .unwrap();
+    for _ in 0..50 {
+        level.tick().await;
+        if level
+            .mob_panda_hand(id)
+            .is_some_and(|h| h.item_id == bamboo.item_id)
+        {
+            break;
+        }
+    }
+    assert!(
+        level
+            .mob_panda_hand(id)
+            .is_some_and(|h| h.item_id == bamboo.item_id && h.count == 1)
+    );
+    assert_eq!(
+        level.count_item_entities(|item| item.stack.item_id == bamboo.item_id),
+        1
+    );
+    // Worried pandas play the worried ambient cue.
+    let (mut level, mut rx) = a4_scene().await;
+    level.set_entity_transform(1, Vec3::new(20.5, 80., 8.5), None, None, true);
+    let id = level.spawn_mob(panda(), Vec3::new(8.5, 80., 8.5)).unwrap();
+    set_panda_genes(&mut level, id, "worried", "normal");
+    let worried = zcraft::core::GameplayTables::global()
+        .sound_event_id("minecraft:entity.panda.worried_ambient")
+        .unwrap();
+    let mut heard = false;
+    for _ in 0..300 {
+        level.tick().await;
+        if drain(&mut rx).iter().any(|p| {
+            p.id == ids::PLAY_CB_SOUND
+                && PacketReader::new(&p.body).read_varint().ok() == Some(worried as i32 + 1)
+        }) {
+            heard = true;
+            break;
+        }
+    }
+    assert!(heard);
+    // Sneeze completion drops the 1/700 slime ball and makes nearby adults jump.
+    let (mut level, _rx) = a4_scene().await;
+    level.set_entity_transform(1, Vec3::new(20.5, 80., 8.5), None, None, true);
+    let adult = level.spawn_mob(panda(), Vec3::new(9.5, 80., 8.5)).unwrap();
+    let baby = level
+        .spawn_baby_mob(
+            zcraft::world::DIM_OVERWORLD,
+            panda(),
+            Vec3::new(8.5, 80., 8.5),
+        )
+        .unwrap();
+    set_panda_genes(&mut level, adult, "normal", "normal");
+    set_panda_genes(&mut level, baby, "weak", "weak");
+    level.set_mob_no_ai(baby, true);
+    assert!(level.trigger_panda_sneeze(baby));
+    for _ in 0..20 {
+        level.tick().await;
+    }
+    assert_eq!(level.mob_panda_counters(baby).unwrap().1, 20);
+    let before = level.entity_position(adult).unwrap().y;
+    level.tick().await;
+    for _ in 0..6 {
+        level.tick().await;
+    }
+    assert!(level.entity_position(adult).unwrap().y > before + 0.05);
+    let gift_seed = (0..100_000)
+        .find(|seed| LegacyRandomSource::new(*seed).next_u32_bounded(700) == 0)
+        .unwrap();
+    let no_gift_seed = (0..100_000)
+        .find(|seed| LegacyRandomSource::new(*seed).next_u32_bounded(700) != 0)
+        .unwrap();
+    level.set_ai_random_seed(no_gift_seed);
+    assert!(
+        level
+            .panda_sneeze_gift(zcraft::world::DIM_OVERWORLD, Vec3::new(14.5, 80., 14.5))
+            .is_none()
+    );
+    level.set_ai_random_seed(gift_seed);
+    assert!(
+        level
+            .panda_sneeze_gift(zcraft::world::DIM_OVERWORLD, Vec3::new(14.5, 80., 14.5))
+            .is_some()
+    );
+    assert_eq!(
+        level.count_item_entities(|item| {
+            zcraft::core::GameRegistries::global()
+                .items
+                .get_key_by_id(item.stack.item_id)
+                .is_some_and(|k| k.to_string() == "minecraft:slime_ball")
+        }),
+        1
+    );
+    // Lazy pandas move noticeably slower than normal ones toward tempting bamboo.
+    let (mut level, _rx) = a4_scene().await;
+    level.set_entity_transform(1, Vec3::new(16.5, 80., 10.5), None, None, true);
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:bamboo", 16).unwrap())
+        })
+        .unwrap();
+    let normal = level.spawn_mob(panda(), Vec3::new(9.5, 80., 8.5)).unwrap();
+    let lazy = level.spawn_mob(panda(), Vec3::new(9.5, 80., 12.5)).unwrap();
+    set_panda_genes(&mut level, normal, "normal", "normal");
+    set_panda_genes(&mut level, lazy, "lazy", "normal");
+    tick_until_goal(&mut level, normal, MobGoal::TemptFood).await;
+    tick_until_goal(&mut level, lazy, MobGoal::TemptFood).await;
+    let (n0, l0) = (
+        level.entity_position(normal).unwrap(),
+        level.entity_position(lazy).unwrap(),
+    );
+    for _ in 0..30 {
+        level.tick().await;
+    }
+    let nd = level
+        .entity_position(normal)
+        .unwrap()
+        .distance_squared(n0)
+        .sqrt();
+    let ld = level
+        .entity_position(lazy)
+        .unwrap()
+        .distance_squared(l0)
+        .sqrt();
+    assert!(nd > ld * 1.4, "normal {nd} lazy {ld}");
+}
+
+#[tokio::test]
+async fn a6_panda_matches_dedicated_paper() {
+    use zcraft::nbt::NbtTag;
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a6_panda.json"), &["--panda"]);
+    let (mut level, _rx) = a4_scene().await;
+    level.set_entity_transform(1, Vec3::new(40., 80., 8.5), None, None, true);
+    let mut ids = Vec::new();
+    for frame in &frames {
+        let x = frame["position"][0].as_f64().unwrap();
+        let id = level.spawn_mob(panda(), Vec3::new(x, 80., 4.5)).unwrap();
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        tag.insert(
+            "MainGene",
+            NbtTag::String(frame["main"].as_str().unwrap().to_owned()),
+        );
+        tag.insert(
+            "HiddenGene",
+            NbtTag::String(frame["hidden"].as_str().unwrap().to_owned()),
+        );
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+        level.set_mob_no_ai(id, true);
+        ids.push(id);
+    }
+    for _ in 0..100 {
+        level.tick().await;
+    }
+    for (id, frame) in ids.into_iter().zip(&frames) {
+        let pos = level.entity_position(id).unwrap();
+        assert_eq!(frame["position"], serde_json::json!([pos.x, pos.y, pos.z]));
+        let tag = level.entity_to_nbt(id).unwrap();
+        assert_eq!(frame["main"].as_str(), tag.get_string("MainGene"));
+        assert_eq!(frame["hidden"].as_str(), tag.get_string("HiddenGene"));
+    }
 }

@@ -365,7 +365,7 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 ### A6 第八批　熊猫
 
 - [Panda.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/panda/Panda.java) 的 15 条目标和 1 条索敌注册已接入。[基础测试](../tests/phase6_smoke.rs#L14939)覆盖浮水、环境伤害恐慌、繁殖、竹子引诱、担忧性格避玩家与怪物、激怒性格近战与受击反击和基因存档。[性格测试](../tests/phase6_smoke.rs#L15055)检查竹子坐下进食至吃完、懒熊猫躺倒、虚弱幼崽喷嚏 20 刻后结束、顽皮熊猫翻滚 32 刻结束、幼崽跟随及基因读写。
-- 未覆盖无竹子时繁殖失败计数提示、从地面捡食竹子、喷嚏礼物和周边成年熊猫跳跃、警告焦虑音效或专服对照；移动速度未按懒熊猫单独降速。
+- [补充行为测试](../tests/phase6_smoke.rs#L15166)覆盖无竹子时繁殖失败计数与 `cant_breed` 提示、成年熊猫从地面拾取竹子、担忧性格的 `worried_ambient` 音效、喷嚏结束时的 `1/700` 史莱姆球礼物与周边成年熊猫跳跃，以及懒熊猫移速降低；[专服对照](../tests/phase6_smoke.rs#L15344)读取[固定场景](../tests/fixtures/ai/a6_panda.json)，核对 100 刻后两只冻结熊猫的位置与 `MainGene`/`HiddenGene` 字符串。运行 `cargo test --locked --test phase6_smoke a6_panda`，设置 `ZCRAFT_PAPER_SERVER_JAR` 可重新采样。未覆盖繁殖失败时注视最近玩家、喷嚏粒子与真实客户端表现。
 
 ### A4–A10　逐族接入
 
