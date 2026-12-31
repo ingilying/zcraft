@@ -95,6 +95,7 @@ impl ServerLevel {
             let em_protected = mob.mob_kind == MobKind::Enderman
                 && enderman.is_some_and(|e| e.carried_block.is_some());
             if mob.persistence_required
+                || mob.mob_kind == MobKind::Wolf
                 || zv_protected
                 || em_protected
                 || mob.mob_kind.entity_type_name() == "minecraft:ender_dragon"

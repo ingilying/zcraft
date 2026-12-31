@@ -1107,7 +1107,10 @@ pub struct Tameable {
     /// Last owner events consumed by the two independent wolf target goals.
     pub(crate) defended_at: Option<u64>,
     pub(crate) assisted_at: Option<u64>,
+    pub(crate) wolf_pose: (u8, bool),
 }
+
+pub(crate) struct LlamaStrength(pub u8);
 
 /// Layer 2 lead attachment state mounted on leashable mobs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1377,6 +1380,12 @@ pub fn build_mob_entity(
     }
     if mob_kind == MobKind::Enderman {
         builder.add(EndermanState::default());
+    }
+    if matches!(
+        mob_kind.entity_type_name(),
+        "minecraft:llama" | "minecraft:trader_llama"
+    ) {
+        builder.add(LlamaStrength(1));
     }
     if mob_kind == MobKind::Cat {
         builder.add(CatState::default());

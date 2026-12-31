@@ -10,12 +10,12 @@ use crate::entity::{
 use crate::protocol::entity_data::EntityDataValue;
 use crate::world::noise::LegacyRandomSource;
 
-const TAME_FLAGS: u8 = 18;
+use crate::protocol::entity_data::DATA_TAME_FLAGS;
 const LYING: u8 = 21;
 const RELAXING: u8 = 22;
 
 impl ServerLevel {
-    pub(super) fn cat_can_follow(&self, id: EntityId) -> bool {
+    pub(super) fn pet_can_follow(&self, id: EntityId) -> bool {
         self.tame_owner(id).is_some_and(|owner| {
             self.entities
                 .player(owner)
@@ -37,7 +37,7 @@ impl ServerLevel {
         let tame = self.mob_owner_uuid(id).flatten().is_some();
         vec![
             (
-                TAME_FLAGS,
+                DATA_TAME_FLAGS,
                 EntityDataValue::Byte((cat.flags & 1) | if tame { 4 } else { 0 }),
             ),
             (LYING, EntityDataValue::Boolean(cat.lying)),

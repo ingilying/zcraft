@@ -1133,11 +1133,26 @@ impl ServerLevel {
                 &self.gameplay_data.tags
             };
             age.panic_damage_tick = tags
-                .has_damage_tag("minecraft:panic_causes", damage_type_id)
+                .has_damage_tag(
+                    if core.mob_kind == MobKind::Wolf {
+                        "minecraft:panic_environmental_causes"
+                    } else {
+                        "minecraft:panic_causes"
+                    },
+                    damage_type_id,
+                )
                 .then_some(self.current_tick);
             age.love_ticks = 0;
         }
 
+        if !died
+            && self.mob_kind(victim_id) == Some(MobKind::Wolf)
+            && let Some(tame) = self
+                .entities
+                .query_one_mut::<&mut crate::entity::Tameable>(victim_id)
+        {
+            tame.sitting = false;
+        }
         // Record the hit now. HurtByTargetGoal alerts others only when it starts.
         if !died && attacker_id.is_some() {
             let mob_info = self

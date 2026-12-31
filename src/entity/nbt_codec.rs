@@ -187,6 +187,9 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
             tag.insert("Age", NbtTag::Int(ticks));
         }
     }
+    if let Some(strength) = entity.get::<&super::components::LlamaStrength>() {
+        tag.insert("Strength", NbtTag::Int(i32::from(strength.0)));
+    }
     if let Some(tame) = entity.get::<&Tameable>() {
         if let Some(owner) = tame.owner_uuid {
             tag.insert("Owner", NbtTag::IntArray(uuid_to_int_array(owner)));
@@ -498,6 +501,17 @@ pub fn entity_from_nbt_at(
     {
         living.air_supply = i32::from(air).clamp(-19, max);
     }
+    if let Some(strength) = out.get_mut::<&mut super::components::LlamaStrength>() {
+        strength.0 = tag.get_int("Strength").unwrap_or(1).clamp(1, 5) as u8;
+    }
+    if mob_kind == MobKind::Wolf
+        && let Some(NbtTag::IntArray(values)) = tag.get("Owner")
+        && uuid_from_int_array(values).is_some()
+        && let Some(living) = out.get_mut::<&mut LivingStats>()
+    {
+        living.max_health = 40.;
+        living.health = 40.;
+    }
     if let Some(NbtTag::Float(h)) = tag.get("Health")
         && let Some(living) = out.get_mut::<&mut LivingStats>()
     {
@@ -602,6 +616,9 @@ pub fn entity_from_nbt_at(
         } else {
             0
         };
+        if mob_kind == MobKind::Wolf {
+            tame.wolf_pose.0 = flags;
+        }
         if let Some(cat) = out.get_mut::<&mut super::components::CatState>() {
             cat.flags = flags;
         }

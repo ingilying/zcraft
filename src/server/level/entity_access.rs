@@ -807,13 +807,25 @@ impl ServerLevel {
     /// Sets a tameable mob's owner UUID.
     pub fn set_mob_owner_uuid(&mut self, id: EntityId, owner: Option<Uuid>) -> bool {
         if let Some(tame) = self.entities.query_one_mut::<&mut Tameable>(id) {
-            if tame.owner_uuid != owner {
+            let changed = tame.owner_uuid != owner;
+            if changed {
                 tame.defended_at = None;
                 tame.assisted_at = None;
             }
             tame.owner_uuid = owner;
-            if owner.is_some()
-                && self.mob_kind(id) == Some(MobKind::Cat)
+            if changed
+                && self.mob_kind(id) == Some(MobKind::Wolf)
+                && let Some(living) = self.entities.living_mut(id)
+            {
+                living.max_health = if owner.is_some() { 40. } else { 8. };
+                living.health = if owner.is_some() {
+                    40.
+                } else {
+                    living.health.min(8.)
+                };
+            }
+            if changed
+                && owner.is_some()
                 && let Some(combat) = self.entities.query_one_mut::<&mut MobCombatTarget>(id)
             {
                 combat.target_entity = None;

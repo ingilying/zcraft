@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -22,6 +22,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
             raise RuntimeError("Unloaded A4 probe chunk")
     animals = ["cow", "mooshroom", "sheep", "pig", "chicken"]
     console.command("fill 0 79 -16 47 79 31 dirt")
+    if wolf:
+        return wolf_scene(console)
     if cat:
         return cat_scene(console)
     if ocelot:
@@ -537,6 +539,31 @@ def endermite_scene(console):
     return frames
 
 
+def wolf_scene(console):
+    console.command(
+        'summon wolf 4.5 80 4.5 {PersistenceRequired:1b}',
+        'summon sheep 5.5 80 4.5 {NoAI:1b,Tags:["prey"]}',
+        'summon wolf 28.5 80 4.5 {Owner:[I;1,2,3,4],Sitting:1b,Tags:["pet"]}',
+        'summon sheep 29.5 80 4.5 {NoAI:1b,Tags:["safe"]}',
+        'summon wolf 4.5 80 26.5 {PersistenceRequired:1b}',
+        'summon skeleton 5.5 80 26.5 {NoAI:1b,Tags:["enemy"]}',
+        'summon wolf 28.5 80 26.5 {PersistenceRequired:1b}',
+        'summon turtle 29.5 80 26.5 {Age:-24000,NoAI:1b,Tags:["baby"]}',
+    )
+    console.step(100)
+    return [{"sheep_hurt": prey_hurt(console, "prey", 8), "pet_sheep_hurt": prey_hurt(console, "safe", 8),
+             "skeleton_hurt": prey_hurt(console, "enemy", 20), "turtle_hurt": prey_hurt(console, "baby", 30),
+             "position": list(probe_position(console, "pet"))}]
+
+
+def prey_hurt(console, tag, health):
+    raw = console.command(f"execute unless entity @e[tag={tag}] run say GONE")
+    if "[Server] GONE" in raw:
+        return True
+    raw = console.command(f"data get entity @e[tag={tag},limit=1] Health")
+    return float(re.search(r"entity data: ([.0-9]+)", raw).group(1)) < health
+
+
 def cat_scene(console):
     console.command(
         'summon cat 4.5 80 4.5 {PersistenceRequired:1b,Tags:["stray"]}',
@@ -548,17 +575,10 @@ def cat_scene(console):
     )
     console.step(100)
 
-    def hurt(tag, health):
-        raw = console.command(f"execute unless entity @e[tag={tag}] run say GONE")
-        if "[Server] GONE" in raw:
-            return True
-        raw = console.command(f"data get entity @e[tag={tag},limit=1] Health")
-        return float(re.search(r"entity data: ([.0-9]+)", raw).group(1)) < health
-
     owner = console.command("data get entity @e[tag=pet,limit=1] Owner")
     sitting = console.command("data get entity @e[tag=pet,limit=1] Sitting")
-    return [{"rabbit_hurt": hurt("rabbit", 3), "turtle_hurt": hurt("baby", 30),
-             "pet_rabbit_hurt": hurt("safe", 3), "owner": "[I; 1, 2, 3, 4]" in owner,
+    return [{"rabbit_hurt": prey_hurt(console, "rabbit", 3), "turtle_hurt": prey_hurt(console, "baby", 30),
+             "pet_rabbit_hurt": prey_hurt(console, "safe", 3), "owner": "[I; 1, 2, 3, 4]" in owner,
              "sitting": "entity data: 1b" in sitting, "position": list(probe_position(console, "pet"))}]
 
 
@@ -1050,4 +1070,5 @@ if __name__ == "__main__":
                 "--bat" in sys.argv[2:],
                 "--ocelot" in sys.argv[2:],
                 "--cat" in sys.argv[2:],
+                "--wolf" in sys.argv[2:],
             ), indent=2))

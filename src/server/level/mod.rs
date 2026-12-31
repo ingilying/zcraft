@@ -2016,6 +2016,13 @@ impl ServerLevel {
             ));
         }
         let mut mob_metadata = Vec::new();
+        if mob_opt.is_some_and(|m| m.mob_kind == MobKind::Wolf)
+            && let Some(tame) = self.entities.get_comp::<crate::entity::Tameable>(target_id)
+        {
+            mob_metadata.extend(crate::protocol::entity_data::wolf_pose_entries(
+                tame.wolf_pose,
+            ));
+        }
         if mob_opt.is_some_and(|m| m.mob_kind.is_feline())
             && let Some(cat) = self
                 .entities

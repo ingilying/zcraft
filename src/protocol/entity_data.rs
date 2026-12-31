@@ -29,6 +29,15 @@ pub const DATA_CREEPER_IS_POWERED: u8 = 17;
 pub const DATA_CREEPER_IS_IGNITED: u8 = 18;
 pub const DATA_WITCH_USING_ITEM: u8 = 17;
 pub const DATA_OCELOT_TRUSTING: u8 = 18;
+pub const DATA_TAME_FLAGS: u8 = 18;
+pub const DATA_WOLF_INTERESTED: u8 = 20;
+
+pub(crate) fn wolf_pose_entries((flags, interested): (u8, bool)) -> [(u8, EntityDataValue); 2] {
+    [
+        (DATA_TAME_FLAGS, EntityDataValue::Byte(flags)),
+        (DATA_WOLF_INTERESTED, EntityDataValue::Boolean(interested)),
+    ]
+}
 pub const DATA_BAT_FLAGS: u8 = 16;
 pub const DATA_SPIDER_FLAGS: u8 = 16;
 pub const DATA_BOGGED_SHEARED: u8 = 16;

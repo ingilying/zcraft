@@ -18,7 +18,7 @@ use crate::entity::ai::{
 };
 use crate::entity::components::{
     CubeMobState, CubeSize, DrownedState, EndermanState, EndermiteState, PhantomAttackPhase,
-    PhantomState, Retaliation, SilverfishState, SulfurCubeState, WitchState,
+    PhantomState, Retaliation, SilverfishState, SulfurCubeState, WitchState, mob_has_tameable,
 };
 use crate::entity::physics::{Fluid, body_fluid};
 use crate::entity::{
@@ -146,7 +146,14 @@ fn retains_target_in_sight_memory(
     if matches!(
         kind,
         MobKind::Phantom | MobKind::Cat | crate::entity::ai::OCELOT
-    ) || !active.goal.tracks_sight()
+    ) || (kind == MobKind::Wolf
+        && matches!(
+            active.goal,
+            TargetGoal::Nearest(
+                TargetClass::WolfPrey | TargetClass::BabyTurtle | TargetClass::AbstractSkeleton
+            )
+        ))
+        || !active.goal.tracks_sight()
     {
         return true;
     }
@@ -454,7 +461,7 @@ fn swell_in_reach(
 
 fn panic_speed(kind: MobKind) -> f64 {
     match kind {
-        MobKind::Cat => 1.5,
+        MobKind::Cat | MobKind::Wolf => 1.5,
         MobKind::Cow | crate::entity::ai::MOOSHROOM => 2.,
         MobKind::Sheep | MobKind::Pig => 1.25,
         _ => 1.4,
@@ -1364,7 +1371,12 @@ impl ServerLevel {
             .any(|held| {
                 !held.is_empty()
                     && regs.items.get_key_by_id(held.item_id).is_some_and(|name| {
-                        if goal == MobGoal::TemptStick {
+                        if goal == MobGoal::Beg
+                            && name.namespace() == "minecraft"
+                            && name.path() == "bone"
+                        {
+                            true
+                        } else if goal == MobGoal::TemptStick {
                             name.namespace() == "minecraft" && name.path() == "carrot_on_a_stick"
                         } else {
                             kind.tempt_item_names().contains(&name.to_string().as_str())
@@ -1383,7 +1395,7 @@ impl ServerLevel {
         pos: Vec3,
     ) -> Option<(EntityId, Vec3)> {
         let age = self.entities.get_comp::<Ageable>(id)?;
-        if kind == MobKind::Cat && self.mob_owner_uuid(id).flatten().is_none() {
+        if mob_has_tameable(kind) && self.mob_owner_uuid(id).flatten().is_none() {
             return None;
         }
         if age.love_ticks == 0 || age.is_baby || age.age_ticks != 0 {
@@ -1392,7 +1404,9 @@ impl ServerLevel {
         let valid =
             |ident: &EntityIdentity, other: &Ageable, living: &LivingStats, core: &MobCore| {
                 ident.id != id
-                    && (kind != MobKind::Cat || self.mob_owner_uuid(ident.id).flatten().is_some())
+                    && (!mob_has_tameable(kind)
+                        || (self.mob_owner_uuid(ident.id).flatten().is_some()
+                            && self.mob_is_sitting(ident.id) != Some(true)))
                     && ident.dimension == dim
                     && !other.is_baby
                     && other.age_ticks == 0
@@ -1499,7 +1513,12 @@ impl ServerLevel {
                     }
                 },
             );
-            if stopped_any && matches!(goal, MobGoal::LookAtPlayer | MobGoal::RandomLookAround) {
+            if stopped_any
+                && matches!(
+                    goal,
+                    MobGoal::Beg | MobGoal::LookAtPlayer | MobGoal::RandomLookAround
+                )
+            {
                 // RandomLookAround locks MOVE but never issues a path.
                 if let Some(mut look) = self
                     .entities
@@ -1867,7 +1886,7 @@ impl ServerLevel {
         } else {
             None
         };
-        let pet = kind == MobKind::Cat && self.mob_owner_uuid(id).flatten().is_some();
+        let pet = mob_has_tameable(kind) && self.mob_owner_uuid(id).flatten().is_some();
         let has_breed = definitions.iter().any(|d| d.goal == MobGoal::Breed);
         let partner = (full_ai && has_breed && !inputs.has_target)
             .then(|| self.breeding_partner(id, kind, inputs.dim, inputs.pos))
@@ -1876,7 +1895,7 @@ impl ServerLevel {
         let nav_scratch = std::cell::RefCell::new(nav_eval);
         let range: f64 = if kind.is_feline() {
             10.
-        } else if kind.is_hostile() {
+        } else if kind.is_hostile() || kind == MobKind::Wolf {
             8.
         } else {
             6.
@@ -2022,22 +2041,29 @@ impl ServerLevel {
                         sulfur_items.set(found);
                         found.is_some()
                     }
-                    MobGoal::LookAtPlayer if running => watching.get().is_some_and(|pid| {
-                        let mut q = self
-                            .entities
-                            .query_one::<(&EntityIdentity, &LivingStats, &Transform)>(pid);
-                        q.get().is_ok_and(|(ident, health, tf)| {
-                            ident.dimension == inputs.dim
-                                && watch_continues(
-                                    remaining,
-                                    !health.dead,
-                                    tf.position.distance_squared(inputs.pos),
-                                    range,
-                                )
+                    MobGoal::Beg | MobGoal::LookAtPlayer if running => {
+                        watching.get().is_some_and(|pid| {
+                            if goal == MobGoal::Beg
+                                && !self.player_holds_tempt_item(pid, kind, goal)
+                            {
+                                return false;
+                            }
+                            let mut q = self
+                                .entities
+                                .query_one::<(&EntityIdentity, &LivingStats, &Transform)>(pid);
+                            q.get().is_ok_and(|(ident, health, tf)| {
+                                ident.dimension == inputs.dim
+                                    && watch_continues(
+                                        remaining,
+                                        !health.dead,
+                                        tf.position.distance_squared(inputs.pos),
+                                        range,
+                                    )
+                            })
                         })
-                    }),
-                    MobGoal::LookAtPlayer => {
-                        if !try_look(&mut rng.borrow_mut()) {
+                    }
+                    MobGoal::Beg | MobGoal::LookAtPlayer => {
+                        if goal != MobGoal::Beg && !try_look(&mut rng.borrow_mut()) {
                             return false;
                         }
                         let rider = self
@@ -2053,6 +2079,9 @@ impl ServerLevel {
                                         |b| self.get_world_block_sync(inputs.dim, b),
                                     )
                             })
+                        });
+                        let player = player.filter(|(pid, _)| {
+                            goal != MobGoal::Beg || self.player_holds_tempt_item(*pid, kind, goal)
                         });
                         watching.set(player.map(|(id, _)| id));
                         player.is_some()
@@ -2172,6 +2201,9 @@ impl ServerLevel {
                         goal.is_some()
                     }
                     MobGoal::AvoidEntity(species) => {
+                        if species == AvoidSpecies::Llama && pet {
+                            return false;
+                        }
                         if species == AvoidSpecies::Player
                             && (pet
                                 || self
@@ -2187,21 +2219,27 @@ impl ServerLevel {
                             return look.escape.is_some() && self.active_block_goal(id).is_some();
                         }
                         let Some((target, threat)) = (match species {
-                            AvoidSpecies::Player => inputs.perception.nearest_threat(
-                                species,
-                                &self.entities,
-                                inputs.dim,
-                                Collider::for_mob(kind, baby).bounding_box(inputs.pos),
-                                inputs.pos,
-                                16.,
-                                |pid, p| {
-                                    BlockCollisionTable::global().clear_ray(
-                                        eye,
-                                        self.target_eye(pid, p),
-                                        |b| self.get_world_block_sync(inputs.dim, b),
-                                    )
-                                },
-                            ),
+                            AvoidSpecies::Player | AvoidSpecies::Llama => {
+                                inputs.perception.nearest_threat(
+                                    species,
+                                    &self.entities,
+                                    inputs.dim,
+                                    Collider::for_mob(kind, baby).bounding_box(inputs.pos),
+                                    inputs.pos,
+                                    if species == AvoidSpecies::Llama {
+                                        24.
+                                    } else {
+                                        16.
+                                    },
+                                    |pid, p| {
+                                        BlockCollisionTable::global().clear_ray(
+                                            eye,
+                                            self.target_eye(pid, p),
+                                            |b| self.get_world_block_sync(inputs.dim, b),
+                                        )
+                                    },
+                                )
+                            }
                             AvoidSpecies::Ocelot => inputs.avoid_ocelot,
                             AvoidSpecies::Cat => inputs.avoid_cat,
                             AvoidSpecies::Armadillo => inputs.avoid_armadillo,
@@ -2230,6 +2268,16 @@ impl ServerLevel {
                         ) else {
                             return false;
                         };
+                        if species == AvoidSpecies::Llama
+                            && (self
+                                .entities
+                                .get_comp::<crate::entity::components::LlamaStrength>(target)
+                                .is_none_or(|strength| {
+                                    u32::from(strength.0) < rng.borrow_mut().next_u32_bounded(5)
+                                }))
+                        {
+                            return false;
+                        }
                         escape.set(Some((target, goal)));
                         true
                     }
@@ -2514,6 +2562,9 @@ impl ServerLevel {
                             {
                                 return false;
                             }
+                            if kind == MobKind::Wolf {
+                                return true;
+                            }
                             if kind.is_spider() {
                                 if inputs.spider_in_light
                                     && rng.borrow_mut().next_u32_bounded(100) == 0
@@ -2658,7 +2709,7 @@ impl ServerLevel {
                     MobGoal::FollowOwner => {
                         !inputs.has_target
                             && !inputs.is_sitting
-                            && (kind != MobKind::Cat || self.cat_can_follow(id))
+                            && self.pet_can_follow(id)
                             && inputs.owner_distance.is_some_and(|d| {
                                 if running {
                                     d > if kind == MobKind::Cat { 25. } else { 4. }
@@ -3036,11 +3087,11 @@ impl ServerLevel {
                             }
                         }
                     }
-                    MobGoal::LookAtPlayer if started => {
+                    MobGoal::Beg | MobGoal::LookAtPlayer if started => {
                         look.look_player = watching.get();
                         look.look_ticks = watch_duration(rng);
                     }
-                    MobGoal::LookAtPlayer => look.look_player = None,
+                    MobGoal::Beg | MobGoal::LookAtPlayer => look.look_player = None,
                     MobGoal::RandomLookAround if started => {
                         (look.look_angle, look.look_ticks) = turn_duration(rng);
                     }
@@ -3168,10 +3219,10 @@ impl ServerLevel {
                     state.idle_goal = Some(def.goal);
                     state.shelter = look.shelter;
                 }
-                MobGoal::LookAtPlayer | MobGoal::RandomLookAround
+                MobGoal::Beg | MobGoal::LookAtPlayer | MobGoal::RandomLookAround
                     if core.goal_selector.should_tick(def, full_ai) =>
                 {
-                    let target = if def.goal == MobGoal::LookAtPlayer {
+                    let target = if matches!(def.goal, MobGoal::Beg | MobGoal::LookAtPlayer) {
                         look.look_player.and_then(|pid| {
                             self.entities.position(pid).map(|p| self.target_eye(pid, p))
                         })
@@ -4630,13 +4681,7 @@ impl ServerLevel {
                             .get_comp::<MobCombatTarget>(mob_id)
                             .is_some_and(|c| c.pending_retaliation.is_some())
                 }
-                MobKind::Wolf => {
-                    owner_uuid.is_some()
-                        || hurt_by_target.is_some()
-                        || previous_target.is_some()
-                        || is_universally_angry
-                        || angry_at.is_some()
-                }
+                MobKind::Wolf => true,
                 _ if neutral => {
                     is_universally_angry
                         || angry_at.is_some()
@@ -4921,6 +4966,9 @@ impl ServerLevel {
                                             )
                                         })
                                     }
+                                    TargetGoal::Nearest(
+                                        TargetClass::WolfPrey | TargetClass::BabyTurtle,
+                                    ) if mob_kind == MobKind::Wolf && owner_uuid.is_some() => None,
                                     TargetGoal::Nearest(class) => perception.nearest_mob(
                                         class,
                                         &self.entities,
@@ -4932,7 +4980,13 @@ impl ServerLevel {
                                         |id, pos| {
                                             (class != TargetClass::BabyTurtle
                                                 || self.turtle_on_land(id, &dim_id, pos))
-                                                && eligible(id, pos, !mob_kind.is_feline(), false)
+                                                && eligible(
+                                                    id,
+                                                    pos,
+                                                    !mob_kind.is_feline()
+                                                        && mob_kind != MobKind::Wolf,
+                                                    false,
+                                                )
                                         },
                                     ),
                                     TargetGoal::ResetUniversalAnger => unreachable!(),
@@ -5381,6 +5435,14 @@ impl ServerLevel {
                     nav_eval,
                 );
 
+                if mob_kind == MobKind::Wolf && action_state.escape.is_some() {
+                    if let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob_id)
+                    {
+                        combat.target_entity = None;
+                    }
+                    nearest = None;
+                    active_waypoint = None;
+                }
                 if action_state.dropped_target {
                     nearest = None;
                     active_waypoint = None;
@@ -5440,11 +5502,27 @@ impl ServerLevel {
                 } else {
                     None
                 };
-                let sitting_pose = if mob_kind == MobKind::Cat {
+                let sitting_pose = if mob_has_tameable(mob_kind) {
                     self.mob_is_goal_running(mob_id, MobGoal::SitWhenOrdered)
                 } else {
                     is_sitting
                 };
+                if mob_kind == MobKind::Wolf {
+                    let pose = (
+                        u8::from(sitting_pose) | if owner_uuid.is_some() { 4 } else { 0 },
+                        self.mob_is_goal_running(mob_id, MobGoal::Beg),
+                    );
+                    if let Some(mut tame) = self.entities.get_comp_mut::<Tameable>(mob_id)
+                        && tame.wolf_pose != pose
+                    {
+                        tame.wolf_pose = pose;
+                        metadata_broadcasts.push((
+                            dim_id.clone(),
+                            mob_id,
+                            crate::protocol::entity_data::wolf_pose_entries(pose).to_vec(),
+                        ));
+                    }
+                }
                 if let Some((goal, speed)) = cat_destination {
                     nav_speed_modifier = speed;
                     self.tick_block_path(
@@ -5514,6 +5592,8 @@ impl ServerLevel {
                 } else if let Some((_, goal, sprinting)) = action_state.escape {
                     nav_speed_modifier = if mob_kind.is_feline() {
                         avoid_speed(sprinting, 0.8, 1.33)
+                    } else if mob_kind == MobKind::Wolf {
+                        1.5
                     } else {
                         avoid_speed(sprinting, 1.0, 1.2)
                     };
@@ -6354,81 +6434,65 @@ impl ServerLevel {
                             && let Some((owner_id, owner)) = owner_pos
                         {
                             let owner_eye = self.target_eye(owner_id, owner);
-                            if mob_kind == MobKind::Cat {
-                                nav_speed_modifier = 1.;
-                                if mob_pos.distance_squared(owner) >= 144. {
-                                    if full_ai {
-                                        let cache = dim_cache.for_dim(&dim_id);
-                                        for _ in 0..10 {
-                                            let dx = target_random.next_u32_bounded(7) as i32 - 3;
-                                            let dz = target_random.next_u32_bounded(7) as i32 - 3;
-                                            if dx.abs() < 2 && dz.abs() < 2 {
-                                                continue;
-                                            }
-                                            let p = owner.block_pos().offset(
-                                                dx,
-                                                target_random.next_u32_bounded(3) as i32 - 1,
-                                                dz,
-                                            );
-                                            if cache.is_loaded(p.chunk_pos())
-                                                && super::navigation::static_path_type(
-                                                    cache,
-                                                    NavigationKind::Ground,
-                                                    p,
-                                                ) == path_type::WALKABLE
-                                                && BlockPathTypeTable::global()
-                                                    .type_id(cache.get_block(p.offset(0, -1, 0)))
-                                                    != path_type::LEAVES
-                                                && mob_can_occupy_feet_cached(cache, body_spec, p)
-                                                    .is_some()
-                                            {
-                                                self.set_entity_transform(
-                                                    mob_id,
-                                                    Vec3::new(
-                                                        p.x as f64 + 0.5,
-                                                        p.y as f64,
-                                                        p.z as f64 + 0.5,
-                                                    ),
-                                                    None,
-                                                    None,
-                                                    true,
-                                                );
-                                                if let Some(mut nav) = self
-                                                    .entities
-                                                    .get_comp_mut::<MobNavigation>(mob_id)
-                                                {
-                                                    nav.stop();
-                                                }
-                                                break;
-                                            }
-                                        }
+                            nav_speed_modifier = 1.;
+                            if mob_pos.distance_squared(owner) >= 144. {
+                                let cache = dim_cache.for_dim(&dim_id);
+                                for _ in 0..10 {
+                                    let dx = target_random.next_u32_bounded(7) as i32 - 3;
+                                    let dz = target_random.next_u32_bounded(7) as i32 - 3;
+                                    if dx.abs() < 2 && dz.abs() < 2 {
+                                        continue;
                                     }
-                                } else {
-                                    self.tick_block_path(
-                                        mob_handle,
-                                        owner.block_pos(),
-                                        &dim_id,
-                                        dim_cache.for_dim(&dim_id),
-                                        nav_eval,
-                                        full_ai,
-                                        1,
+                                    let p = owner.block_pos().offset(
+                                        dx,
+                                        target_random.next_u32_bounded(3) as i32 - 1,
+                                        dz,
                                     );
-                                    if let Some(mut controls) =
-                                        self.entities.get_comp_mut::<MobControls>(mob_id)
+                                    if cache.is_loaded(p.chunk_pos())
+                                        && super::navigation::static_path_type(
+                                            cache,
+                                            NavigationKind::Ground,
+                                            p,
+                                        ) == path_type::WALKABLE
+                                        && BlockPathTypeTable::global()
+                                            .type_id(cache.get_block(p.offset(0, -1, 0)))
+                                            != path_type::LEAVES
+                                        && mob_can_occupy_feet_cached(cache, body_spec, p).is_some()
                                     {
-                                        controls.look_control.set_look_at_default(owner_eye);
+                                        self.set_entity_transform(
+                                            mob_id,
+                                            Vec3::new(
+                                                p.x as f64 + 0.5,
+                                                p.y as f64,
+                                                p.z as f64 + 0.5,
+                                            ),
+                                            None,
+                                            None,
+                                            true,
+                                        );
+                                        if let Some(mut nav) =
+                                            self.entities.get_comp_mut::<MobNavigation>(mob_id)
+                                        {
+                                            nav.stop();
+                                        }
+                                        break;
                                     }
                                 }
-                            } else if let Some((nav, controls)) =
-                                self.entities
-                                    .query_handle_mut::<(&mut MobNavigation, &mut MobControls)>(
-                                        mob_handle,
-                                    )
-                            {
-                                nav.path.clear();
-                                nav.path_index = 0;
-                                nav.direct_move = Some((owner, 1.25));
-                                controls.look_control.set_look_at_default(owner_eye);
+                            } else {
+                                self.tick_block_path(
+                                    mob_handle,
+                                    owner.block_pos(),
+                                    &dim_id,
+                                    dim_cache.for_dim(&dim_id),
+                                    nav_eval,
+                                    full_ai,
+                                    1,
+                                );
+                                if let Some(mut controls) =
+                                    self.entities.get_comp_mut::<MobControls>(mob_id)
+                                {
+                                    controls.look_control.set_look_at_default(owner_eye);
+                                }
                             }
                         } else if let Some((target, ppos)) = idle_target {
                             let target_eye = self.target_eye(target, ppos);
@@ -7297,7 +7361,7 @@ impl ServerLevel {
         self.navigation_scratch = scratch;
         for (dim, kind, pos, owner) in births {
             if let Some(child) = self.spawn_baby_mob(&dim, kind, pos)
-                && kind == MobKind::Cat
+                && mob_has_tameable(kind)
             {
                 self.set_mob_owner_uuid(child, owner);
             }
@@ -9229,13 +9293,7 @@ impl ServerLevel {
                             .get_comp::<MobCombatTarget>(mob_id)
                             .is_some_and(|c| c.pending_retaliation.is_some())
                 }
-                MobKind::Wolf => {
-                    owner_uuid.is_some()
-                        || hurt_by_target.is_some()
-                        || previous_target.is_some()
-                        || is_universally_angry
-                        || angry_at.is_some()
-                }
+                MobKind::Wolf => true,
                 _ if neutral => {
                     is_universally_angry
                         || angry_at.is_some()
@@ -9584,6 +9642,9 @@ impl ServerLevel {
                                         )
                                     })
                                 }
+                                TargetGoal::Nearest(
+                                    TargetClass::WolfPrey | TargetClass::BabyTurtle,
+                                ) if mob_kind == MobKind::Wolf && owner_uuid.is_some() => None,
                                 TargetGoal::Nearest(class) => perception.nearest_mob(
                                     class,
                                     &self.entities,
@@ -9595,7 +9656,12 @@ impl ServerLevel {
                                     |id, pos| {
                                         (class != TargetClass::BabyTurtle
                                             || self.turtle_on_land(id, &dim_id, pos))
-                                            && eligible(id, pos, !mob_kind.is_feline(), false)
+                                            && eligible(
+                                                id,
+                                                pos,
+                                                !mob_kind.is_feline() && mob_kind != MobKind::Wolf,
+                                                false,
+                                            )
                                     },
                                 ),
                                 TargetGoal::ResetUniversalAnger => unreachable!(),
@@ -12099,7 +12165,8 @@ fn uses_melee_attack_goal(kind: MobKind) -> bool {
         || kind.is_zombie_family()
         || matches!(
             kind,
-            MobKind::Creeper
+            MobKind::Wolf
+                | MobKind::Creeper
                 | MobKind::Enderman
                 | MobKind::Endermite
                 | crate::entity::ai::SILVERFISH

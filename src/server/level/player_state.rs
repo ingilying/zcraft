@@ -1405,16 +1405,16 @@ impl ServerLevel {
     }
 
     // Return false to let shared lead and animal feeding handlers consume the interaction.
-    fn interact_cat(
+    fn interact_pet(
         &mut self,
         player: EntityId,
-        cat: EntityId,
+        pet: EntityId,
         hand: i32,
         held: Option<(usize, u32)>,
     ) -> bool {
         if !matches!(hand, 0 | 1)
             || !self.can_act(player)
-            || !self.in_interaction_range(player, cat)
+            || !self.in_interaction_range(player, pet)
             || held.is_some_and(|(slot, _)| {
                 self.with_player(player, |p| {
                     super::systems::cooldown::is_item_on_cooldown(p, p.inventory.get(slot))
@@ -1426,7 +1426,11 @@ impl ServerLevel {
         let Some(uuid) = self.entities.uuid(player) else {
             return true;
         };
-        let owner = self.mob_owner_uuid(cat).flatten();
+        let Some(kind) = self.mob_kind(pet) else {
+            return true;
+        };
+        let wolf = kind == crate::entity::MobKind::Wolf;
+        let owner = self.mob_owner_uuid(pet).flatten();
         let name = held
             .and_then(|(_, item)| {
                 crate::core::GameRegistries::global()
@@ -1434,12 +1438,25 @@ impl ServerLevel {
                     .get_key_by_id(item)
             })
             .map(|key| key.to_string());
-        if let Some((slot, item)) = held
-            && name
-                .as_deref()
-                .is_some_and(|n| crate::entity::MobKind::Cat.tempt_item_names().contains(&n))
-        {
-            if owner.is_none() {
+        let food = name
+            .as_deref()
+            .is_some_and(|n| kind.tempt_item_names().contains(&n));
+        if let Some((slot, item)) = held {
+            let taming_item = if wolf {
+                name.as_deref() == Some("minecraft:bone")
+            } else {
+                food
+            };
+            if wolf
+                && (taming_item || name.as_deref() == Some("minecraft:lead"))
+                && self
+                    .entities
+                    .get_comp::<crate::entity::MobCombatTarget>(pet)
+                    .is_some_and(|c| c.anger_end_time > self.current_tick)
+            {
+                return true;
+            }
+            if owner.is_none() && taming_item {
                 self.consume_held_item(player, slot);
                 let success = self
                     .target_random
@@ -1448,48 +1465,52 @@ impl ServerLevel {
                     })
                     .next_u32_bounded(3)
                     == 0;
-                if let Some(core) = self.entities.query_one_mut::<&mut MobCore>(cat) {
+                if !wolf && let Some(core) = self.entities.query_one_mut::<&mut MobCore>(pet) {
                     core.persistence_required = true;
                 }
                 if success {
-                    self.set_mob_owner_uuid(cat, Some(uuid));
-                    if let Some(tame) = self.entities.query_one_mut::<&mut Tameable>(cat) {
+                    self.set_mob_owner_uuid(pet, Some(uuid));
+                    if let Some(tame) = self.entities.query_one_mut::<&mut Tameable>(pet) {
                         tame.sitting = true;
                     }
                 }
                 self.broadcast_to_observers(
-                    &self.entity_dimension(cat),
-                    cat,
+                    &self.entity_dimension(pet),
+                    pet,
                     false,
                     OutboundPacket::new(
                         ids::PLAY_CB_ENTITY_EVENT,
                         crate::protocol::packets::encode_entity_event(
-                            cat,
+                            pet,
                             if success { 7 } else { 6 },
                         ),
                     ),
                 );
                 return true;
             }
-            if owner == Some(uuid)
-                && let Some(living) = self.entities.living_mut(cat)
-                && living.health < living.max_health
-            {
-                let nutrition = crate::core::GameplayTables::global().item_nutrition(item);
-                living.health = (living.health + f32::from(nutrition)).min(living.max_health);
-                self.consume_held_item(player, slot);
-                return true;
-            }
-            if let Some(age) = self.entities.query_one_mut::<&mut Ageable>(cat) {
-                if age.age_ticks < 0 {
-                    if !age.age_locked {
-                        age.age_ticks += age.age_ticks.saturating_neg() / 200 * 20;
-                        self.consume_held_item(player, slot);
-                    }
+            if food && owner.is_some() {
+                if (wolf || owner == Some(uuid))
+                    && let Some(living) = self.entities.living_mut(pet)
+                    && living.health < living.max_health
+                {
+                    let nutrition = crate::core::GameplayTables::global().item_nutrition(item);
+                    living.health = (living.health
+                        + f32::from(nutrition) * if wolf { 2. } else { 1. })
+                    .min(living.max_health);
+                    self.consume_held_item(player, slot);
                     return true;
                 }
-                if age.age_ticks == 0 && age.love_ticks == 0 {
-                    return false;
+                if let Some(age) = self.entities.query_one_mut::<&mut Ageable>(pet) {
+                    if age.age_ticks < 0 {
+                        if !age.age_locked {
+                            age.age_ticks += age.age_ticks.saturating_neg() / 200 * 20;
+                            self.consume_held_item(player, slot);
+                        }
+                        return true;
+                    }
+                    if age.age_ticks == 0 && age.love_ticks == 0 {
+                        return false;
+                    }
                 }
             }
         }
@@ -1497,9 +1518,17 @@ impl ServerLevel {
             return false;
         }
         if owner == Some(uuid)
-            && let Some(tame) = self.entities.query_one_mut::<&mut Tameable>(cat)
+            && let Some(tame) = self.entities.query_one_mut::<&mut Tameable>(pet)
         {
             tame.sitting = !tame.sitting;
+            if wolf
+                && let Some(combat) = self
+                    .entities
+                    .query_one_mut::<&mut crate::entity::MobCombatTarget>(pet)
+            {
+                combat.target_entity = None;
+                combat.target_selector = Default::default();
+            }
         }
         true
     }
@@ -1538,8 +1567,8 @@ impl ServerLevel {
                 (!stack.is_empty()).then_some((slot, stack.item_id))
             })
             .flatten();
-        if self.mob_kind(target_id) == Some(MobKind::Cat)
-            && self.interact_cat(entity_id, target_id, hand, held_info)
+        if matches!(self.mob_kind(target_id), Some(MobKind::Cat | MobKind::Wolf))
+            && self.interact_pet(entity_id, target_id, hand, held_info)
         {
             return;
         }
@@ -1897,17 +1926,6 @@ impl ServerLevel {
             return;
         }
 
-        // 0c. Tamed wolf sitting toggle.
-        let player_uuid = self.entities.uuid(entity_id);
-        if mob_kind != MobKind::Cat
-            && let Some(puuid) = player_uuid
-            && let Some(tame) = self.entities.query_one_mut::<&mut Tameable>(target_id)
-            && tame.owner_uuid == Some(puuid)
-        {
-            tame.sitting = !tame.sitting;
-            return;
-        }
-
         // 1. Piglin bartering with gold_ingot -> drops ender_pearl
         if mob_kind == MobKind::Piglin && item_name == "minecraft:gold_ingot" {
             self.consume_held_item(entity_id, held_slot);
@@ -1985,19 +2003,6 @@ impl ServerLevel {
                 }
                 return;
             }
-        }
-
-        if mob_kind == MobKind::Wolf && item_name == "minecraft:bone" {
-            self.consume_held_item(entity_id, held_slot);
-            if let Some(puuid) = player_uuid
-                && let Some((core, tame)) = self
-                    .entities
-                    .query_one_mut::<(&mut MobCore, &mut Tameable)>(target_id)
-            {
-                tame.owner_uuid = Some(puuid);
-                core.persistence_required = true;
-            }
-            return;
         }
 
         // 1c. Attaching/detaching Lead on a passive or tameable mob.
@@ -2156,6 +2161,7 @@ impl ServerLevel {
                     | crate::entity::ai::MOOSHROOM
                     | crate::entity::ai::OCELOT
                     | MobKind::Cat
+                    | MobKind::Wolf
                     | MobKind::Sheep
                     | MobKind::Pig
                     | MobKind::Chicken

@@ -14001,3 +14001,327 @@ async fn a6_cat_rest() {
         assert!(!level.mob_is_goal_running(cat, goal));
     }
 }
+
+#[tokio::test]
+async fn a6_wolf_matches_dedicated_paper() {
+    use zcraft::nbt::NbtTag;
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a6_wolf.json"), &["--wolf"]);
+    let expected = &frames[0];
+    let (mut level, _rx) = a4_scene().await;
+    let mut prey = Vec::new();
+    let mut pet = None;
+    for (x, z, kind, key) in [
+        (4.5, 4.5, MobKind::Sheep, "sheep_hurt"),
+        (28.5, 4.5, MobKind::Sheep, "pet_sheep_hurt"),
+        (4.5, 26.5, MobKind::Skeleton, "skeleton_hurt"),
+        (
+            28.5,
+            26.5,
+            MobKind::by_name("turtle").unwrap(),
+            "turtle_hurt",
+        ),
+    ] {
+        let wolf = level
+            .spawn_mob(MobKind::Wolf, Vec3::new(x, 80., z))
+            .unwrap();
+        if key == "pet_sheep_hurt" {
+            let mut tag = level.entity_to_nbt(wolf).unwrap();
+            tag.insert("Owner", NbtTag::IntArray(vec![1, 2, 3, 4]));
+            tag.insert("Sitting", NbtTag::Byte(1));
+            level.remove_entity(wolf);
+            assert!(level.spawn_entity_from_nbt(wolf, &tag));
+            pet = Some(wolf);
+        }
+        let pos = Vec3::new(x + 1., 80., z);
+        let id = if key == "turtle_hurt" {
+            level.spawn_baby_mob(zcraft::world::DIM_OVERWORLD, kind, pos)
+        } else {
+            level.spawn_mob(kind, pos)
+        }
+        .unwrap();
+        level.set_mob_no_ai(id, true);
+        prey.push((id, key, level.entity_health(id).unwrap()));
+    }
+    for _ in 0..100 {
+        level.tick().await;
+    }
+    for (id, key, hp) in prey {
+        assert_eq!(
+            expected[key],
+            level.entity_health(id).is_none_or(|h| h < hp),
+            "{key}"
+        );
+    }
+    let pos = level.entity_position(pet.unwrap()).unwrap();
+    assert_eq!(
+        expected["position"],
+        serde_json::json!([pos.x, pos.y, pos.z])
+    );
+}
+
+#[tokio::test]
+async fn a6_wolf_taming() {
+    use zcraft::protocol::entity_data::{EntityDataValue, decode_set_entity_data};
+    let (mut level, h, mut rx) = a4_scene_handle().await;
+    level.with_player_mut(1, |p| {
+        p.game_mode = GameMode::Survival;
+        p.inventory
+            .set(36, ItemStack::from_name("minecraft:bone", 64).unwrap());
+    });
+    let wolf = level
+        .spawn_mob(MobKind::Wolf, Vec3::new(14.5, 80., 12.5))
+        .unwrap();
+    tick_until_goal(&mut level, wolf, MobGoal::Beg).await;
+    assert!(
+        drain(&mut rx)
+            .iter()
+            .any(|p| p.id == ids::PLAY_CB_SET_ENTITY_DATA
+                && decode_set_entity_data(&p.body)
+                    .is_ok_and(|(id, data)| id == wolf
+                        && data.contains(&(20, EntityDataValue::Boolean(true)))))
+    );
+    let interact = || {
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: wolf,
+            hand: 0,
+        })
+    };
+    for _ in 0..40 {
+        interact();
+        level.tick().await;
+        if level.mob_owner_uuid(wolf).flatten().is_some() {
+            break;
+        }
+    }
+    assert_eq!(level.mob_owner_uuid(wolf).unwrap(), level.entity_uuid(1));
+    assert_eq!(level.entity_health(wolf), Some(40.));
+    tick_until_goal(&mut level, wolf, MobGoal::SitWhenOrdered).await;
+    level.with_living_mut(wolf, |l| l.health = 23.);
+    level.with_player_mut(1, |p| {
+        p.inventory.set(
+            36,
+            ItemStack::from_name("minecraft:cooked_beef", 1).unwrap(),
+        )
+    });
+    interact();
+    level.tick().await;
+    assert_eq!(level.entity_health(wolf), Some(39.));
+    assert_eq!(level.mob_is_sitting(wolf), Some(true));
+    let tag = level.entity_to_nbt(wolf).unwrap();
+    level.remove_entity(wolf);
+    assert!(level.spawn_entity_from_nbt(wolf, &tag));
+    assert_eq!(level.entity_health(wolf), Some(39.));
+    interact();
+    level.tick().await;
+    assert_eq!(level.mob_is_sitting(wolf), Some(false));
+    let far = Vec3::new(34.5, 80., 12.5);
+    level.set_entity_transform(1, far, None, None, true);
+    tick_until_goal(&mut level, wolf, MobGoal::FollowOwner).await;
+    for _ in 0..20 {
+        level.tick().await;
+    }
+    assert!(level.entity_position(wolf).unwrap().distance_squared(far) < 21.);
+    assert!(!level.mob_is_goal_running(wolf, MobGoal::Beg));
+}
+
+#[tokio::test]
+async fn a6_wolf_llama() {
+    use zcraft::entity::ai::AvoidSpecies;
+    use zcraft::nbt::NbtTag;
+    let (mut level, _rx) = a4_scene().await;
+    let wolf = level
+        .spawn_mob(MobKind::Wolf, Vec3::new(9.5, 80., 8.5))
+        .unwrap();
+    let llama = level
+        .spawn_mob(MobKind::by_name("llama").unwrap(), Vec3::new(7.5, 80., 8.5))
+        .unwrap();
+    let mut tag = level.entity_to_nbt(llama).unwrap();
+    tag.insert("Strength", NbtTag::Int(5));
+    level.remove_entity(llama);
+    assert!(level.spawn_entity_from_nbt(llama, &tag));
+    level.set_mob_no_ai(llama, true);
+    let avoid = MobGoal::AvoidEntity(AvoidSpecies::Llama);
+    tick_until_goal(&mut level, wolf, avoid).await;
+    let pet = level
+        .spawn_mob(MobKind::Wolf, Vec3::new(7.5, 80., 10.5))
+        .unwrap();
+    level.set_mob_owner_uuid(pet, level.entity_uuid(1));
+    for _ in 0..20 {
+        level.tick().await;
+        assert!(!level.mob_is_goal_running(pet, avoid));
+        assert_eq!(level.mob_target(wolf), Some(None));
+    }
+    assert!(
+        level
+            .entity_position(wolf)
+            .unwrap()
+            .distance_squared(level.entity_position(llama).unwrap())
+            > 4.
+    );
+}
+
+#[tokio::test]
+async fn a6_wolf_breed() {
+    let (mut level, h, _rx) = a4_scene_handle().await;
+    level.with_player_mut(1, |p| {
+        p.inventory
+            .set(36, ItemStack::from_name("minecraft:salmon", 4).unwrap())
+    });
+    let owner = level.entity_uuid(1);
+    for x in [13.5, 14.5] {
+        let id = level
+            .spawn_mob(MobKind::Wolf, Vec3::new(x, 80., 11.5))
+            .unwrap();
+        level.set_mob_owner_uuid(id, owner);
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: id,
+            hand: 0,
+        });
+    }
+    level.with_player_mut(1, |p| p.game_mode = GameMode::Survival);
+    level.tick().await;
+    level.with_player_mut(1, |p| p.inventory.set(36, ItemStack::empty()));
+    for _ in 0..100 {
+        level.tick().await;
+    }
+    let wolves = level.find_mobs_by_kind(MobKind::Wolf);
+    assert_eq!(wolves.len(), 3);
+    let baby = wolves
+        .into_iter()
+        .find(|&id| level.mob_is_baby(id) == Some(true))
+        .unwrap();
+    assert_eq!(level.mob_owner_uuid(baby), Some(owner));
+}
+
+#[tokio::test]
+async fn a6_wolf_prey() {
+    let (mut level, _rx) = a4_scene().await;
+    let wolf = level
+        .spawn_mob(MobKind::Wolf, Vec3::new(8.5, 80., 8.5))
+        .unwrap();
+    let turtle = MobKind::by_name("turtle").unwrap();
+    for (kind, x) in [(MobKind::Cow, 7.5), (turtle, 9.5)] {
+        let prey = level.spawn_mob(kind, Vec3::new(x, 80., 8.5)).unwrap();
+        level.set_mob_no_ai(prey, true);
+    }
+    level.remove_mob_goal(wolf, MobGoal::RandomStroll);
+    for _ in 0..80 {
+        level.tick().await;
+        assert_eq!(level.mob_target(wolf), Some(None));
+    }
+    let rabbit = level
+        .spawn_mob(
+            MobKind::by_name("rabbit").unwrap(),
+            Vec3::new(11.5, 80., 8.5),
+        )
+        .unwrap();
+    level.set_mob_no_ai(rabbit, true);
+    level.remove_mob_goal(wolf, MobGoal::MeleeChase);
+    tick_until_target(&mut level, wolf, rabbit).await;
+    for _ in 0..100 {
+        if level.mob_is_goal_running(wolf, MobGoal::LeapAtTarget) {
+            break;
+        }
+        level.tick().await;
+    }
+    assert!(level.mob_is_goal_running(wolf, MobGoal::LeapAtTarget));
+    assert!((level.entity_position(wolf).unwrap().y - 80.4).abs() < 1e-5);
+    level.set_mob_owner_uuid(wolf, level.entity_uuid(1));
+    assert_eq!(level.mob_target(wolf), Some(None));
+}
+
+#[tokio::test]
+async fn a6_wolf_idle() {
+    let (mut level, _rx) = a4_scene().await;
+    let wolf = level
+        .spawn_mob(MobKind::Wolf, Vec3::new(8.5, 80., 8.5))
+        .unwrap();
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    let pos = BlockPos::new(8, 80, 8);
+    level.set_world_block(pos, water).await;
+    tick_until_goal(&mut level, wolf, MobGoal::Float).await;
+    level.set_world_block(pos, 0).await;
+    for goal in [
+        MobGoal::LookAtPlayer,
+        MobGoal::RandomLookAround,
+        MobGoal::RandomStroll,
+    ] {
+        for _ in 0..1000 {
+            let mut near = level.entity_position(wolf).unwrap();
+            near.x += 8.;
+            level.set_entity_transform(1, near, None, None, true);
+            level.tick().await;
+            if level.mob_is_goal_running(wolf, goal) {
+                break;
+            }
+        }
+        assert!(level.mob_is_goal_running(wolf, goal), "{goal:?}");
+    }
+    assert!(level.hurt(wolf, Some(1), DamageKind::Lava, 1.));
+    tick_until_goal(&mut level, wolf, MobGoal::Panic).await;
+}
+
+#[tokio::test]
+async fn a6_wolf_anger_blocks_taming() {
+    let (mut level, h, _rx) = a4_scene_handle().await;
+    level.with_player_mut(1, |p| {
+        p.game_mode = GameMode::Survival;
+        p.inventory
+            .set(36, ItemStack::from_name("minecraft:bone", 4).unwrap());
+    });
+    let wolf = level
+        .spawn_mob(MobKind::Wolf, Vec3::new(14.5, 80., 12.5))
+        .unwrap();
+    assert!(level.hurt(wolf, Some(1), DamageKind::Melee, 1.));
+    tick_until_target(&mut level, wolf, 1).await;
+    assert!(!level.mob_is_goal_running(wolf, MobGoal::Panic));
+    h.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: wolf,
+        hand: 0,
+    });
+    level.tick().await;
+    assert_eq!(level.with_player(1, |p| p.inventory.get(36).count), Some(4));
+    assert_eq!(level.mob_owner_uuid(wolf), Some(None));
+}
+
+#[tokio::test]
+async fn a6_wolf_tamed_prey_filter() {
+    let (mut level, _rx) = a4_scene().await;
+    let wolf = level
+        .spawn_mob(MobKind::Wolf, Vec3::new(12.5, 80., 9.5))
+        .unwrap();
+    let fox = level
+        .spawn_mob(MobKind::by_name("fox").unwrap(), Vec3::new(15.5, 80., 9.5))
+        .unwrap();
+    level.set_mob_no_ai(fox, true);
+    tick_until_target(&mut level, wolf, fox).await;
+    level.set_mob_owner_uuid(wolf, level.entity_uuid(1));
+    let baby = level
+        .spawn_baby_mob(
+            zcraft::world::DIM_OVERWORLD,
+            MobKind::by_name("turtle").unwrap(),
+            Vec3::new(14.5, 80., 9.5),
+        )
+        .unwrap();
+    level.set_mob_no_ai(baby, true);
+    for _ in 0..64 {
+        level.tick().await;
+        assert_eq!(level.mob_target(wolf), Some(None));
+    }
+    let stray = level
+        .spawn_mob(
+            MobKind::by_name("stray").unwrap(),
+            Vec3::new(15.5, 80., 13.5),
+        )
+        .unwrap();
+    level.set_mob_no_ai(stray, true);
+    tick_until_target(&mut level, wolf, stray).await;
+    level.set_entity_transform(1, Vec3::new(200.5, 80., 8.5), None, None, true);
+    level.tick_despawn_sphere();
+    assert!(level.has_entity(wolf));
+}

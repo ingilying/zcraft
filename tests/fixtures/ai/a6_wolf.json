@@ -1,0 +1,13 @@
+[
+  {
+    "sheep_hurt": true,
+    "pet_sheep_hurt": false,
+    "skeleton_hurt": true,
+    "turtle_hurt": true,
+    "position": [
+      28.5,
+      80.0,
+      4.5
+    ]
+  }
+]

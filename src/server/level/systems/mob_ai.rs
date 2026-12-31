@@ -254,8 +254,11 @@ pub(in crate::server::level) struct Perception {
     pub inactive_mobs: Vec<(EntityId, hecs::Entity)>,
     armadillos: MobGrid,
     wolves: MobGrid,
+    llamas: MobGrid,
     turtles: MobGrid,
     rabbits: MobGrid,
+    skeletons: MobGrid,
+    wolf_prey: MobGrid,
     farm_animals: MobGrid,
     pub villagers_grid: MobGrid,
     pub golems_grid: MobGrid,
@@ -301,7 +304,10 @@ impl Perception {
         let mut inactive_mobs: Vec<(EntityId, hecs::Entity)> = Vec::new();
         let mut armadillos = MobGrid::new();
         let mut wolves = MobGrid::new();
+        let mut llamas = MobGrid::new();
         let mut rabbits = MobGrid::new();
+        let mut skeletons = MobGrid::new();
+        let mut wolf_prey = MobGrid::new();
         let mut turtles = MobGrid::new();
         let mut farm_animals: MobGrid = HashMap::new();
         let mut villagers_grid: MobGrid = HashMap::new();
@@ -338,6 +344,20 @@ impl Perception {
                 }
             }
             if !living.dead {
+                if matches!(
+                    core.mob_kind.entity_type_name(),
+                    "minecraft:sheep" | "minecraft:rabbit" | "minecraft:fox"
+                ) {
+                    wolf_prey
+                        .entry(spatial_cell(tf.position))
+                        .or_default()
+                        .push((seq, handle));
+                } else if core.mob_kind.is_abstract_skeleton() {
+                    skeletons
+                        .entry(spatial_cell(tf.position))
+                        .or_default()
+                        .push((seq, handle));
+                }
                 match core.mob_kind {
                     MobKind::Pig
                     | MobKind::Cow
@@ -389,6 +409,16 @@ impl Perception {
                         .entry(spatial_cell(tf.position))
                         .or_default()
                         .push((seq, handle)),
+                    k if matches!(
+                        k.entity_type_name(),
+                        "minecraft:llama" | "minecraft:trader_llama"
+                    ) =>
+                    {
+                        llamas
+                            .entry(spatial_cell(tf.position))
+                            .or_default()
+                            .push((seq, handle))
+                    }
                     MobKind::Wolf => wolves
                         .entry(spatial_cell(tf.position))
                         .or_default()
@@ -458,8 +488,11 @@ impl Perception {
             inactive_mobs,
             armadillos,
             wolves,
+            llamas,
             turtles,
             rabbits,
+            skeletons,
+            wolf_prey,
             farm_animals,
             villagers_grid,
             golems_grid,
@@ -557,6 +590,7 @@ impl Perception {
             AvoidSpecies::Cat => &self.cats_grid,
             AvoidSpecies::Armadillo => &self.armadillos,
             AvoidSpecies::Wolf => &self.wolves,
+            AvoidSpecies::Llama => &self.llamas,
         };
         if grid.is_empty() {
             return None;
@@ -622,6 +656,8 @@ impl Perception {
         let grid = match class {
             TargetClass::Villager => &self.villagers_grid,
             TargetClass::Rabbit => &self.rabbits,
+            TargetClass::AbstractSkeleton => &self.skeletons,
+            TargetClass::WolfPrey => &self.wolf_prey,
             TargetClass::Chicken => &self.farm_animals,
             TargetClass::BabyTurtle => &self.turtles,
             TargetClass::IronGolem => &self.golems_grid,
