@@ -93,7 +93,7 @@
 
 ### A0 进度与复现
 
-- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：798 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 303 通过、116 近似、375 待办、3 无目标注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
+- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：798 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 329 通过、112 近似、353 待办、3 无目标注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
 - [x] 控制位。生成列 `flags` 记录每个注册目标的 `Goal.Flag` 集合：把注册表达式解析到 Paper 目标类，沿 `extends` 取最近一个在构造器中调用 `setFlags` 的类，并应用同一方法内后续对同一接收者的 `setFlags`，即 Guardian 对闲逛目标的改写。共解析 189 个目标类，41 个不占控制位。类名无法解析、重名或继承链不以 `Goal` 结尾时失败。
 - [x] Rust 侧对照。运行 `cargo test --lib goal_manifest_tracks_rust_registrations`（[测试](../src/entity/ai.rs#L3384)）：每个已建模的 Rust 注册必须有清单行认领，每个认领必须真实存在，`pass` 必须给出测试名，近似和通过行的控制位必须等于该物种在 Rust 中的声明。[mob_goal_flags](../src/entity/ai.rs#L848) 和 [target_goal_flags](../src/entity/ai.rs#L1119) 按物种取值，此项查出 14 行控制位与 Paper 不一致并已按 Paper 修正。
 - [ ] 清单仍缺触发与停止条件、其余构造参数、记忆读写和物种实际绑定测试。静态解析不处理字符串和注释中的括号。
@@ -351,6 +351,16 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 - [Parrot.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/parrot/Parrot.java) 的 8 条目标注册已接入。[驯服与跟随](../tests/phase6_smoke.rs#L14400)检查种子驯服（每次十分之一概率、成功不坐下）、空手切换坐下、主人跟随与饼干致死；驯服后距主人 25 格开始跟随，1 格内停止。另测[空闲与恐慌](../tests/phase6_smoke.rs#L14477)：浮水、注视玩家、树木附近的巡飞与受击逃跑。
 - [落肩与离肩](../tests/phase6_smoke.rs#L14334)检查落肩条件（在地面、与主碰撞箱重叠、未坐下、未拴绳、主人未骑乘且未飞行）、左右肩槽位与元数据 19/20 变种同步、玩家受伤或飞行、睡眠、摔落与溺水时释放并恢复原 UUID、主人、变种和生命值。[跟随其他物种](../tests/phase6_smoke.rs#L14455)排除同类，仅跟随附近其他生物。[模仿](../tests/phase6_smoke.rs#L14565)检查夜间靠近僵尸时播放对应模仿音效。
 - [专服对照](../tests/phase6_smoke.rs#L14515)读取[固定场景](../tests/fixtures/ai/a6_parrot.json)，核对野鹦鹉 10 刻的下落高度，以及 100 刻后坐下家鹦鹉的位置、变种、主人与坐姿。运行 `cargo test --locked --test phase6_smoke a6_parrot`，设置 `ZCRAFT_PAPER_SERVER_JAR` 可重新采样。其余交互、落肩与模仿仅做 Rust 回归。未验证唱片机跳舞、饼干毒药效果、肩部挂载位置或真实客户端表现。
+
+### A6 第六批　兔子
+
+- [Rabbit.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/rabbit/Rabbit.java) 的 12 条目标和 3 条索敌注册已接入。[目标测试](../tests/phase6_smoke.rs#L14601)覆盖浮水、粉雪攀行、恐慌、繁殖、胡萝卜引诱、注视观察、randomStroll 与 `RabbitType`/`MoreCarrotTicks` 保存。[避敌与偷菜测试](../tests/phase6_smoke.rs#L14674)检查避开玩家 8 格、狼 10 格、怪物 4 格，以及在 `mobGriefing` 开启时啃食成熟胡萝卜、年龄减一、`MoreCarrotTicks=40` 并关闭时阻止。
+- [杀手兔测试](../tests/phase6_smoke.rs#L14774)用 `RabbitType=99` 读取后启用近战、受击反击和对玩家、狼的索敌；未覆盖生物群系变种分布、跳跃动画细节与胡萝卜掉落随机。未做专服采样。
+
+### A6 第七批　北极熊
+
+- [PolarBear.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/polarbear/PolarBear.java) 的 7 条目标与 5 条索敌注册已接入。[空闲与幼熊跟随](../tests/phase6_smoke.rs#L14812)覆盖浮水、近战、恐慌、跟亲、漫游、注视与随机张望；[目标与近战](../tests/phase6_smoke.rs#L14852)检查成年熊索敌狐狸并造成近战伤害、幼熊不索敌狐狸、成年熊护幼时索敌玩家、受击反击和幼熊受击不索敌；原有[中立愤怒与通用愤怒](../tests/phase6_smoke.rs#L3428)用例继续覆盖愤怒索敌与重置。
+- 未覆盖警告站立动画与元数据、幼熊受伤后通知成年熊的完整链路、北极熊生成群系规则和专服对照。
 
 ### A4–A10　逐族接入
 
