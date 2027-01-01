@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -24,6 +24,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
     console.command("fill 0 79 -16 47 79 31 dirt")
     if parrot:
         return parrot_scene(console)
+    if marine:
+        return marine_scene(console)
     if schools:
         return school_scene(console)
     if puffers:
@@ -570,6 +572,29 @@ def parrot_scene(console):
                    "variant": int(re.search(r"entity data: (\d+)", console.command(pet + "Variant")).group(1)),
                    "owner": "[I; 1, 2, 3, 4]" in console.command(pet + "Owner"),
                    "sitting": "entity data: 1b" in console.command(pet + "Sitting")})
+    return frames
+
+
+def marine_scene(console):
+    for x, kind, tag in [(6, "squid", "normal"), (12, "glow_squid", "glow"), (18, "dolphin", "wet")]:
+        console.command(f"fill {x-1} 79 7 {x+1} 81 9 glass", f"setblock {x} 80 8 water",
+                        f'summon {kind} {x}.5 80 8.5 {{Tags:["{tag}"],PersistenceRequired:1b}}')
+    console.command("weather clear", "fill 24 79 7 26 81 9 glass hollow",
+                    'summon dolphin 25.5 80 8.5 {Tags:["dry"],PersistenceRequired:1b}',
+                    'summon pig 14.5 80 8.5 {Tags:["source"],NoAI:1b}',
+                    *(f"damage @e[tag={tag},limit=1] 1 mob_attack by @e[tag=source,limit=1]"
+                      for tag in ("normal", "glow")))
+    def read(tag, field):
+        out = console.command(f"data get entity @e[tag={tag},limit=1] {field}")
+        return int(re.search(r"entity data: (-?\d+)", out).group(1))
+    frames = []
+    last = 0
+    for tick in (1, 50, 99, 100):
+        console.step(tick - last)
+        last = tick
+        frames.append(dict(tick=tick, dark=read("glow", "DarkTicksRemaining"),
+                           squid=read("normal", "Health"), air=read("wet", "Air"),
+                           wet=read("wet", "Moistness"), dry=read("dry", "Moistness")))
     return frames
 
 
@@ -1247,7 +1272,7 @@ def family_scene(console, animals):
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="zcraft-a4-") as temp:
         work = Path(temp)
-        water = "      water: 0\n" if "--schools" in sys.argv[2:] else ""
+        water = "      water: 0\n" if {"--schools", "--marine"}.intersection(sys.argv[2:]) else ""
         (work / "spigot.yml").write_text(
             "world-settings:\n  default:\n    entity-activation-range:\n      animals: 0\n      monsters: 0\n" + water)
         if "--schools" in sys.argv[2:]:
@@ -1280,4 +1305,5 @@ if __name__ == "__main__":
                 "--bees" in sys.argv[2:],
                 "--puffers" in sys.argv[2:],
                 "--schools" in sys.argv[2:],
+                "--marine" in sys.argv[2:],
             ), indent=2))

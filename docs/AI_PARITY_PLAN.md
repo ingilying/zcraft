@@ -93,7 +93,7 @@
 
 ### A0 进度与复现
 
-- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：791 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 491 通过、94 近似、197 待办、9 无目标或未调用的父类注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
+- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：791 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 510 通过、91 近似、181 待办、9 无目标或未调用的父类注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
 - [x] 控制位。生成列 `flags` 记录每个注册目标的 `Goal.Flag` 集合：把注册表达式解析到 Paper 目标类，沿 `extends` 取最近一个在构造器中调用 `setFlags` 的类，并应用同一方法内后续对同一接收者的 `setFlags`，即 Guardian 对闲逛目标的改写。共解析 189 个目标类，41 个不占控制位。类名无法解析、重名或继承链不以 `Goal` 结尾时失败。
 - [x] Rust 侧对照。运行 `cargo test --lib goal_manifest_tracks_rust_registrations`（[测试](../src/entity/ai.rs#L3384)）：每个已建模的 Rust 注册必须有清单行认领，每个认领必须真实存在，`pass` 必须给出测试名，近似和通过行的控制位必须等于该物种在 Rust 中的声明。[mob_goal_flags](../src/entity/ai.rs#L848) 和 [target_goal_flags](../src/entity/ai.rs#L1119) 按物种取值，此项查出 14 行控制位与 Paper 不一致并已按 Paper 修正。
 - [ ] 清单仍缺触发与停止条件、其余构造参数、记忆读写和物种实际绑定测试。静态解析不处理字符串和注释中的括号。
@@ -410,6 +410,13 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 - [临时 Paper 插件](../tools/PaperSchoolProbe.java)读取每条鱼的群体上限、当前群体大小和跟随状态。[专服对照](../tests/phase6_smoke.rs#L17371)按[快照](../tests/fixtures/ai/a7_schools.json)检查第 100 刻独游、第 240 刻各自三条成群、移除首领后第 480 刻各自两条重新结群。设置 `ZCRAFT_PAPER_SERVER_JAR` 后运行 `cargo test --locked --test phase6_smoke a7_schools_matches_dedicated_paper` 可重新采样。
 - [容量与动态移除](../tests/phase6_smoke.rs#L17474)验证鳕鱼与热带鱼上限 8、鲑鱼上限 5，跟随目标移除后释放空位。[小型鲑鱼狭道](../tests/phase6_smoke.rs#L17428)验证沿一格宽水道跟进、超出 11 格后脱离。[体型对照](../tests/phase6_smoke.rs#L17518)在两个水池间设置一格宽通道，小型和中型鲑鱼能跟过去，宽 1.05 格的大型鲑鱼留在原侧。[热带鱼装桶放生](../tests/physics_fluid_p3.rs#L1597)验证原群体释放空位、放生标志和重新结群。
 - 四种鱼接入水中转向、速度插值、浮力和阻力。运行 `cargo test --locked --lib --test phase6_smoke --test physics_fluid_p3 -- a7_ pufferfish goal_manifest`。狭道、装桶和移动控制使用 Rust 回归。未验证自然生成时的整群初始化、逐刻速度及随机分布。
+
+### A7 第三批　鱿鱼、发光鱿鱼和海豚
+
+- A7 已覆盖 7/15 种。本批新增 19 条目标注册验证。两种鱿鱼各 2 条，海豚 15 条。[海洋生物逻辑](../src/server/level/mob_ai/marine.rs)处理鱿鱼游动、受击逃逸和喷墨，以及海豚换气、找水、跟游、寻宝、拾物与抛物等行为。
+- [专服对照](../tests/phase6_smoke.rs#L17594)在第 1、50、99、100 刻检查鱿鱼生命值、发光鱿鱼暗淡倒计时、海豚水下空气和水中、离水湿度。[快照](../tests/fixtures/ai/a7_marine.json)由 `tools/paper_a4.py --marine` 采集。设置 `ZCRAFT_PAPER_SERVER_JAR` 后运行 `cargo test --locked --test phase6_smoke a7_marine_matches_dedicated_paper` 可重采。
+- [鱿鱼回归](../tests/phase6_smoke.rs#L17671)检查逃逸位移、脱离范围、喷墨次数和暗淡计时读档。[海豚回归](../tests/phase6_smoke.rs#L17729)检查上浮换气、干燥伤害、喂鱼后游向沉船、海豚的恩惠、物品数量与拾取延迟、跃水、避让守卫者、反击和跟随骑手。运行 `cargo test --locked --test phase6_smoke -- a7_squid a7_dolphin a7_marine`。
+- 寻宝只检索周围 50 区块范围内已加载的结构起点。跟随船和鹦鹉螺使用模拟骑手输入。随机动作、逐刻移动轨迹和真实客户端表现尚未做专服对照。
 
 ### A4–A10　逐族接入
 

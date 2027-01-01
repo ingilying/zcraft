@@ -4934,8 +4934,8 @@ async fn terrain_flying_mob_and_body_rotation_and_smooth_swimming_controls() {
     level.tick().await;
     let dolphin_vel = level.entity_velocity(dolphin).unwrap();
     assert!(
-        dolphin_vel.y > 0.0,
-        "Dolphin SmoothSwimmingMoveControl must apply upward +0.005 buoyancy in water: {dolphin_vel:?}"
+        (dolphin_vel.y - (0.005 * 0.9 - 0.005)).abs() < 1e-6,
+        "Dolphin travel applies drag and idle sinking after buoyancy {dolphin_vel:?}"
     );
 }
 
@@ -17563,5 +17563,429 @@ async fn a7_salmon_size_controls_passage_through_gap() {
         } else {
             assert!(gap < 2., "{size}: {gap}");
         }
+    }
+}
+
+fn marine_pool(level: &ServerLevel, top: i32) {
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    for x in 0..=2 {
+        for z in -1..=1 {
+            let chunk = level.chunks.get_loaded_sync(ChunkPos::new(x, z)).unwrap();
+            let mut c = chunk.write().unwrap();
+            for a in 0..16 {
+                for b in 0..16 {
+                    for y in 80..=top {
+                        c.set_block(a, y, b, water);
+                    }
+                }
+            }
+        }
+    }
+}
+fn dolphin(level: &mut ServerLevel, pos: Vec3) -> i32 {
+    level
+        .spawn_mob(MobKind::by_name("dolphin").unwrap(), pos)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a7_marine_matches_dedicated_paper() {
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a7_marine.json"), &["--marine"]);
+    let (mut level, _rx) = a4_scene().await;
+    let regs = GameRegistries::global();
+    let mut ids = Vec::new();
+    for (x, name) in [
+        (6, "squid"),
+        (12, "glow_squid"),
+        (18, "dolphin"),
+        (25, "dolphin"),
+    ] {
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let block = if (dx, dy, dz) != (0, 0, 0) {
+                        "minecraft:glass"
+                    } else if x == 25 {
+                        "minecraft:air"
+                    } else {
+                        "minecraft:water"
+                    };
+                    level
+                        .set_world_block(
+                            BlockPos::new(x + dx, 80 + dy, 8 + dz),
+                            regs.block_state_id(block).unwrap(),
+                        )
+                        .await;
+                }
+            }
+        }
+        ids.push(
+            level
+                .spawn_mob(
+                    MobKind::by_name(name).unwrap(),
+                    Vec3::new(x as f64 + 0.5, 80., 8.5),
+                )
+                .unwrap(),
+        );
+    }
+    let source = level
+        .spawn_mob(MobKind::Pig, Vec3::new(14.5, 80., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(source, true);
+    for &id in &ids[..2] {
+        assert!(level.hurt(id, Some(source), DamageKind::Melee, 1.));
+    }
+    let mut last = 0;
+    for f in frames {
+        let tick = f["tick"].as_u64().unwrap();
+        for _ in last..tick {
+            level.tick().await;
+        }
+        last = tick;
+        assert_eq!(level.entity_health(ids[0]).unwrap() as i32, f["squid"]);
+        assert_eq!(
+            level
+                .entity_to_nbt(ids[1])
+                .unwrap()
+                .get_int("DarkTicksRemaining")
+                .unwrap(),
+            f["dark"]
+        );
+        assert_eq!(level.entity_living(ids[2]).unwrap().air_supply, f["air"]);
+        for (index, key) in [(2, "wet"), (3, "dry")] {
+            assert_eq!(
+                level
+                    .entity_to_nbt(ids[index])
+                    .unwrap()
+                    .get_int("Moistness")
+                    .unwrap(),
+                f[key]
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a7_squid_motion_and_ink() {
+    for name in ["squid", "glow_squid"] {
+        let (mut level, mut rx) = a4_scene().await;
+        marine_pool(&level, 94);
+        let id = level
+            .spawn_mob(MobKind::by_name(name).unwrap(), Vec3::new(14.5, 86., 8.5))
+            .unwrap();
+        level.tick().await;
+        assert!(level.mob_is_goal_running(id, MobGoal::SquidRandom));
+        assert!(!level.mob_is_goal_running(id, MobGoal::SquidFlee));
+        let attacker = level
+            .spawn_mob(MobKind::Pig, Vec3::new(12.5, 86., 8.5))
+            .unwrap();
+        level.set_mob_no_ai(attacker, true);
+        drain(&mut rx);
+        assert!(level.hurt(id, Some(attacker), DamageKind::Melee, 1.));
+        assert!(!level.hurt(id, Some(attacker), DamageKind::Melee, 1.));
+        assert_eq!(
+            drain(&mut rx)
+                .iter()
+                .filter(|p| p.id == ids::PLAY_CB_LEVEL_PARTICLES)
+                .count(),
+            30
+        );
+        tick_until_goal(&mut level, id, MobGoal::SquidFlee).await;
+        assert!(level.mob_is_goal_running(id, MobGoal::SquidRandom));
+        for _ in 0..33 {
+            level.tick().await;
+        }
+        assert!(level.entity_position(id).unwrap().x > 15.5);
+        level.set_entity_position(id, Vec3::new(14.5, 86., 8.5));
+        level.set_entity_velocity(id, Vec3::ZERO);
+        level.set_entity_position(attacker, Vec3::new(1., 86., 8.5));
+        for _ in 0..3 {
+            level.tick().await;
+        }
+        assert!(!level.mob_is_goal_running(id, MobGoal::SquidFlee));
+        let tag = level.entity_to_nbt(id).unwrap();
+        if name == "glow_squid" {
+            let remaining = tag.get_int("DarkTicksRemaining").unwrap();
+            assert!((1..100).contains(&remaining));
+            level.remove_entity(id);
+            assert!(level.spawn_entity_from_nbt(id, &tag));
+            level.tick().await;
+            assert_eq!(
+                level
+                    .entity_to_nbt(id)
+                    .unwrap()
+                    .get_int("DarkTicksRemaining"),
+                Some(remaining - 1)
+            );
+        } else {
+            assert!(tag.get_int("DarkTicksRemaining").is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a7_dolphin_air() {
+    use zcraft::nbt::NbtTag;
+    let (mut level, _rx) = a4_scene().await;
+    marine_pool(&level, 83);
+    let id = dolphin(&mut level, Vec3::new(8.5, 81., 8.5));
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    tag.insert("Air", NbtTag::Short(130));
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    tick_until_goal(&mut level, id, MobGoal::BreathAir).await;
+    for _ in 0..70 {
+        level.tick().await;
+        if level.entity_living(id).unwrap().air_supply == 4800 {
+            break;
+        }
+    }
+    assert_eq!(level.entity_living(id).unwrap().air_supply, 4800);
+    level.remove_entity(id);
+    tag.insert("Moistness", NbtTag::Int(1));
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    level
+        .set_world_block(
+            BlockPos::new(12, 85, 8),
+            GameRegistries::global()
+                .block_state_id("minecraft:stone")
+                .unwrap(),
+        )
+        .await;
+    level.set_entity_transform(id, Vec3::new(12.5, 86., 8.5), None, None, true);
+    level.tick().await;
+    assert!(level.mob_is_goal_running(id, MobGoal::FindWater));
+    assert_eq!(level.entity_health(id), Some(9.));
+    assert!(level.entity_velocity(id).unwrap().y > 0.);
+    level.set_entity_position(id, Vec3::new(8.5, 80., 8.5));
+    level.tick().await;
+    assert_eq!(
+        level.entity_to_nbt(id).unwrap().get_int("Moistness"),
+        Some(2400)
+    );
+}
+
+#[tokio::test]
+async fn a7_dolphin_treasure() {
+    let (mut level, h, _rx) = a4_scene_handle().await;
+    marine_pool(&level, 86);
+    let chunk = level.chunks.get_loaded_sync(ChunkPos::new(1, 0)).unwrap();
+    chunk.write().unwrap().set_structure_start(
+        "minecraft:shipwreck".into(),
+        zcraft::world::BoundingBox::new(20, 77, 8, 22, 80, 10),
+    );
+    let id = dolphin(&mut level, Vec3::new(12.5, 82., 9.5));
+    level.set_entity_position(1, Vec3::new(11.5, 82., 9.5));
+    level.with_player_mut(1, |p| {
+        p.game_mode = GameMode::Survival;
+        p.inventory
+            .set(36, ItemStack::from_name("minecraft:cod", 2).unwrap());
+    });
+    h.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: id,
+        hand: 0,
+    });
+    tick_until_goal(&mut level, id, MobGoal::DolphinTreasure).await;
+    assert_eq!(level.with_player(1, |p| p.inventory.get(36).count), Some(1));
+    assert_eq!(
+        level.entity_to_nbt(id).unwrap().get_byte("GotFish"),
+        Some(1)
+    );
+    assert!(!level.mob_path(id).unwrap().is_empty());
+    for _ in 0..160 {
+        level.tick().await;
+        if !level.mob_is_goal_running(id, MobGoal::DolphinTreasure) {
+            break;
+        }
+    }
+    assert!(
+        level.entity_position(id).unwrap().x > 16.,
+        "{:?}",
+        level.entity_position(id)
+    );
+    for _ in 0..3 {
+        level.tick().await;
+    }
+    assert_eq!(
+        level.entity_to_nbt(id).unwrap().get_byte("GotFish"),
+        Some(0)
+    );
+}
+
+#[tokio::test]
+async fn a7_dolphin_swimmer() {
+    let (mut level, _rx) = a4_scene().await;
+    marine_pool(&level, 86);
+    level.set_entity_position(1, Vec3::new(12.5, 81., 8.5));
+    level.with_player_mut(1, |p| {
+        p.game_mode = GameMode::Survival;
+        p.sprinting = true;
+        p.swimming = true;
+    });
+    let id = dolphin(&mut level, Vec3::new(8.5, 81., 8.5));
+    tick_until_goal(&mut level, id, MobGoal::SwimWithPlayer).await;
+    assert!(level.has_effect(1, "minecraft:dolphins_grace"));
+    level.with_player_mut(1, |p| {
+        p.sprinting = false;
+        p.swimming = false;
+    });
+    for _ in 0..3 {
+        level.tick().await;
+    }
+    assert!(!level.mob_is_goal_running(id, MobGoal::SwimWithPlayer));
+}
+
+#[tokio::test]
+async fn a7_dolphin_items() {
+    let (mut level, _rx) = a4_scene().await;
+    marine_pool(&level, 86);
+    level.level_data.mob_griefing = true;
+    let pos = Vec3::new(8.5, 82., 8.5);
+    let id = dolphin(&mut level, pos);
+    for goal in [MobGoal::FishSwim, MobGoal::RandomLookAround] {
+        level.remove_mob_goal(id, goal);
+    }
+    let stack = ItemStack::from_name("minecraft:apple", 3).unwrap();
+    let item = level.spawn_item_entity(stack.clone(), pos, 0).unwrap();
+    tick_until_goal(&mut level, id, MobGoal::DolphinItem).await;
+    assert!(!level.has_entity(item));
+    tick_until_goal(&mut level, id, MobGoal::DolphinPlay).await;
+    assert_eq!(
+        level.count_item_entities(|i| i.stack == stack && i.pickup_delay_ticks >= 38),
+        1
+    );
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    assert_eq!(level.count_item_entities(|i| i.stack == stack), 1);
+}
+
+#[tokio::test]
+async fn a7_dolphin_idle() {
+    let (mut level, _rx) = a4_scene().await;
+    marine_pool(&level, 95);
+    let pos = Vec3::new(12.5, 84., 9.5);
+    level.set_entity_position(1, Vec3::new(14.5, 84., 9.5));
+    let id = dolphin(&mut level, pos);
+    let mut seen = [false; 3];
+    for _ in 0..600 {
+        level.tick().await;
+        for (i, g) in [
+            MobGoal::FishSwim,
+            MobGoal::RandomLookAround,
+            MobGoal::LookAtPlayer,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            seen[i] |= level.mob_is_goal_running(id, g);
+        }
+        if seen[0] {
+            level.remove_mob_goal(id, MobGoal::FishSwim);
+        }
+        if seen.iter().all(|v| *v) {
+            return;
+        }
+    }
+    panic!("missing dolphin idle goals {seen:?}");
+}
+
+#[tokio::test]
+async fn a7_dolphin_jump() {
+    let (mut level, _rx) = a4_scene().await;
+    marine_pool(&level, 81);
+    let id = dolphin(&mut level, Vec3::new(12.5, 81., 9.5));
+    for goal in [MobGoal::FishSwim, MobGoal::RandomLookAround] {
+        level.remove_mob_goal(id, goal);
+    }
+    for _ in 0..100 {
+        level.tick().await;
+        if level.mob_is_goal_running(id, MobGoal::DolphinJump) {
+            assert!(level.entity_velocity(id).unwrap().y > 0.45);
+            return;
+        }
+    }
+    panic!("dolphin did not breach");
+}
+
+#[tokio::test]
+async fn a7_dolphin_combat() {
+    let (mut level, _rx) = a4_scene().await;
+    marine_pool(&level, 94);
+    let id = dolphin(&mut level, Vec3::new(18.5, 86., 8.5));
+    for goal in [MobGoal::FishSwim, MobGoal::RandomLookAround] {
+        level.remove_mob_goal(id, goal);
+    }
+    let guardian = level
+        .spawn_mob(MobKind::Guardian, Vec3::new(21.5, 86., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(guardian, true);
+    assert!(level.hurt(id, Some(guardian), DamageKind::Melee, 1.));
+    tick_until_goal(&mut level, id, MobGoal::AvoidGuardian).await;
+    assert_eq!(level.mob_target(id), Some(None));
+    level.remove_entity(guardian);
+    level.set_entity_position(id, Vec3::new(18.5, 86., 8.5));
+    level.set_entity_velocity(id, Vec3::ZERO);
+    level.with_living_mut(id, |l| l.invulnerable_ticks = 0);
+    let pig = level
+        .spawn_mob(MobKind::Pig, Vec3::new(19., 86., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(pig, true);
+    assert!(level.hurt(id, Some(pig), DamageKind::Melee, 1.));
+    tick_until_goal(&mut level, id, MobGoal::MeleeChase).await;
+    assert_eq!(level.mob_target(id), Some(Some(pig)));
+    assert_eq!(MobKind::by_name("dolphin").unwrap().attack_damage(), 3.);
+    for _ in 0..120 {
+        if level.entity_health(pig) != Some(10.) {
+            break;
+        }
+        level.tick().await;
+    }
+    assert_eq!(
+        level.entity_health(pig),
+        Some(7.),
+        "{:?} {:?}",
+        level.entity_position(id),
+        level.entity_position(pig)
+    );
+}
+
+#[tokio::test]
+async fn a7_dolphin_rides() {
+    use zcraft::entity::VehicleKind;
+    for boat in [true, false] {
+        let (mut level, h, _rx) = a4_scene_handle().await;
+        marine_pool(&level, 85);
+        let pos = Vec3::new(12.5, 83., 9.5);
+        let mount = if boat {
+            level.spawn_vehicle("minecraft:overworld", VehicleKind::Boat, pos)
+        } else {
+            level
+                .spawn_mob(MobKind::by_name("nautilus").unwrap(), pos)
+                .unwrap()
+        };
+        level.set_entity_position(1, pos);
+        assert!(level.mount_entity(1, mount));
+        h.send(LevelAction::PlayerInput {
+            entity_id: 1,
+            flags: 1,
+        });
+        level.set_entity_velocity(mount, Vec3::new(0.1, 0., 0.));
+        let id = dolphin(&mut level, Vec3::new(9.5, 83., 9.5));
+        let (goal, other) = if boat {
+            (MobGoal::FollowBoat, MobGoal::FollowNautilus)
+        } else {
+            (MobGoal::FollowNautilus, MobGoal::FollowBoat)
+        };
+        tick_until_goal(&mut level, id, goal).await;
+        assert!(!level.mob_is_goal_running(id, other));
+        level.dismount_entity(1);
+        for _ in 0..3 {
+            level.tick().await;
+        }
+        assert!(!level.mob_is_goal_running(id, goal));
     }
 }
