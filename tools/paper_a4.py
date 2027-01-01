@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -24,6 +24,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
     console.command("fill 0 79 -16 47 79 31 dirt")
     if parrot:
         return parrot_scene(console)
+    if schools:
+        return school_scene(console)
     if puffers:
         return puffer_scene(console)
     if bees:
@@ -568,6 +570,30 @@ def parrot_scene(console):
                    "variant": int(re.search(r"entity data: (\d+)", console.command(pet + "Variant")).group(1)),
                    "owner": "[I; 1, 2, 3, 4]" in console.command(pet + "Owner"),
                    "sitting": "entity data: 1b" in console.command(pet + "Sitting")})
+    return frames
+
+
+def school_scene(console):
+    kinds = ("cod", "salmon", "tropical_fish")
+    for i, kind in enumerate(kinds):
+        x = 6 + i * 4
+        console.command(f"fill {x-1} 79 7 {x+1} 81 13 stone",
+                        f"fill {x} 80 8 {x} 80 12 water",
+                        *(f'summon {kind} {x}.5 80 {z}.5 {{Tags:["probe"],PersistenceRequired:1b}}'
+                          for z in (8, 10, 12)))
+    frames = []
+    last = 0
+    for tick in (100, 240, 480):
+        while last < tick:
+            count = min(tick - last, 120)
+            console.step(count)
+            last += count
+        out = console.command("zschool remove" if tick == 240 else "zschool")
+        rows = re.findall(r"SCHOOL (\w+) (\d+) (\d+) (\d+)", out)
+        if {row[0] for row in rows} != set(kinds):
+            raise RuntimeError(out)
+        frames.append({"tick": tick, "schools": {kind: sorted([int(cap), int(size), int(follows)]
+                       for name, cap, size, follows in rows if kind == name) for kind in kinds}})
     return frames
 
 
@@ -1221,8 +1247,12 @@ def family_scene(console, animals):
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="zcraft-a4-") as temp:
         work = Path(temp)
+        water = "      water: 0\n" if "--schools" in sys.argv[2:] else ""
         (work / "spigot.yml").write_text(
-            "world-settings:\n  default:\n    entity-activation-range:\n      animals: 0\n      monsters: 0\n")
+            "world-settings:\n  default:\n    entity-activation-range:\n      animals: 0\n      monsters: 0\n" + water)
+        if "--schools" in sys.argv[2:]:
+            from paper_light_parity import build_probe
+            build_probe(Path(sys.argv[1]), work, "PaperSchoolProbe", (), "commands:\n  zschool: {}\n")
         with paper_server(Path(sys.argv[1]), work, "server-port=0\n") as server:
             print(json.dumps(scene(
                 server,
@@ -1249,4 +1279,5 @@ if __name__ == "__main__":
                 "--equines" in sys.argv[2:],
                 "--bees" in sys.argv[2:],
                 "--puffers" in sys.argv[2:],
+                "--schools" in sys.argv[2:],
             ), indent=2))

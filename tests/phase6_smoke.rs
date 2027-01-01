@@ -17243,6 +17243,10 @@ async fn a7_pufferfish_matches_dedicated_paper() {
 
 #[tokio::test]
 async fn a7_pufferfish_movement() {
+    check_fish_movement("pufferfish").await;
+}
+
+async fn check_fish_movement(name: &str) {
     use zcraft::entity::ai::AvoidSpecies;
     let (mut level, _rx) = a4_scene().await;
     let water = GameRegistries::global()
@@ -17262,10 +17266,7 @@ async fn a7_pufferfish_movement() {
         }
     }
     let fish = level
-        .spawn_mob(
-            MobKind::by_name("pufferfish").unwrap(),
-            Vec3::new(24.5, 89., 8.5),
-        )
+        .spawn_mob(MobKind::by_name(name).unwrap(), Vec3::new(24.5, 89., 8.5))
         .unwrap();
     for _ in 0..400 {
         level.tick().await;
@@ -17286,7 +17287,10 @@ async fn a7_pufferfish_movement() {
     level.with_player_mut(1, |p| p.game_mode = GameMode::Survival);
     let avoid = MobGoal::AvoidEntity(AvoidSpecies::Player);
     tick_until_goal(&mut level, fish, avoid).await;
-    assert!(level.mob_is_goal_running(fish, MobGoal::PufferfishPuff));
+    assert_eq!(
+        level.mob_is_goal_running(fish, MobGoal::PufferfishPuff),
+        name == "pufferfish"
+    );
     assert!(!level.mob_is_goal_running(fish, MobGoal::FishSwim));
     assert!(level.hurt(fish, Some(1), DamageKind::Melee, 1.));
     tick_until_goal(&mut level, fish, MobGoal::Panic).await;
@@ -17336,4 +17340,228 @@ async fn a7_pufferfish_threats_and_sting() {
         level.entity_to_nbt(fish).unwrap().get_int("PuffState"),
         Some(2)
     );
+}
+
+const SCHOOL_FISH: [&str; 3] = ["cod", "salmon", "tropical_fish"];
+
+#[tokio::test]
+async fn a7_schools_movement() {
+    for name in SCHOOL_FISH {
+        check_fish_movement(name).await;
+    }
+}
+
+async fn school_channel(level: &mut ServerLevel, x: i32, end: i32) {
+    let regs = GameRegistries::global();
+    let stone = regs.block_state_id("minecraft:stone").unwrap();
+    let water = regs.block_state_id("minecraft:water").unwrap();
+    for dx in -1..=1 {
+        for y in 79..=81 {
+            for z in 7..=end + 1 {
+                let wet = dx == 0 && y == 80 && (8..=end).contains(&z);
+                level
+                    .set_world_block(BlockPos::new(x + dx, y, z), if wet { water } else { stone })
+                    .await;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a7_schools_matches_dedicated_paper() {
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a7_schools.json"), &["--schools"]);
+    let (mut level, _rx) = a4_scene().await;
+    for (index, name) in SCHOOL_FISH.into_iter().enumerate() {
+        let x = 6 + index as i32 * 4;
+        school_channel(&mut level, x, 12).await;
+        let kind = MobKind::by_name(name).unwrap();
+        for z in [8.5, 10.5, 12.5] {
+            level
+                .spawn_mob(kind, Vec3::new(x as f64 + 0.5, 80., z))
+                .unwrap();
+        }
+    }
+    let mut last = 0;
+    for frame in frames {
+        let tick = frame["tick"].as_u64().unwrap();
+        for _ in last..tick {
+            level.tick().await;
+        }
+        last = tick;
+        for name in SCHOOL_FISH {
+            let kind = MobKind::by_name(name).unwrap();
+            let mut rows = Vec::new();
+            let mut heads = Vec::new();
+            for id in level.find_mobs_by_kind(kind) {
+                let (head, size) = level.fish_school(id).unwrap();
+                rows.push([
+                    kind.max_school_size().unwrap(),
+                    size,
+                    usize::from(head.is_some()),
+                ]);
+                if size > 1 {
+                    heads.push(id);
+                }
+                assert_eq!(
+                    head.is_some(),
+                    level.mob_is_goal_running(id, MobGoal::FollowFlockLeader)
+                );
+                if let Some(head) = head {
+                    assert_eq!(level.mob_kind(head), Some(kind));
+                }
+            }
+            rows.sort();
+            assert_eq!(
+                serde_json::json!(rows),
+                frame["schools"][name],
+                "{name}, tick {tick}"
+            );
+            if tick == 240 {
+                assert_eq!(heads.len(), 1);
+                level.remove_entity(heads[0]);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a7_salmon_channel_and_leader_range() {
+    use zcraft::nbt::NbtTag;
+    let (mut level, _rx) = a4_scene().await;
+    school_channel(&mut level, 8, 24).await;
+    let kind = MobKind::by_name("salmon").unwrap();
+    let mut ids = Vec::new();
+    for z in [9.5, 14.5] {
+        let id = level.spawn_mob(kind, Vec3::new(8.5, 80., z)).unwrap();
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        tag.insert("type", NbtTag::String("small".into()));
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+        assert!(level.remove_mob_goal(id, MobGoal::FishSwim));
+        ids.push(id);
+    }
+    for _ in 0..230 {
+        level.tick().await;
+    }
+    let follower = ids
+        .into_iter()
+        .find(|&id| level.fish_school(id).unwrap().0.is_some())
+        .unwrap();
+    let head = level.fish_school(follower).unwrap().0.unwrap();
+    assert_eq!(
+        level.entity_to_nbt(follower).unwrap().get_string("type"),
+        Some("small")
+    );
+    level.set_entity_position(head, Vec3::new(8.5, 80., 18.5));
+    level.set_entity_position(follower, Vec3::new(8.5, 80., 9.5));
+    level.set_entity_velocity(follower, Vec3::ZERO);
+    for _ in 0..100 {
+        level.tick().await;
+    }
+    let after = level.entity_position(follower).unwrap();
+    assert!(after.z > 11.5 && (after.x - 8.5).abs() < 0.5, "{after:?}");
+    level.set_entity_position(head, Vec3::new(8.5, 80., 24.5));
+    level.set_entity_position(follower, Vec3::new(8.5, 80., 8.5));
+    for _ in 0..3 {
+        level.tick().await;
+    }
+    assert_eq!(level.fish_school(follower), Some((None, 1)));
+    assert_eq!(level.fish_school(head), Some((None, 1)));
+    assert!(!level.mob_is_goal_running(follower, MobGoal::FollowFlockLeader));
+}
+
+#[tokio::test]
+async fn a7_schools_capacity_and_goal_removal() {
+    let (mut level, _rx) = a4_scene().await;
+    for (index, name) in SCHOOL_FISH.into_iter().enumerate() {
+        let x = 6 + index as i32 * 4;
+        school_channel(&mut level, x, 14).await;
+        let kind = MobKind::by_name(name).unwrap();
+        for n in 0..=kind.max_school_size().unwrap() {
+            let id = level
+                .spawn_mob(kind, Vec3::new(x as f64 + 0.5, 80., 8.5 + n as f64 * 0.7))
+                .unwrap();
+            level.remove_mob_goal(id, MobGoal::FishSwim);
+        }
+    }
+    for _ in 0..240 {
+        level.tick().await;
+    }
+    for name in SCHOOL_FISH {
+        let kind = MobKind::by_name(name).unwrap();
+        let capacity = kind.max_school_size().unwrap();
+        let ids = level.find_mobs_by_kind(kind);
+        let head = ids
+            .iter()
+            .copied()
+            .find(|&id| level.fish_school(id) == Some((None, capacity)))
+            .unwrap();
+        assert_eq!(
+            ids.iter()
+                .filter(|&&id| level.fish_school(id) == Some((Some(head), 1)))
+                .count(),
+            capacity - 1
+        );
+        let follower = ids
+            .iter()
+            .copied()
+            .find(|&id| level.fish_school(id).unwrap().0 == Some(head))
+            .unwrap();
+        assert!(level.remove_mob_goal(follower, MobGoal::FollowFlockLeader));
+        assert_eq!(level.fish_school(follower), Some((None, 1)));
+        assert_eq!(level.fish_school(head), Some((None, capacity - 1)));
+        assert!(!level.mob_is_goal_running(follower, MobGoal::FollowFlockLeader));
+    }
+}
+
+#[tokio::test]
+async fn a7_salmon_size_controls_passage_through_gap() {
+    use zcraft::nbt::NbtTag;
+    let kind = MobKind::by_name("salmon").unwrap();
+    let regs = GameRegistries::global();
+    let water = regs.block_state_id("minecraft:water").unwrap();
+    let stone = regs.block_state_id("minecraft:stone").unwrap();
+    for size in ["small", "medium", "large"] {
+        let (mut level, _rx) = a4_scene().await;
+        // Two 3x3 pools connected by a single-block channel. A large salmon
+        // is 1.05 blocks wide and must stay on its own side.
+        for x in 6..=10 {
+            for z in 6..=16 {
+                for y in 79..=81 {
+                    let pool =
+                        (7..=9).contains(&x) && ((7..=9).contains(&z) || (13..=15).contains(&z));
+                    let wet = y == 80 && (pool || (x == 8 && (10..=12).contains(&z)));
+                    level
+                        .set_world_block(BlockPos::new(x, y, z), if wet { water } else { stone })
+                        .await;
+                }
+            }
+        }
+        let mut ids = Vec::new();
+        for z in [8.5, 14.5] {
+            let id = level.spawn_mob(kind, Vec3::new(8.5, 80., z)).unwrap();
+            let mut tag = level.entity_to_nbt(id).unwrap();
+            tag.insert("type", NbtTag::String(size.into()));
+            level.remove_entity(id);
+            assert!(level.spawn_entity_from_nbt(id, &tag));
+            assert!(level.remove_mob_goal(id, MobGoal::FishSwim));
+            ids.push(id);
+        }
+        for _ in 0..370 {
+            level.tick().await;
+        }
+        let follower = ids
+            .into_iter()
+            .find(|&id| level.fish_school(id).unwrap().0.is_some())
+            .unwrap();
+        let head = level.fish_school(follower).unwrap().0.unwrap();
+        let gap = (level.entity_position(follower).unwrap().z
+            - level.entity_position(head).unwrap().z)
+            .abs();
+        if size == "large" {
+            assert!(gap > 4., "{size}: {gap}");
+        } else {
+            assert!(gap < 2., "{size}: {gap}");
+        }
+    }
 }

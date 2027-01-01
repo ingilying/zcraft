@@ -1592,3 +1592,76 @@ async fn frog_ignores_large_cubes_and_food_behind_a_wall() {
     assert_eq!(level.mob_target(frog), Some(None));
     assert!(level.has_entity(900));
 }
+
+#[tokio::test]
+async fn a7_tropical_fish_rejoins_school_after_bucket_release() {
+    let (mut level, handle) = make_level();
+    let _rx = join(&handle, 1, "Tropical");
+    level.tick().await;
+    level.set_entity_position(1, Vec3::new(1.5, 70., 0.5));
+    level.with_player_mut(1, |p| p.game_mode = GameMode::Creative);
+    let kind = MobKind::by_name("tropical_fish").unwrap();
+    for x in 0..=6 {
+        for y in 69..=71 {
+            for z in -1..=1 {
+                let wet = y == 70 && z == 0 && (1..=5).contains(&x);
+                level
+                    .set_world_block(
+                        BlockPos::new(x, y, z),
+                        block(if wet {
+                            "minecraft:water"
+                        } else {
+                            "minecraft:stone"
+                        }),
+                    )
+                    .await;
+            }
+        }
+    }
+    for x in [2.5, 4.5] {
+        level.spawn_mob(kind, Vec3::new(x, 70., 0.5)).unwrap();
+    }
+    for _ in 0..230 {
+        level.tick().await;
+    }
+    let follower = level
+        .find_mobs_by_kind(kind)
+        .into_iter()
+        .find(|&id| level.fish_school(id).unwrap().0.is_some())
+        .unwrap();
+    let head = level.fish_school(follower).unwrap().0.unwrap();
+    level.set_entity_position(follower, Vec3::new(2.5, 70., 0.5));
+    equip_bucket(&mut level, "minecraft:water_bucket");
+    handle.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: follower,
+        hand: 0,
+    });
+    level.tick().await;
+    assert!(!level.has_entity(follower));
+    assert_eq!(level.fish_school(head), Some((None, 1)));
+    level.set_world_block(OUTPUT, 0).await;
+    let bucket = click_top(&mut level, &handle, OUTPUT.offset(0, -1, 0)).await;
+    assert_eq!(bucket, ItemStack::from_name("minecraft:bucket", 1).unwrap());
+    let released = level
+        .find_mobs_by_kind(kind)
+        .into_iter()
+        .find(|&id| id != head)
+        .unwrap();
+    assert_eq!(
+        level
+            .entity_to_nbt(released)
+            .unwrap()
+            .get_byte("FromBucket"),
+        Some(1)
+    );
+    assert_eq!(level.fish_school(released), Some((None, 1)));
+    level.with_player_mut(1, |p| p.game_mode = GameMode::Creative);
+    for _ in 0..230 {
+        level.tick().await;
+    }
+    assert!(
+        level.fish_school(released).unwrap().0 == Some(head)
+            || level.fish_school(head).unwrap().0 == Some(released)
+    );
+}

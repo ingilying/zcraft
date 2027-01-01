@@ -10,7 +10,7 @@ from zipfile import ZipFile
 from paper_server_behavior import paper_server
 
 
-def build_probe(jar, work):
+def build_probe(jar, work, main_class="PaperLightProbe", extra_sources=("ChunkPacketCheck.java",), commands=""):
     tools = Path(__file__).resolve().parent
     classes = work / "classes"
     classes.mkdir()
@@ -21,11 +21,11 @@ def build_probe(jar, work):
                 dependencies.append(bundle.extract(entry, work))
     javac = Path(os.environ["JAVA_HOME"]) / "bin/javac" if "JAVA_HOME" in os.environ else "javac"
     subprocess.run([javac, "-proc:none", "-cp", os.pathsep.join(dependencies), "-d", classes,
-                    tools / "ChunkPacketCheck.java", tools / "PaperLightProbe.java"], check=True)
+                    *(tools / source for source in extra_sources), tools / f"{main_class}.java"], check=True)
     plugins = work / "plugins"
     plugins.mkdir()
     with ZipFile(plugins / "probe.jar", "w") as probe:
-        probe.writestr("plugin.yml", "name: ZCraftLightProbe\nmain: PaperLightProbe\nversion: '1'\napi-version: '26.3'\n")
+        probe.writestr("plugin.yml", f"name: ZCraft{main_class.removeprefix('Paper')}\nmain: {main_class}\nversion: '1'\napi-version: '26.3'\n{commands}")
         probe.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\npaperweight-mappings-namespace: mojang\n\n")
         for cls in classes.glob("*.class"):
             probe.write(cls, cls.name)
