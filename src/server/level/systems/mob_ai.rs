@@ -254,6 +254,7 @@ pub(in crate::server::level) struct Perception {
     pub inactive_mobs: Vec<(EntityId, hecs::Entity)>,
     armadillos: MobGrid,
     wolves: MobGrid,
+    polar_bears: MobGrid,
     ageable: MobGrid,
     llamas: MobGrid,
     turtles: MobGrid,
@@ -307,6 +308,7 @@ impl Perception {
         let mut inactive_mobs: Vec<(EntityId, hecs::Entity)> = Vec::new();
         let mut armadillos = MobGrid::new();
         let mut wolves = MobGrid::new();
+        let mut polar_bears = MobGrid::new();
         let mut ageable = MobGrid::new();
         let mut llamas = MobGrid::new();
         let mut rabbits = MobGrid::new();
@@ -431,6 +433,10 @@ impl Perception {
                             .or_default()
                             .push((seq, handle))
                     }
+                    crate::entity::ai::POLAR_BEAR => polar_bears
+                        .entry(spatial_cell(tf.position))
+                        .or_default()
+                        .push((seq, handle)),
                     MobKind::Wolf => wolves
                         .entry(spatial_cell(tf.position))
                         .or_default()
@@ -508,6 +514,7 @@ impl Perception {
             inactive_mobs,
             armadillos,
             wolves,
+            polar_bears,
             ageable,
             llamas,
             turtles,
@@ -612,6 +619,7 @@ impl Perception {
             AvoidSpecies::Ocelot => &self.ocelots_grid,
             AvoidSpecies::Cat => &self.cats_grid,
             AvoidSpecies::Armadillo => &self.armadillos,
+            AvoidSpecies::PolarBear => &self.polar_bears,
             AvoidSpecies::Wolf => &self.wolves,
             AvoidSpecies::Llama => &self.llamas,
             AvoidSpecies::Monster => &self.monsters,

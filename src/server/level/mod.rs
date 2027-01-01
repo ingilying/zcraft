@@ -2017,6 +2017,12 @@ impl ServerLevel {
             equipment.push((6, sulfur.body_item.clone()));
         }
         let mut mob_metadata = Vec::new();
+        if let Some(fox) = self
+            .entities
+            .get_comp::<crate::entity::components::FoxState>(target_id)
+        {
+            mob_metadata.extend(fox.metadata());
+        }
         if let Some(s) = self
             .entities
             .get_comp::<crate::entity::components::StriderState>(target_id)

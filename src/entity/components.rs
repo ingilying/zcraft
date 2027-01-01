@@ -1112,6 +1112,33 @@ pub struct Tameable {
     pub(crate) wolf_pose: (u8, bool),
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct FoxState {
+    pub snow: bool,
+    pub trusted: [Option<Uuid>; 2],
+    pub love_cause: Option<Uuid>,
+    pub sleep_delay: Option<u32>,
+    pub last_flags: u8,
+    pub flags: u8,
+    pub in_powder_snow: bool,
+}
+
+impl FoxState {
+    pub fn trust(&mut self, id: Uuid) {
+        // Fox.addTrustedEntity keeps slot zero and replaces slot one.
+        self.trusted[usize::from(self.trusted[0].is_some())] = Some(id);
+    }
+    pub fn metadata(&self) -> [(u8, crate::protocol::entity_data::EntityDataValue); 4] {
+        use crate::protocol::entity_data::EntityDataValue as V;
+        [
+            (18, V::VarInt(i32::from(self.snow))),
+            (19, V::Byte(self.flags)),
+            (20, V::OptionalLivingEntity(self.trusted[0])),
+            (21, V::OptionalLivingEntity(self.trusted[1])),
+        ]
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub(crate) struct StriderState {
     pub cold: bool,
@@ -1409,6 +1436,7 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
             | super::ai::PARROT
             | super::ai::OCELOT
             | super::ai::STRIDER
+            | super::ai::FOX
             | super::ai::RABBIT
             | super::ai::POLAR_BEAR
             | super::ai::PANDADATA
@@ -1444,6 +1472,7 @@ pub const fn mob_has_leashable(kind: MobKind) -> bool {
             | super::ai::PARROT
             | super::ai::OCELOT
             | super::ai::STRIDER
+            | super::ai::FOX
             | MobKind::IronGolem
     )
 }
@@ -1535,6 +1564,9 @@ pub fn build_mob_entity(
         "minecraft:llama" | "minecraft:trader_llama"
     ) {
         builder.add(LlamaStrength(1));
+    }
+    if mob_kind == super::ai::FOX {
+        builder.add(FoxState::default());
     }
     if mob_kind == super::ai::STRIDER {
         builder.add(StriderState::default());

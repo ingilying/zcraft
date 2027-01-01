@@ -28,7 +28,10 @@ use crate::entity::{
     ProjectileKind, SkeletonRangedState, Tameable, Transform, VehicleData, VehicleKind, Velocity,
     build_mob_entity, mob_uses_brain,
 };
-use crate::entity::{ai::STRIDER, components::StriderState};
+use crate::entity::{
+    ai::{FOX, STRIDER},
+    components::{FoxState, StriderState},
+};
 use crate::protocol::entity_data::{
     DATA_CREEPER_SWELL_DIR, DATA_ENDERMAN_CARRY_STATE, DATA_ENDERMAN_CREEPY,
     DATA_ENDERMAN_STARED_AT, DATA_GUARDIAN_ATTACK_TARGET, DATA_MOB_FLAGS, DATA_SHARED_FLAGS,
@@ -239,6 +242,14 @@ impl<'a> ActiveGoalDefs<'a> {
     }
 }
 
+fn mob_can_float(kind: MobKind, fluid: Fluid, eye_height: f64) -> bool {
+    if kind == FOX
+        && let Fluid::Water(depth) = fluid
+    {
+        return depth > 0.25;
+    }
+    float_can_use(fluid, eye_height)
+}
 fn float_can_use(fluid: Fluid, eye_height: f64) -> bool {
     match fluid {
         Fluid::Water(depth) => depth > if eye_height < 0.4 { 0.0 } else { 0.4 },
@@ -467,6 +478,7 @@ fn swell_in_reach(
 
 fn panic_speed(kind: MobKind) -> f64 {
     match kind {
+        FOX => 2.2,
         STRIDER => 1.65,
         MobKind::Cat | MobKind::Wolf => 1.5,
         MobKind::Cow | crate::entity::ai::MOOSHROOM => 2.,
@@ -662,7 +674,7 @@ fn can_continue_parent(age: i32, alive: bool, distance_squared: f64) -> bool {
 fn parent_speed(kind: MobKind) -> f64 {
     match kind {
         MobKind::Cow | crate::entity::ai::MOOSHROOM => 1.25,
-        crate::entity::ai::POLAR_BEAR => 1.25,
+        FOX | crate::entity::ai::POLAR_BEAR => 1.25,
         _ => 1.1,
     }
 }
@@ -1414,6 +1426,38 @@ impl ServerLevel {
         .unwrap_or(false)
     }
 
+    fn fox_alerted(&self, dim: &str, pos: Vec3, trusted: &[Option<Uuid>; 2]) -> bool {
+        self.entities
+            .query::<(
+                &EntityIdentity,
+                &Transform,
+                &LivingStats,
+                Option<&PlayerState>,
+                Option<&Tameable>,
+                Option<&FoxState>,
+            )>()
+            .iter()
+            .any(|(ident, tf, living, player, tame, fox)| {
+                if fox.is_some()
+                    || living.dead
+                    || ident.dimension != dim
+                    || (tf.position.y - pos.y).abs() > 6.7
+                    || pos.distance_squared(tf.position) > 144.
+                {
+                    return false;
+                }
+                if let Some(p) = player {
+                    return !matches!(p.game_mode, GameMode::Creative | GameMode::Spectator)
+                        && !p.sneaking
+                        && p.sleeping_pos.is_none()
+                        && !trusted.contains(&Some(ident.uuid));
+                }
+                if let Some(tame) = tame {
+                    return tame.owner_uuid.is_none();
+                }
+                ident.kind == EntityKind::Mob && !trusted.contains(&Some(ident.uuid))
+            })
+    }
     fn breeding_partner(
         &self,
         id: EntityId,
@@ -1610,6 +1654,14 @@ impl ServerLevel {
                     }
                 }
             }
+        }
+        if goal == MobGoal::FoxSleep
+            && let Some(fox) = self.entities.query_one_mut::<&mut FoxState>(id)
+        {
+            fox.flags &= !32;
+            fox.last_flags = fox.flags;
+            fox.sleep_delay = None;
+            meta_updates.push((19, EntityDataValue::Byte(fox.flags)));
         }
         if goal == MobGoal::EatBlock
             && let Some(sheep) = self
@@ -1945,7 +1997,9 @@ impl ServerLevel {
             .flatten();
         let rng = std::cell::RefCell::new(random);
         let nav_scratch = std::cell::RefCell::new(nav_eval);
-        let range: f64 = if kind.is_feline() || kind == crate::entity::ai::RABBIT {
+        let range: f64 = if kind == FOX {
+            24.
+        } else if kind.is_feline() || kind == crate::entity::ai::RABBIT {
             10.
         } else if kind.is_hostile() || matches!(kind, MobKind::Wolf | PARROT | STRIDER) {
             8.
@@ -2331,6 +2385,27 @@ impl ServerLevel {
                             return look.escape.is_some() && self.active_block_goal(id).is_some();
                         }
                         let line_of_sight = |pid: EntityId, p: Vec3| {
+                            if kind == FOX {
+                                if species == AvoidSpecies::Player
+                                    && self.entities.player(pid).is_some_and(|player| {
+                                        player.sneaking
+                                            || self.entities.get_comp::<FoxState>(id).is_some_and(
+                                                |f| {
+                                                    self.entity_uuid(pid).is_some_and(|uuid| {
+                                                        f.trusted.contains(&Some(uuid))
+                                                    })
+                                                },
+                                            )
+                                    })
+                                {
+                                    return false;
+                                }
+                                if species == AvoidSpecies::Wolf
+                                    && self.mob_owner_uuid(pid).flatten().is_some()
+                                {
+                                    return false;
+                                }
+                            }
                             BlockCollisionTable::global().clear_ray(
                                 eye,
                                 self.target_eye(pid, p),
@@ -2363,17 +2438,20 @@ impl ServerLevel {
                             AvoidSpecies::Ocelot => inputs.avoid_ocelot,
                             AvoidSpecies::Cat => inputs.avoid_cat,
                             AvoidSpecies::Armadillo => inputs.avoid_armadillo,
-                            AvoidSpecies::Wolf if kind == crate::entity::ai::RABBIT => {
+                            AvoidSpecies::PolarBear | AvoidSpecies::Wolf
+                                if kind == FOX || kind == crate::entity::ai::RABBIT =>
+                            {
                                 inputs.perception.nearest_threat(
                                     species,
                                     &self.entities,
                                     inputs.dim,
                                     Collider::for_mob(kind, baby).bounding_box(inputs.pos),
                                     inputs.pos,
-                                    10.,
+                                    if kind == FOX { 8. } else { 10. },
                                     line_of_sight,
                                 )
                             }
+                            AvoidSpecies::PolarBear => None,
                             AvoidSpecies::Wolf => inputs.avoid_wolf,
                         }) else {
                             return false;
@@ -3076,6 +3154,54 @@ impl ServerLevel {
                                 .get_comp::<PhantomState>(id)
                                 .is_some_and(|p| p.attack_phase == PhantomAttackPhase::Circle)
                     }
+                    MobGoal::FoxSleep => {
+                        let Some(mut fox) = self.entities.get_comp_mut::<FoxState>(id) else {
+                            return false;
+                        };
+                        // Only restore a saved sleeping pose once. A stopped goal can be
+                        // reconsidered before the selector runs the stop callback.
+                        let restoring = fox.sleep_delay.is_none() && fox.flags & 32 != 0;
+                        if inputs.in_liquid || inputs.has_target || self.level_data.thundering {
+                            return false;
+                        }
+                        let snow = fox.in_powder_snow;
+                        let delay = fox.sleep_delay.get_or_insert_with(|| {
+                            rng.borrow_mut().next_u32_bounded(reduced_tick_delay(140))
+                        });
+                        if *delay > 0 {
+                            *delay -= 1;
+                            return !running && restoring;
+                        }
+                        if !running && restoring {
+                            return true;
+                        }
+                        if !inputs.bright || snow {
+                            return false;
+                        }
+                        let mut cache =
+                            OwnedChunkReadCache::new(self.chunks_for_dimension(inputs.dim));
+                        let trusted = fox.trusted;
+                        drop(fox);
+                        let mut top = inputs.pos;
+                        top.y += Collider::for_mob(kind, baby).height;
+                        let cell = top.block_pos();
+                        let light = cache
+                            .get_sky_light(cell)
+                            .saturating_sub(self.sky_darken_for(inputs.dim))
+                            .max(cache.block_light(cell));
+                        let ambient = self
+                            .dimensions
+                            .get(inputs.dim)
+                            .map_or(0., |d| d.dimension_type.ambient_light);
+                        !super::navigation::can_see_sky(&mut cache, cell)
+                            && walk_target_value(
+                                FOX,
+                                cache.get_block(cell.offset(0, -1, 0)),
+                                light,
+                                ambient,
+                            ) >= 0.
+                            && !self.fox_alerted(inputs.dim, inputs.pos, &trusted)
+                    }
                     MobGoal::GoToLava => {
                         let Some(mut state) = self.entities.get_comp_mut::<StriderState>(id) else {
                             return false;
@@ -3239,7 +3365,41 @@ impl ServerLevel {
                 if !started && !changes.stopped.contains(&d.slot) {
                     continue;
                 }
+                if started
+                    && kind == FOX
+                    && matches!(
+                        d.goal,
+                        MobGoal::Float
+                            | MobGoal::Breed
+                            | MobGoal::FollowParent
+                            | MobGoal::Panic
+                            | MobGoal::AvoidEntity(_)
+                    )
+                {
+                    if let Some(mut fox) = self.entities.get_comp_mut::<FoxState>(id) {
+                        fox.flags = 0;
+                    }
+                    if d.goal == MobGoal::Breed
+                        && let Some((other, _)) = partner
+                        && let Some(mut fox) = self.entities.get_comp_mut::<FoxState>(other)
+                    {
+                        fox.flags = 0;
+                    }
+                }
                 match d.goal {
+                    MobGoal::FoxSleep => {
+                        if let Some(mut fox) = self.entities.get_comp_mut::<FoxState>(id) {
+                            fox.flags = if started { 32 } else { 0 };
+                            if !started {
+                                fox.sleep_delay = None;
+                            }
+                        }
+                        if started
+                            && let Some(mut nav) = self.entities.get_comp_mut::<MobNavigation>(id)
+                        {
+                            nav.stop();
+                        }
+                    }
                     MobGoal::GoToLava if !started => {
                         if let Some(mut s) = self.entities.get_comp_mut::<StriderState>(id) {
                             s.target = None;
@@ -4904,6 +5064,15 @@ impl ServerLevel {
                     collider,
                     &mut sf.in_powder_snow,
                 );
+            } else if mob_kind == FOX
+                && let Some(mut fox) = self.entities.get_comp_mut::<FoxState>(mob_id)
+            {
+                can_climb_snow = endermite_can_climb(
+                    dim_cache.for_dim(&dim_id),
+                    mob_pos,
+                    collider,
+                    &mut fox.in_powder_snow,
+                );
             } else if mob_kind == crate::entity::ai::RABBIT {
                 let mut previous = self
                     .entities
@@ -5089,7 +5258,7 @@ impl ServerLevel {
                         .entities
                         .query_handle_mut::<(&mut MobControls, &mut MoveIntent)>(mob_handle)
                     {
-                        if float_can_use(fluid, eye_height) {
+                        if mob_can_float(mob_kind, fluid, eye_height) {
                             tick_float(controls, &mut target_random);
                         }
                         intent.jump = controls.jump_control.tick();
@@ -5940,7 +6109,7 @@ impl ServerLevel {
                         owner_distance: owner_pos.map(|(_, pos)| mob_pos.distance_squared(pos)),
                         can_climb_snow,
                         spider_in_light,
-                        can_float: float_can_use(fluid, eye.y - mob_pos.y),
+                        can_float: mob_can_float(mob_kind, fluid, eye.y - mob_pos.y),
                         can_swell,
                         avoid_ocelot,
                         avoid_cat,
@@ -6060,7 +6229,24 @@ impl ServerLevel {
                 } else {
                     None
                 };
-                let sitting_pose = if mob_has_tameable(mob_kind) {
+                if mob_kind == FOX
+                    && let Some(mut fox) = self.entities.get_comp_mut::<FoxState>(mob_id)
+                {
+                    if fluid.water() || self.level_data.thundering || nearest.is_some() {
+                        fox.flags &= !32;
+                    }
+                    if fox.flags != fox.last_flags {
+                        fox.last_flags = fox.flags;
+                        metadata_broadcasts.push((
+                            dim_id.clone(),
+                            mob_id,
+                            vec![(19, EntityDataValue::Byte(fox.flags))],
+                        ));
+                    }
+                }
+                let sitting_pose = if mob_kind == FOX {
+                    self.mob_is_goal_running(mob_id, MobGoal::FoxSleep)
+                } else if mob_has_tameable(mob_kind) {
                     self.mob_is_goal_running(mob_id, MobGoal::SitWhenOrdered)
                 } else {
                     is_sitting
@@ -6172,7 +6358,9 @@ impl ServerLevel {
                         );
                     }
                 } else if let Some((_, goal, sprinting)) = action_state.escape {
-                    nav_speed_modifier = if mob_kind.is_feline() {
+                    nav_speed_modifier = if mob_kind == FOX {
+                        avoid_speed(sprinting, 1.6, 1.4)
+                    } else if mob_kind.is_feline() {
                         avoid_speed(sprinting, 0.8, 1.33)
                     } else if mob_kind == MobKind::Wolf {
                         1.5
@@ -7154,6 +7342,13 @@ impl ServerLevel {
                                                 mob_kind,
                                                 mob_pos,
                                                 owner_uuid,
+                                                (mob_kind == FOX).then(|| {
+                                                    (
+                                                        mob_id,
+                                                        target,
+                                                        target_random.next_u32_bounded(2) == 0,
+                                                    )
+                                                }),
                                             ));
                                         }
                                     }
@@ -7994,11 +8189,36 @@ impl ServerLevel {
             _,
         ) = self.stroll_queue.finish();
         self.navigation_scratch = scratch;
-        for (dim, kind, pos, owner) in births {
-            if let Some(child) = self.spawn_baby_mob(&dim, kind, pos)
-                && mob_has_tameable(kind)
-            {
-                self.set_mob_owner_uuid(child, owner);
+        for (dim, kind, pos, owner, fox_parents) in births {
+            if let Some(child) = self.spawn_baby_mob(&dim, kind, pos) {
+                if mob_has_tameable(kind) {
+                    self.set_mob_owner_uuid(child, owner);
+                }
+                if let Some((a, b, first)) = fox_parents {
+                    let snow = self
+                        .entities
+                        .get_comp::<FoxState>(if first { a } else { b })
+                        .is_some_and(|fox| fox.snow);
+                    let causes = [a, b].map(|parent| {
+                        self.entities
+                            .get_comp_mut::<FoxState>(parent)
+                            .and_then(|mut fox| fox.love_cause.take())
+                            .filter(|uuid| {
+                                self.entities.id_by_uuid(*uuid).is_some_and(|id| {
+                                    self.entities.kind(id) == Some(EntityKind::Player)
+                                })
+                            })
+                    });
+                    if let Some(fox) = self.entities.query_one_mut::<&mut FoxState>(child) {
+                        fox.snow = snow;
+                        for cause in causes.into_iter().flatten() {
+                            if !fox.trusted.contains(&Some(cause)) {
+                                fox.trust(cause);
+                            }
+                        }
+                        metadata_broadcasts.push((dim.clone(), child, fox.metadata().to_vec()));
+                    }
+                }
             }
             self.spawn_experience_orbs(&dim, pos, 3);
         }
@@ -10025,7 +10245,8 @@ impl ServerLevel {
             eye.y += mob_kind.eye_height() * (collider.height / mob_kind.dimensions().1);
             let can_float = goal_due && goals_for_mob(mob_kind).contains(&MobGoal::Float) && {
                 let cache = dim_cache.for_dim(&dim_id);
-                float_can_use(
+                mob_can_float(
+                    mob_kind,
                     body_fluid(collider.bounding_box(mob_pos), |p| cache.get_block(p)),
                     eye.y - mob_pos.y,
                 )
@@ -10051,6 +10272,17 @@ impl ServerLevel {
                                 mob_pos,
                                 collider,
                                 &mut sf.in_powder_snow,
+                            )
+                        })
+                } else if mob_kind == FOX {
+                    self.entities
+                        .get_comp_mut::<FoxState>(mob_id)
+                        .is_some_and(|mut fox| {
+                            endermite_can_climb(
+                                dim_cache.for_dim(&dim_id),
+                                mob_pos,
+                                collider,
+                                &mut fox.in_powder_snow,
                             )
                         })
                 } else if mob_kind == crate::entity::ai::RABBIT {

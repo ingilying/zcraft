@@ -70,6 +70,7 @@ pub enum EntityDataValue {
     ItemStack(ItemStack),
     Boolean(bool),
     OptionalBlockPos(Option<crate::core::BlockPos>),
+    OptionalLivingEntity(Option<uuid::Uuid>),
     OptionalBlockState(u32),
     VillagerData {
         villager_type: i32,
@@ -127,6 +128,7 @@ impl EntityDataValue {
             Self::ItemStack(_) => 7,
             Self::Boolean(_) => 8,
             Self::OptionalBlockPos(_) => 11,
+            Self::OptionalLivingEntity(_) => 13,
             Self::OptionalBlockState(_) => 15,
             Self::VillagerData { .. } => 18,
             Self::OptionalUnsignedInt(_) => 19,
@@ -156,6 +158,12 @@ impl EntityDataValue {
                 w.write_block_pos(*pos);
             }
             Self::OptionalBlockPos(None) => w.write_bool(false),
+            Self::OptionalLivingEntity(id) => {
+                w.write_bool(id.is_some());
+                if let Some(uuid) = id {
+                    w.write_uuid(*uuid);
+                }
+            }
             Self::OptionalBlockState(state_id) => w.write_varint(*state_id as i32),
             Self::VillagerData {
                 villager_type,
@@ -201,6 +209,11 @@ impl EntityDataValue {
                     Self::OptionalBlockPos(None)
                 }
             }
+            13 => Self::OptionalLivingEntity(if r.read_bool()? {
+                Some(r.read_uuid()?)
+            } else {
+                None
+            }),
             15 => Self::OptionalBlockState(r.read_varint()? as u32),
             18 => Self::VillagerData {
                 villager_type: r.read_varint()?,

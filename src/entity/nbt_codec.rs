@@ -200,6 +200,30 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
         equipment.insert("saddle", NbtTag::Compound(saddle.to_nbt()));
         tag.insert("equipment", NbtTag::Compound(equipment));
     }
+    if let Some(fox) = entity.get::<&super::components::FoxState>() {
+        tag.insert(
+            "Type",
+            NbtTag::String(if fox.snow { "snow" } else { "red" }.to_owned()),
+        );
+        tag.insert(
+            "Trusted",
+            NbtTag::List(
+                fox.trusted
+                    .iter()
+                    .flatten()
+                    .map(|id| NbtTag::IntArray(uuid_to_int_array(*id)))
+                    .collect(),
+            ),
+        );
+        for (key, mask) in [("Sleeping", 32), ("Sitting", 1), ("Crouching", 4)] {
+            tag.insert(key, NbtTag::Byte(i8::from(fox.flags & mask != 0)));
+        }
+        if let Some(id) = fox.love_cause
+            && tag.get_int("InLove").is_some()
+        {
+            tag.insert("LoveCause", NbtTag::IntArray(uuid_to_int_array(id)));
+        }
+    }
     if let Some(rabbit) = entity.get::<&super::components::RabbitState>() {
         tag.insert("RabbitType", NbtTag::Int(rabbit.variant));
         tag.insert("MoreCarrotTicks", NbtTag::Int(rabbit.more_carrot_ticks));
@@ -669,6 +693,27 @@ pub fn entity_from_nbt_at(
             .filter(|v| v.get_string("id") == Some("minecraft:saddle"))
             .and_then(ItemStack::from_nbt)
             .filter(|i| !i.is_empty());
+    }
+    if let Some(fox) = out.get_mut::<&mut super::components::FoxState>() {
+        fox.snow = tag.get_string("Type") == Some("snow");
+        if let Some(NbtTag::List(list)) = tag.get("Trusted") {
+            for entry in list {
+                if let NbtTag::IntArray(values) = entry
+                    && let Some(id) = uuid_from_int_array(values)
+                {
+                    fox.trust(id);
+                }
+            }
+        }
+        for (key, mask) in [("Sleeping", 32), ("Sitting", 1), ("Crouching", 4)] {
+            if tag.get_byte(key).unwrap_or(0) != 0 {
+                fox.flags |= mask;
+            }
+        }
+        fox.last_flags = fox.flags;
+        if let Some(NbtTag::IntArray(values)) = tag.get("LoveCause") {
+            fox.love_cause = uuid_from_int_array(values);
+        }
     }
     if let Some(rabbit) = out.get_mut::<&mut super::components::RabbitState>() {
         rabbit.variant = match tag.get_int("RabbitType").unwrap_or(0) {

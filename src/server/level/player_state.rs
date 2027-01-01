@@ -2317,11 +2317,29 @@ impl ServerLevel {
         // 3. Feeding / breeding passive animals (marks persistent + spawns baby if partner in love)
         let axolotl_food = mob_kind.entity_type_name() == "minecraft:axolotl"
             && item_name == "minecraft:tropical_fish_bucket";
+        if mob_kind == crate::entity::ai::FOX && mob_kind.tempt_item_names().contains(&item_name) {
+            if !matches!(hand, 0 | 1)
+                || !self.can_act(entity_id)
+                || !self.in_interaction_range(entity_id, target_id)
+            {
+                return;
+            }
+            if is_baby
+                && let Some(age) = self.entities.query_one_mut::<&mut Ageable>(target_id)
+                && !age.age_locked
+                && age.age_ticks < 0
+            {
+                age.age_ticks += age.age_ticks.saturating_neg() / 200 * 20;
+                self.consume_held_item(entity_id, held_slot);
+                return;
+            }
+        }
         if !is_baby && (axolotl_food || mob_kind.tempt_item_names().contains(&item_name)) {
             let breed_goal = matches!(
                 mob_kind,
                 MobKind::Cow
                     | crate::entity::ai::MOOSHROOM
+                    | crate::entity::ai::FOX
                     | crate::entity::ai::STRIDER
                     | crate::entity::ai::OCELOT
                     | MobKind::Cat
@@ -2366,6 +2384,15 @@ impl ServerLevel {
             {
                 age.love_ticks = 600;
                 core.persistence_required = true;
+            }
+            if mob_kind == crate::entity::ai::FOX {
+                let uuid = self.entity_uuid(entity_id);
+                if let Some(fox) = self
+                    .entities
+                    .query_one_mut::<&mut crate::entity::components::FoxState>(target_id)
+                {
+                    fox.love_cause = uuid;
+                }
             }
             if breed_goal {
                 // BreedGoal chooses a partner and completes courtship on selector ticks.
