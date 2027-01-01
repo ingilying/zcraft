@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -24,6 +24,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
     console.command("fill 0 79 -16 47 79 31 dirt")
     if parrot:
         return parrot_scene(console)
+    if fox:
+        return fox_scene(console)
     if strider:
         return strider_scene(console)
     if panda:
@@ -561,6 +563,37 @@ def parrot_scene(console):
                    "owner": "[I; 1, 2, 3, 4]" in console.command(pet + "Owner"),
                    "sitting": "entity data: 1b" in console.command(pet + "Sitting")})
     return frames
+
+
+def fox_scene(console):
+    console.command(
+        'summon fox 4.5 80 4.5 {NoAI:1b,Type:"snow",Sleeping:1b,Trusted:[[I;1,2,3,4],[I;5,6,7,8],[I;9,10,11,12]],Tags:["saved"]}',
+        'summon fox 25.5 80 4.5 {Type:"snow",InLove:600,Tags:["parent"]}',
+        'summon fox 27.5 80 4.5 {Type:"snow",InLove:600,Tags:["parent"]}')
+    console.step(100)
+
+    def field(selector, key):
+        out = console.command(f"data get entity @e[{selector},limit=1] {key}")
+        return re.search(r"entity data: (.+)", out).group(1).strip('"')
+
+    trusted = re.findall(r"\[I;([^\]]+)\]", field("tag=saved", "Trusted"))
+    frame = {"variant": field("tag=saved", "Type"),
+             "sleeping": field("tag=saved", "Sleeping") == "1b",
+             "trusted": [[int(n) for n in group.split(",")] for group in trusted],
+             "child_variant": field("type=fox,tag=!saved,tag=!parent", "Type"),
+             "parent_on_cooldown": int(field("tag=parent", "Age")) > 0}
+    console.command("time set noon", "weather clear",
+                    "fill 7 80 7 9 82 9 dirt hollow",
+                    'summon fox 8.5 81 8.5 {Tags:["sheltered"]}')
+    console.step(200)
+    frame["sleeps_in_dark_dirt_cell"] = field("tag=sheltered", "Sleeping") == "1b"
+    console.command("setblock 8 82 8 glowstone")
+    console.step(200)
+    frame["sleeps_under_cover"] = field("tag=sheltered", "Sleeping") == "1b"
+    console.command('summon chicken 11.5 81 8.5 {NoAI:1b}')
+    console.step(10)
+    frame["wakes_near_chicken"] = field("tag=sheltered", "Sleeping") == "0b"
+    return [frame]
 
 
 def strider_scene(console):
@@ -1141,4 +1174,5 @@ if __name__ == "__main__":
                 "--parrot" in sys.argv[2:],
                 "--panda" in sys.argv[2:],
                 "--strider" in sys.argv[2:],
+                "--fox" in sys.argv[2:],
             ), indent=2))

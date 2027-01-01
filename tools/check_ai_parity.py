@@ -548,6 +548,10 @@ def check_goal_manifest(write):
         r"#\[(?:tokio::)?test(?:\([^\]]*\))?\]\s+(?:async )?fn (\w+)\(",
         (ROOT / "tests/phase6_smoke.rs").read_text(),
     ))
+    fox_rows = [row for row in rows if row[0] == "fox"]
+    check(len(fox_rows) == 28, "Fox registration count changed")
+    check(sum(row[8].startswith("pass:") for row in fox_rows) >= 11,
+          "Fox regression coverage dropped")
     a9_inherited = {
         "ObtainRaidLeaderBannerGoal", "PathfindToRaidGoal", "RaiderMoveThroughVillageGoal",
         "RaiderCelebration", "LongDistancePatrolGoal",
@@ -559,7 +563,7 @@ def check_goal_manifest(write):
         evidence = cols[9]
         if cols[0] in a4_counts:
             check(cols[8].startswith("pass:") and evidence != "-", f"A4 goal lacks regression coverage {cols}")
-        if cols[0] in a6_counts:
+        if cols[0] in a6_counts or (cols[0] == "fox" and cols[8].startswith("pass:")):
             check(evidence.startswith("test:") and evidence[5:] in smoke_tests,
                   f"A6 evidence must name a smoke test {cols}")
             if cols[0] == "bat":

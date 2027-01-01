@@ -373,6 +373,13 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 - [Strider.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Strider.java) 的 9 条注册包括[寻熔岩](../tests/phase6_smoke.rs#L15456)及[恐慌、繁殖、引诱、跟亲、漫步、注视玩家、随机环顾和注视同类](../tests/phase6_smoke.rs#L15489)。[骑乘测试](../tests/phase6_smoke.rs#L15574)检查幼体拒绝鞍具、成年装备与重载、上鞍后骑乘和诡异菌钓竿连续使用只扣一次耐久。[加速曲线测试](../src/server/level/strider_ai.rs#L141)检查峰值倍率和结束刻。
 - [专服对照](../tests/phase6_smoke.rs#L15406)使用[快照](../tests/fixtures/ai/a6_strider.json)核对温暖和寒冷时的移动速度属性 0.175 和 0.1155、单层熔岩上的脚部高度 79.5、从岸上向熔岩移动时第 40 至 80 刻的位移 1.1754 格，以及第 240 刻的浮起与回暖状态。运行 `cargo test --locked --lib --test phase6_smoke strider`。尚未核对首次入熔岩的精确刻数、流动熔岩中的轨迹、自然生成的骑手组合与真实客户端骑乘同步。
 
+### A6 第十批　狐狸（部分接入）
+
+- [Fox.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fox/Fox.java) 的 28 行清单中有 11 行通过固定场景回归。A6 仍有 9/18 种完成整份目标清单回归。狐狸是第 10 种开始接入的物种，另有 8 种待接入。
+- [繁殖与信任](../tests/phase6_smoke.rs#L15777)覆盖甜浆果、发光浆果、喂食者 UUID 在存档重载后的保留、幼狐跟亲和信任元数据。双亲由同一人喂食时幼狐只信任一人，两名喂食者各占一个槽位。[避敌](../tests/phase6_smoke.rs#L15869)覆盖站立与潜行玩家、野狼与驯服的狼、北极熊。[移动](../tests/phase6_smoke.rs#L15985)覆盖浮水、爬出细雪、受击恐慌、注视玩家和漫步。
+- [睡眠](../tests/phase6_smoke.rs#L15929)覆盖受惊醒来、移除目标时清理姿态、夜晚不入睡。[专服对照](../tests/phase6_smoke.rs#L15678)使用[快照](../tests/fixtures/ai/a6_fox.json)核对雪狐繁殖与冷却、读入三个信任 UUID 时保留首尾两项，以及白天封闭泥土屋中狐狸保持清醒、换成荧石顶后入睡、附近出现鸡后醒来。运行 `cargo test --locked --test phase6_smoke a6_fox`。
+- 剩余 17 行包括扑雪、潜行追猎与扑击、避雨遮阳、近战、村庄漫步、采食浆果、跳跃、寻找物品、坐姿观察、保护信任对象及两种变种的猎物索敌。嘴部物品、自然生成变种、完整受惊条件和真实客户端同步仍待核验。
+
 ### A4–A10　逐族接入
 
 | 批次 | 数量 | 该批必须交付的共用机制与联动 |

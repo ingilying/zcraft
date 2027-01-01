@@ -1,0 +1,25 @@
+[
+  {
+    "variant": "snow",
+    "sleeping": true,
+    "trusted": [
+      [
+        1,
+        2,
+        3,
+        4
+      ],
+      [
+        9,
+        10,
+        11,
+        12
+      ]
+    ],
+    "child_variant": "snow",
+    "parent_on_cooldown": true,
+    "sleeps_in_dark_dirt_cell": false,
+    "sleeps_under_cover": true,
+    "wakes_near_chicken": true
+  }
+]

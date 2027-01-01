@@ -15669,3 +15669,352 @@ async fn a6_strider_saddle_steering_and_boost() {
     assert!(level.entity_position(id).unwrap().distance_squared(start) > 0.01);
     assert!(!level.mob_is_goal_running(id, MobGoal::TemptFood));
 }
+
+fn fox() -> MobKind {
+    MobKind::by_name("minecraft:fox").unwrap()
+}
+
+#[tokio::test]
+async fn a6_fox_matches_dedicated_paper() {
+    use zcraft::nbt::NbtTag;
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a6_fox.json"), &["--fox"]);
+    let (mut level, _rx) = a4_scene().await;
+    let mut ids = Vec::new();
+    for x in [4.5, 25.5, 27.5] {
+        let id = level.spawn_mob(fox(), Vec3::new(x, 80., 4.5)).unwrap();
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        tag.insert("Type", NbtTag::String("snow".into()));
+        if ids.is_empty() {
+            tag.insert("Sleeping", NbtTag::Byte(1));
+            tag.insert(
+                "Trusted",
+                NbtTag::List(
+                    (0..3)
+                        .map(|i| NbtTag::IntArray((1..=4).map(|n| n + i * 4).collect()))
+                        .collect(),
+                ),
+            );
+        } else {
+            tag.insert("InLove", NbtTag::Int(600));
+        }
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+        if ids.is_empty() {
+            level.set_mob_no_ai(id, true);
+        }
+        ids.push(id);
+    }
+    for _ in 0..100 {
+        level.tick().await;
+    }
+    let saved = level.entity_to_nbt(ids[0]).unwrap();
+    let child = level
+        .find_mobs_by_kind(fox())
+        .into_iter()
+        .find(|id| level.mob_is_baby(*id) == Some(true))
+        .unwrap();
+    let trusted: Vec<_> = saved
+        .get_list("Trusted")
+        .unwrap()
+        .iter()
+        .map(|v| match v {
+            NbtTag::IntArray(n) => n,
+            _ => panic!(),
+        })
+        .collect();
+    level.day_time = 6000;
+    let dirt = GameRegistries::global()
+        .block_state_id("minecraft:dirt")
+        .unwrap();
+    for x in 7..=9 {
+        for y in 80..=82 {
+            for z in 7..=9 {
+                if (x, y, z) != (8, 81, 8) {
+                    level.set_world_block(BlockPos::new(x, y, z), dirt).await;
+                }
+            }
+        }
+    }
+    let sheltered = level.spawn_mob(fox(), Vec3::new(8.5, 81., 8.5)).unwrap();
+    for _ in 0..200 {
+        level.tick().await;
+    }
+    let dark = level.entity_to_nbt(sheltered).unwrap().get_byte("Sleeping") == Some(1);
+    level
+        .set_world_block(
+            BlockPos::new(8, 82, 8),
+            GameRegistries::global()
+                .block_state_id("minecraft:glowstone")
+                .unwrap(),
+        )
+        .await;
+    for _ in 0..200 {
+        level.tick().await;
+    }
+    let asleep = level.entity_to_nbt(sheltered).unwrap().get_byte("Sleeping") == Some(1);
+    let chicken = level
+        .spawn_mob(MobKind::Chicken, Vec3::new(11.5, 81., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(chicken, true);
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    assert_eq!(
+        frames[0],
+        serde_json::json!({
+            "sleeps_in_dark_dirt_cell":dark,"sleeps_under_cover":asleep,
+            "wakes_near_chicken":level.entity_to_nbt(sheltered).unwrap().get_byte("Sleeping")==Some(0),
+            "variant":saved.get_string("Type"),
+            "sleeping":saved.get_byte("Sleeping")==Some(1),
+            "trusted":trusted,
+            "child_variant":level.entity_to_nbt(child).unwrap().get_string("Type"),
+            "parent_on_cooldown":level.entity_to_nbt(ids[1]).unwrap().get_int("Age").unwrap()>0
+        })
+    );
+}
+
+#[tokio::test]
+async fn a6_fox_breeding_and_trust() {
+    use zcraft::entity::ai::AvoidSpecies;
+    use zcraft::nbt::NbtTag;
+    use zcraft::protocol::entity_data::{EntityDataValue, decode_set_entity_data};
+    for second in [1, 2] {
+        let (mut level, h, mut rx) = a4_scene_handle().await;
+        let _other = join(&mut level, &h, 2, "Feeder").await;
+        level.set_entity_transform(2, Vec3::new(14., 80., 10.), None, None, true);
+        let a = level.spawn_mob(fox(), Vec3::new(13., 80., 9.)).unwrap();
+        let b = level.spawn_mob(fox(), Vec3::new(15., 80., 9.)).unwrap();
+        let mut causes = Vec::new();
+        for (player, target_id, item) in [
+            (1, a, "minecraft:sweet_berries"),
+            (second, b, "minecraft:glow_berries"),
+        ] {
+            level
+                .with_player_mut(player, |p| {
+                    p.game_mode = GameMode::Creative;
+                    p.inventory.set(36, ItemStack::from_name(item, 1).unwrap());
+                })
+                .unwrap();
+            h.send(LevelAction::PlayerInteract {
+                entity_id: player,
+                target_id,
+                hand: 0,
+            });
+            level.tick().await;
+            let tag = level.entity_to_nbt(target_id).unwrap();
+            let cause = tag.get("LoveCause").unwrap().clone();
+            if !causes.contains(&cause) {
+                causes.push(cause);
+            }
+            assert_eq!(tag.get_list("Trusted"), Some([].as_slice()));
+            level.remove_entity(target_id);
+            assert!(level.spawn_entity_from_nbt(target_id, &tag));
+        }
+        tick_until_goal(&mut level, a, MobGoal::Breed).await;
+        for _ in 0..80 {
+            level.tick().await;
+        }
+        let child = level
+            .find_mobs_by_kind(fox())
+            .into_iter()
+            .find(|id| level.mob_is_baby(*id) == Some(true))
+            .unwrap();
+        let tag = level.entity_to_nbt(child).unwrap();
+        let trusted = tag.get_list("Trusted").unwrap();
+        let entries = drain(&mut rx)
+            .into_iter()
+            .filter(|p| p.id == ids::PLAY_CB_SET_ENTITY_DATA)
+            .filter_map(|p| decode_set_entity_data(&p.body).ok())
+            .find(|(id, fields)| {
+                *id == child
+                    && fields.iter().any(|(slot, v)| {
+                        *slot == 20 && matches!(v, EntityDataValue::OptionalLivingEntity(Some(_)))
+                    })
+            })
+            .unwrap()
+            .1;
+        for player in 1..=second {
+            assert!(entries.iter().any(|(slot, v)| matches!(slot, 20 | 21)
+                && *v == EntityDataValue::OptionalLivingEntity(level.entity_uuid(player))));
+        }
+        if second == 1 {
+            assert!(entries.contains(&(21, EntityDataValue::OptionalLivingEntity(None))));
+        }
+
+        assert_eq!(trusted.len(), second as usize);
+        assert!(
+            causes
+                .iter()
+                .all(|uuid| matches!(uuid, NbtTag::IntArray(_)) && trusted.contains(uuid))
+        );
+        level.remove_entity(child);
+        assert!(level.spawn_entity_from_nbt(child, &tag));
+        for (id, x) in [(a, 9.), (b, 10.)] {
+            level.set_mob_no_ai(id, true);
+            level.set_entity_transform(id, Vec3::new(x, 80., 9.), None, None, true);
+        }
+        level.set_entity_transform(child, Vec3::new(14., 80., 9.), None, None, true);
+        level
+            .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+            .unwrap();
+        tick_until_goal(&mut level, child, MobGoal::FollowParent).await;
+        for _ in 0..40 {
+            level.tick().await;
+            assert!(!level.mob_is_goal_running(child, MobGoal::AvoidEntity(AvoidSpecies::Player)));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a6_fox_avoidance() {
+    use zcraft::entity::ai::AvoidSpecies;
+    for species in [
+        AvoidSpecies::Player,
+        AvoidSpecies::Wolf,
+        AvoidSpecies::PolarBear,
+    ] {
+        let (mut level, _rx) = a4_scene().await;
+        let id = level.spawn_mob(fox(), Vec3::new(8.5, 80., 8.5)).unwrap();
+        level.remove_mob_goal(id, MobGoal::RandomStroll);
+        let pos = Vec3::new(11., 80., 8.5);
+        let threat = if species == AvoidSpecies::Player {
+            level.set_entity_transform(1, pos, None, None, true);
+            level
+                .with_player_mut(1, |p| {
+                    p.game_mode = GameMode::Survival;
+                    p.sneaking = true;
+                })
+                .unwrap();
+            1
+        } else {
+            let other = level
+                .spawn_mob(
+                    if species == AvoidSpecies::Wolf {
+                        MobKind::Wolf
+                    } else {
+                        polar_bear()
+                    },
+                    pos,
+                )
+                .unwrap();
+            level.set_mob_no_ai(other, true);
+            if species == AvoidSpecies::Wolf {
+                level.set_mob_owner_uuid(other, level.entity_uuid(1));
+            }
+            other
+        };
+        let goal = MobGoal::AvoidEntity(species);
+        if species != AvoidSpecies::PolarBear {
+            for _ in 0..40 {
+                level.tick().await;
+                assert!(!level.mob_is_goal_running(id, goal));
+            }
+            if species == AvoidSpecies::Wolf {
+                level.set_mob_owner_uuid(threat, None);
+            } else {
+                level.with_player_mut(1, |p| p.sneaking = false).unwrap();
+            }
+        }
+        for _ in 0..300 {
+            level.tick().await;
+            if level.mob_is_goal_running(id, goal) {
+                break;
+            }
+        }
+        assert!(level.mob_is_goal_running(id, goal), "{species:?}");
+    }
+}
+
+#[tokio::test]
+async fn a6_fox_sleep() {
+    let (mut level, _rx) = a4_scene().await;
+    level.day_time = 6000;
+    let pos = Vec3::new(8.5, 80., 8.5);
+    let id = level.spawn_mob(fox(), pos).unwrap();
+    level.remove_mob_goal(id, MobGoal::RandomStroll);
+    level.remove_mob_goal(id, MobGoal::LookAtPlayer);
+    let roof = GameRegistries::global()
+        .block_state_id("minecraft:glowstone")
+        .unwrap();
+    level.set_world_block(BlockPos::new(8, 82, 8), roof).await;
+    for _ in 0..450 {
+        level.tick().await;
+        if level.mob_is_goal_running(id, MobGoal::FoxSleep) {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(id, MobGoal::FoxSleep));
+    assert_eq!(
+        level.entity_to_nbt(id).unwrap().get_byte("Sleeping"),
+        Some(1)
+    );
+    let chicken = level
+        .spawn_mob(MobKind::Chicken, Vec3::new(11., 80., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(chicken, true);
+    for _ in 0..5 {
+        level.tick().await;
+    }
+    assert!(!level.mob_is_goal_running(id, MobGoal::FoxSleep));
+    assert_eq!(
+        level.entity_to_nbt(id).unwrap().get_byte("Sleeping"),
+        Some(0)
+    );
+    level.remove_entity(chicken);
+    for _ in 0..450 {
+        level.tick().await;
+        if level.mob_is_goal_running(id, MobGoal::FoxSleep) {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(id, MobGoal::FoxSleep));
+    assert!(level.remove_mob_goal(id, MobGoal::FoxSleep));
+    assert_eq!(
+        level.entity_to_nbt(id).unwrap().get_byte("Sleeping"),
+        Some(0)
+    );
+    level.day_time = 18000;
+    level.restore_mob_goals(id);
+    for _ in 0..180 {
+        level.tick().await;
+        assert!(!level.mob_is_goal_running(id, MobGoal::FoxSleep));
+    }
+}
+
+#[tokio::test]
+async fn a6_fox_movement() {
+    let (mut level, _rx) = a4_scene().await;
+    let pos = Vec3::new(8.5, 80., 8.5);
+    let id = level.spawn_mob(fox(), pos).unwrap();
+    let cell = BlockPos::new(8, 80, 8);
+    for (block, goal) in [
+        ("minecraft:water", MobGoal::Float),
+        ("minecraft:powder_snow", MobGoal::ClimbPowderSnow),
+    ] {
+        level
+            .set_world_block(
+                cell,
+                GameRegistries::global().block_state_id(block).unwrap(),
+            )
+            .await;
+        level.set_entity_transform(id, pos, None, None, true);
+        tick_until_goal(&mut level, id, goal).await;
+    }
+    level.set_world_block(cell, 0).await;
+    level.set_entity_transform(id, pos, None, None, true);
+    assert!(level.hurt(id, Some(1), DamageKind::Melee, 1.));
+    tick_until_goal(&mut level, id, MobGoal::Panic).await;
+    let (mut level, _rx) = a4_scene().await;
+    level.day_time = 18000;
+    level.set_entity_transform(1, Vec3::new(26.5, 80., 8.5), None, None, true);
+    let id = level.spawn_mob(fox(), pos).unwrap();
+    for goal in [MobGoal::LookAtPlayer, MobGoal::RandomStroll] {
+        for _ in 0..1200 {
+            level.tick().await;
+            if level.mob_is_goal_running(id, goal) {
+                break;
+            }
+        }
+        assert!(level.mob_is_goal_running(id, goal), "{goal:?}");
+    }
+}
