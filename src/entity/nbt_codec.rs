@@ -230,6 +230,17 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
         equipment.insert("saddle", NbtTag::Compound(saddle.to_nbt()));
         tag.insert("equipment", NbtTag::Compound(equipment));
     }
+    if let Some(d) = entity.get::<&super::aquatic::DolphinState>() {
+        tag.insert("GotFish", NbtTag::Byte(d.fed.into()));
+        tag.insert("Moistness", NbtTag::Int(d.moisture));
+    }
+    if let Some(s) = entity.get::<&super::aquatic::SquidState>()
+        && entity
+            .get::<&MobCore>()
+            .is_some_and(|m| m.mob_kind == MobKind::GlowSquid)
+    {
+        tag.insert("DarkTicksRemaining", NbtTag::Int(s.dark));
+    }
     if let Some(b) = entity.get::<&super::components::BeeState>() {
         for (key, p) in [("hive_pos", b.hive), ("flower_pos", b.flower)] {
             if let Some(p) = p {
@@ -760,6 +771,15 @@ pub fn entity_from_nbt_at(
             .filter(|v| v.get_string("id") == Some("minecraft:saddle"))
             .and_then(ItemStack::from_nbt)
             .filter(|i| !i.is_empty());
+    }
+    if let Some(d) = out.get_mut::<&mut super::aquatic::DolphinState>() {
+        d.moisture = tag.get_int("Moistness").unwrap_or(2400);
+        d.fed = tag.get_byte("GotFish") == Some(1);
+    }
+    if mob_kind == MobKind::GlowSquid
+        && let Some(s) = out.get_mut::<&mut super::aquatic::SquidState>()
+    {
+        s.dark = tag.get_int("DarkTicksRemaining").unwrap_or_default().max(0);
     }
     if let Some(b) = out.get_mut::<&mut super::components::BeeState>() {
         let pos = |key: &str| match tag.get(key) {

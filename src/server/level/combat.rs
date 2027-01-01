@@ -872,6 +872,7 @@ impl ServerLevel {
             DamageKind::Generic
             | DamageKind::Starve
             | DamageKind::Cramming
+            | DamageKind::DryOut
             | DamageKind::Drown
             | DamageKind::OnFire
             | DamageKind::InWall
@@ -907,6 +908,7 @@ impl ServerLevel {
             DamageKind::Generic => "minecraft:generic",
             DamageKind::Starve => "minecraft:starve",
             DamageKind::Cramming => "minecraft:cramming",
+            DamageKind::DryOut => "minecraft:dry_out",
             DamageKind::Drown => "minecraft:drown",
             DamageKind::Lava => "minecraft:lava",
             DamageKind::InFire => "minecraft:in_fire",
@@ -1172,6 +1174,12 @@ impl ServerLevel {
         if self.entities.player(victim_id).is_some() {
             self.release_parrots(victim_id);
         }
+        if matches!(
+            self.mob_kind(victim_id),
+            Some(crate::entity::ai::SQUID | MobKind::GlowSquid)
+        ) {
+            self.squid_ink(victim_id, attacker_id);
+        }
         // Record the hit now. HurtByTargetGoal alerts others only when it starts.
         if !died && attacker_id.is_some() {
             let mob_info = self
@@ -1222,6 +1230,13 @@ impl ServerLevel {
                     .iter()
                     .any(|d| d.goal == TargetGoal::HurtBy)
                     && let Some(aid) = attacker_id.filter(|id| *id != victim_id)
+                    && !(mob_kind == crate::entity::ai::DOLPHIN
+                        && self.mob_kind(aid).is_some_and(|k| {
+                            matches!(
+                                k.entity_type_name(),
+                                "minecraft:guardian" | "minecraft:elder_guardian"
+                            )
+                        }))
                     && !(mob_kind == MobKind::Drowned
                         && self.mob_kind(aid) == Some(MobKind::Drowned))
                     && !(mob_kind == MobKind::Illusioner

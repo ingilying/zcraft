@@ -29,7 +29,7 @@ use crate::entity::{
     build_mob_entity, mob_uses_brain,
 };
 use crate::entity::{
-    ai::{BEE, FOX, STRIDER},
+    ai::{BEE, DOLPHIN, FOX, SQUID, STRIDER},
     components::{BeeState, EquineState, FoxState, StriderState},
 };
 use crate::protocol::entity_data::{
@@ -3253,6 +3253,22 @@ impl ServerLevel {
                                 }
                             })
                     }
+                    MobGoal::SquidRandom => true,
+                    MobGoal::SquidFlee => {
+                        inputs.in_water && self.squid_attacker(id, inputs.pos).is_some()
+                    }
+                    MobGoal::BreathAir
+                    | MobGoal::FindWater
+                    | MobGoal::DolphinTreasure
+                    | MobGoal::SwimWithPlayer
+                    | MobGoal::DolphinJump
+                    | MobGoal::DolphinItem
+                    | MobGoal::DolphinPlay
+                    | MobGoal::FollowBoat
+                    | MobGoal::FollowNautilus
+                    | MobGoal::AvoidGuardian => {
+                        self.dolphin_can_use(inputs, goal, running, &mut rng.borrow_mut())
+                    }
                     MobGoal::PufferfishPuff => inputs.puffer_threat,
                     MobGoal::FollowFlockLeader => leader.is_some(),
                     MobGoal::FishSwim => {
@@ -3264,7 +3280,9 @@ impl ServerLevel {
                                 && (!look.admitted || self.active_block_goal(id).is_some());
                         }
                         if no_action >= 100
-                            || rng.borrow_mut().next_u32_bounded(reduced_tick_delay(40)) != 0
+                            || rng.borrow_mut().next_u32_bounded(reduced_tick_delay(
+                                if kind == DOLPHIN { 10 } else { 40 },
+                            )) != 0
                         {
                             return false;
                         }
@@ -3648,6 +3666,18 @@ impl ServerLevel {
                     }
                 }
                 match d.goal {
+                    MobGoal::SwimWithPlayer | MobGoal::DolphinJump => {
+                        if let Some(mut dolphin) = self
+                            .entities
+                            .get_comp_mut::<crate::entity::aquatic::DolphinState>(id)
+                        {
+                            if d.goal == MobGoal::DolphinJump {
+                                dolphin.launch = started;
+                            } else {
+                                dolphin.grant_grace = started;
+                            }
+                        }
+                    }
                     MobGoal::FoxSleep => {
                         if let Some(mut fox) = self.entities.get_comp_mut::<FoxState>(id) {
                             fox.flags = if started { 32 } else { 0 };
@@ -5178,6 +5208,7 @@ impl ServerLevel {
         let mut equine_events = equine::EquineEvents::default();
         let mut births = Vec::new();
         let mut tadpoles = Vec::new();
+        let mut squids = Vec::new();
         let mut puffers = Vec::new();
         let mut water_damage: Vec<EntityId> = Vec::new();
         let mut cube_attacks: Vec<(EntityId, EntityId, f32)> = Vec::new();
@@ -5336,6 +5367,9 @@ impl ServerLevel {
                     core.no_ai,
                 )
             };
+            if matches!(mob_kind, SQUID | MobKind::GlowSquid) {
+                squids.push((mob_id, full_ai));
+            }
             let mut puffer_threat = false;
             if mob_kind.is_pufferfish() {
                 let puff = self
@@ -5652,6 +5686,7 @@ impl ServerLevel {
                             .get_comp::<MobCombatTarget>(mob_id)
                             .is_some_and(|c| c.pending_retaliation.is_some())
                 }
+                DOLPHIN => self.mob_is_baby(mob_id) != Some(true),
                 MobKind::Wolf => true,
                 _ if neutral => {
                     is_universally_angry
@@ -6596,7 +6631,9 @@ impl ServerLevel {
                         &mut metadata_broadcasts,
                     );
                 }
-                let species_destination = if mob_kind == BEE {
+                let species_destination = if mob_kind == DOLPHIN {
+                    self.dolphin_step(mob_id, &dim_id, mob_pos, full_ai, &mut target_random)
+                } else if mob_kind == BEE {
                     let result = self
                         .bee_step(
                             mob_id,
@@ -8713,10 +8750,13 @@ impl ServerLevel {
         for (id, dim, pos, start) in grazing {
             self.sheep_graze(id, &dim, pos, start).await;
         }
-        self.target_random = Some(target_random);
         self.forward_mounted_mob_intents();
 
         fall_damage.extend(self.tick_mob_physics());
+        for (id, full) in squids {
+            self.squid_step(id, full, &mut target_random);
+        }
+        self.target_random = Some(target_random);
         self.tick_cube_post_physics(&mut cube_attacks);
         self.tick_sulfur_post_physics();
 
@@ -9244,6 +9284,7 @@ impl ServerLevel {
                     | MobKind::Endermite
                     | crate::entity::ai::SILVERFISH
             )
+            || kind == DOLPHIN
             || kind.entity_type_name() == "minecraft:bee"
             || rabbit_alert
             || polar_bear_baby_alert
@@ -10799,6 +10840,7 @@ impl ServerLevel {
                             .get_comp::<MobCombatTarget>(mob_id)
                             .is_some_and(|c| c.pending_retaliation.is_some())
                 }
+                DOLPHIN => self.mob_is_baby(mob_id) != Some(true),
                 MobKind::Wolf => true,
                 _ if neutral => {
                     is_universally_angry
@@ -13868,7 +13910,8 @@ fn find_drowned_beach(cache: &mut OwnedChunkReadCache, base: BlockPos) -> Option
 }
 
 fn uses_melee_attack_goal(kind: MobKind) -> bool {
-    kind == FOX
+    kind == DOLPHIN
+        || kind == FOX
         || kind.is_spider()
         || kind.is_abstract_skeleton()
         || kind.is_zombie_family()
@@ -13929,7 +13972,7 @@ fn melee_can_use_cooldown_ready(current_tick: u64, last_check: Option<u64>) -> b
 }
 
 fn melee_speed(kind: MobKind) -> f64 {
-    if kind.is_abstract_skeleton() {
+    if kind == DOLPHIN || kind.is_abstract_skeleton() {
         1.2
     } else if kind == MobKind::Enderman {
         1.5
@@ -14259,4 +14302,5 @@ pub(super) fn sample_ground_weighted(
 mod bee;
 mod equine;
 mod fox;
+mod marine;
 mod school;

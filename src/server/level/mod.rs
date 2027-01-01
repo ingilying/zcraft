@@ -2026,6 +2026,29 @@ impl ServerLevel {
                 crate::protocol::entity_data::EntityDataValue::Boolean(b.standing),
             ));
         }
+        if let Some(d) = self
+            .entities
+            .get_comp::<crate::entity::aquatic::DolphinState>(target_id)
+        {
+            mob_metadata.push((
+                17,
+                crate::protocol::entity_data::EntityDataValue::Boolean(d.fed),
+            ));
+            mob_metadata.push((
+                18,
+                crate::protocol::entity_data::EntityDataValue::VarInt(d.moisture),
+            ));
+        }
+        if self.mob_kind(target_id) == Some(MobKind::GlowSquid)
+            && let Some(s) = self
+                .entities
+                .get_comp::<crate::entity::aquatic::SquidState>(target_id)
+        {
+            mob_metadata.push((
+                17,
+                crate::protocol::entity_data::EntityDataValue::VarInt(s.dark),
+            ));
+        }
         if let Some(b) = self
             .entities
             .get_comp::<crate::entity::components::BeeState>(target_id)

@@ -206,6 +206,7 @@ pub enum DamageKind {
     Generic,
     Starve,
     Drown,
+    DryOut,
     Lava,
     InFire,
     OnFire,

@@ -62,6 +62,7 @@ impl ServerLevel {
                             nav,
                             sulfur_state,
                             bat,
+                            combat,
                         )) = self.entities.query_one_mut::<(
                             &Collider,
                             &mut Transform,
@@ -75,6 +76,7 @@ impl ServerLevel {
                             Option<&mut crate::entity::MobNavigation>,
                             Option<&crate::entity::components::SulfurCubeState>,
                             Option<&crate::entity::components::BatState>,
+                            Option<&crate::entity::MobCombatTarget>,
                         )>(id)
                         else {
                             continue;
@@ -145,6 +147,7 @@ impl ServerLevel {
                                 air_hovers,
                                 &mut fall_damage,
                                 sulfur_body,
+                                combat.is_some_and(|c| c.target_entity.is_some()),
                             );
                             if let Some(sulfur) = sulfur_state
                                 && sulfur.has_body_item()
@@ -350,6 +353,7 @@ fn step_mob(
         true,
         fall_damage,
         false,
+        false,
     );
 }
 
@@ -367,6 +371,7 @@ fn step_mob_inner(
     air_no_gravity: bool,
     fall_damage: &mut Vec<(EntityId, f32)>,
     no_step_up: bool,
+    has_target: bool,
 ) -> bool {
     let old_pos = tf.position;
     let feet_bp = old_pos.block_pos();
@@ -539,6 +544,32 @@ fn step_mob_inner(
                 vel.y -= gravity(vel.y) * 0.5;
             }
             PostMoveMode::FluidOrAir { drag }
+        }
+        NavigationKind::Water
+            if matches!(
+                kind,
+                crate::entity::ai::SQUID | crate::entity::MobKind::GlowSquid
+            ) =>
+        {
+            PostMoveMode::FluidOrAir { drag: 1. }
+        }
+        NavigationKind::Water if kind == crate::entity::ai::DOLPHIN && !fluid.water() => {
+            let (friction, _) = land_parameters(cache);
+            PostMoveMode::Land { friction }
+        }
+        NavigationKind::Water if kind == crate::entity::ai::DOLPHIN => {
+            // SmoothSwimmingMoveControl writes unscaled forward/vertical input.
+            // Dolphin.travelInWater normalizes it and applies speed * 0.02.
+            let speed = intent.length_squared().sqrt();
+            let scale = f64::from(0.02_f32) * (speed * f64::from(0.98_f32)).min(1.);
+            vel.x += intent.x * scale;
+            vel.y += intent.y * scale;
+            vel.z += intent.z * scale;
+            if has_target {
+                PostMoveMode::FluidOrAir { drag: 0.9 }
+            } else {
+                PostMoveMode::Fish
+            }
         }
         NavigationKind::Water if kind.is_abstract_fish() && fluid.water() => {
             // FishMoveControl applies lift directly. Only forward input goes

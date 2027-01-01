@@ -2491,6 +2491,39 @@ impl ServerLevel {
             return;
         }
 
+        if mob_kind == crate::entity::ai::DOLPHIN
+            && crate::core::TagRegistry::global().has_item_tag("minecraft:fishes", item_name)
+        {
+            if !matches!(hand, 0 | 1)
+                || !self.can_act(entity_id)
+                || !self.in_interaction_range(entity_id, target_id)
+            {
+                return;
+            }
+            if is_baby
+                && let Some(age) = self.entities.query_one_mut::<&mut Ageable>(target_id)
+                && !age.age_locked
+                && age.age_ticks < 0
+            {
+                age.age_ticks += age.age_ticks.saturating_neg() / 200 * 20;
+            } else if let Some(d) = self
+                .entities
+                .query_one_mut::<&mut crate::entity::aquatic::DolphinState>(target_id)
+            {
+                d.fed = true;
+                self.marine_sync(
+                    target_id,
+                    (
+                        17,
+                        crate::protocol::entity_data::EntityDataValue::Boolean(true),
+                    ),
+                );
+            }
+            self.marine_sound(target_id, "minecraft:entity.dolphin.eat");
+            self.consume_held_item(entity_id, held_slot);
+            return;
+        }
+
         // 3. Feeding / breeding passive animals (marks persistent + spawns baby if partner in love)
         let axolotl_food = mob_kind.entity_type_name() == "minecraft:axolotl"
             && item_name == "minecraft:tropical_fish_bucket";

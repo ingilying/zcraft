@@ -86,6 +86,31 @@ impl AquaticVariants {
 
 use super::{Ageable, Collider, ItemStack, LivingStats, MobCore, MobKind};
 
+#[derive(Default)]
+pub(crate) struct SquidState {
+    pub movement: crate::core::Vec3,
+    pub phase: f32,
+    pub speed: f32,
+    pub flee_ticks: u32,
+    pub dark: i32,
+}
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct DolphinState {
+    pub grant_grace: bool,
+    pub launch: bool,
+    pub moisture: i32,
+    pub fed: bool,
+    pub treasure: Option<crate::core::BlockPos>,
+    pub swimmer: Option<i32>,
+    pub item: Option<i32>,
+    pub cooldown: u64,
+    pub guardian: Option<crate::core::BlockPos>,
+    pub riders: [Option<i32>; 2],
+    pub ahead: [bool; 2],
+    pub repath: [u8; 2],
+}
+
 /// Runtime links use generational handles so a released fish cannot inherit
 /// another entity's school after an ID is reused. Never written to NBT.
 #[derive(Default)]

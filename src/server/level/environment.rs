@@ -107,7 +107,7 @@ impl ServerLevel {
             let current_tick = self.current_tick;
             let mut chunk_cache = super::world_sim::DimChunkCache::new(dimensions, fallback_chunks);
 
-            for (ident, act, tf, col, living, player_opt, mob_opt, effects, cat) in
+            for (ident, act, tf, col, living, player_opt, mob_opt, effects, cat, dolphin) in
                 self.entities.query_mut::<(
                     &EntityIdentity,
                     &ActivationState,
@@ -118,6 +118,7 @@ impl ServerLevel {
                     Option<&MobCore>,
                     Option<&super::effects::MobMotionEffects>,
                     Option<&crate::entity::components::FelineState>,
+                    Option<&mut crate::entity::aquatic::DolphinState>,
                 )>()
             {
                 if living.dead
@@ -265,7 +266,40 @@ impl ServerLevel {
 
                 // 2. Underwater drowning
                 let prev_air = living.air_supply;
-                if let Some(max_air) = mob_opt.as_ref().and_then(|m| m.mob_kind.aquatic_air()) {
+                if let Some(d) = dolphin {
+                    let no_ai = mob_opt.is_some_and(|m| m.no_ai);
+                    if no_ai
+                        || !eye_submerged
+                        || effects.is_some_and(|e| {
+                            crate::entity::has_effect(&e.0, "minecraft:water_breathing")
+                        })
+                    {
+                        living.air_supply = 4800;
+                    } else {
+                        living.air_supply -= 1;
+                        if living.air_supply <= -20 {
+                            living.air_supply = 0;
+                            damages.push((eid, DamageKind::Drown, 2.));
+                        }
+                    }
+                    if !no_ai {
+                        let old = d.moisture;
+                        let wet = in_water
+                            || (dim == crate::world::DIM_OVERWORLD
+                                && self.level_data.raining
+                                && (cache.exposed_to_rain(pos.block_pos())
+                                    || cache.exposed_to_rain(eye_bp)));
+                        d.moisture = if wet { 2400 } else { old.saturating_sub(1) };
+                        if d.moisture <= 0 {
+                            damages.push((eid, DamageKind::DryOut, 1.));
+                        }
+                        if d.moisture != old {
+                            entries.push((18, EntityDataValue::VarInt(d.moisture)));
+                        }
+                    }
+                } else if let Some(max_air) =
+                    mob_opt.as_ref().and_then(|m| m.mob_kind.aquatic_air())
+                {
                     if in_water
                         || (max_air == 6000
                             && dim == crate::world::DIM_OVERWORLD

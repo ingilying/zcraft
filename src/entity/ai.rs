@@ -272,9 +272,10 @@ impl MobKind {
         }
     }
 
-    /// Species that spend their air supply out of water.
+    /// Maximum air supply for aquatic species. Dolphins breathe at the surface.
     pub(crate) fn aquatic_air(self) -> Option<i32> {
         match self.entity_type_name() {
+            "minecraft:dolphin" => Some(4800),
             "minecraft:axolotl" => Some(6000),
             "minecraft:cod"
             | "minecraft:salmon"
@@ -557,6 +558,7 @@ impl MobKind {
             SKELETON_HORSE | ZOMBIE_HORSE => 0.2,
             BEE | FOX => 0.3,
             STRIDER => 0.175,
+            DOLPHIN => 1.2,
             k if k.is_abstract_fish() => 0.7,
             Self::Generic(_) => 0.10,
             Self::Enderman | Self::Spider | Self::Piglin => 0.16,
@@ -745,6 +747,8 @@ impl MobKind {
             return self.dimensions();
         }
         match self {
+            Self::GlowSquid => (0.25, 0.5),
+            DOLPHIN => (0.45 * 0.65, 0.6 * 0.65),
             Self::Chicken => (0.15, 0.4),
             Self::Villager
             | Self::Zombie
@@ -974,6 +978,18 @@ pub enum MobGoal {
     GoToHive,
     GoToFlower,
     GrowCrop,
+    SquidRandom,
+    SquidFlee,
+    BreathAir,
+    FindWater,
+    DolphinTreasure,
+    SwimWithPlayer,
+    DolphinJump,
+    DolphinItem,
+    DolphinPlay,
+    FollowBoat,
+    FollowNautilus,
+    AvoidGuardian,
     FollowFlockLeader,
     FishSwim,
     PufferfishPuff,
@@ -1026,7 +1042,8 @@ impl MobGoal {
     pub const fn requires_update_every_tick(self) -> bool {
         matches!(
             self,
-            Self::RandomStand
+            Self::SquidFlee
+                | Self::RandomStand
                 | Self::CatLieOnBlock
                 | Self::CatSitOnBlock
                 | Self::BreakDoor
@@ -1107,6 +1124,18 @@ pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
         MobGoal::GoToHive => GOAL_MOVE,
         MobGoal::GoToFlower => GOAL_MOVE,
         MobGoal::GrowCrop => 0,
+        MobGoal::SquidRandom => 0,
+        MobGoal::SquidFlee => 0,
+        MobGoal::BreathAir => GOAL_MOVE | GOAL_LOOK,
+        MobGoal::FindWater => 0,
+        MobGoal::DolphinTreasure => GOAL_MOVE | GOAL_LOOK,
+        MobGoal::SwimWithPlayer => GOAL_MOVE | GOAL_LOOK,
+        MobGoal::DolphinJump => GOAL_MOVE | GOAL_JUMP,
+        MobGoal::DolphinItem => GOAL_MOVE,
+        MobGoal::DolphinPlay => 0,
+        MobGoal::FollowBoat => 0,
+        MobGoal::FollowNautilus => 0,
+        MobGoal::AvoidGuardian => GOAL_MOVE,
         MobGoal::FollowFlockLeader => 0,
         MobGoal::FishSwim => GOAL_MOVE,
         MobGoal::PufferfishPuff => 0,
@@ -1163,8 +1192,6 @@ pub fn mob_goal_flags(kind: MobKind, goal: MobGoal) -> u8 {
         ("minecraft:enderman", MobGoal::EndermanAnger) => GOAL_TARGET,
         // Ghast.registerGoals: `GhastShootFireballGoal` claims no flags.
         ("minecraft:ghast", MobGoal::RangedBow) => 0,
-        // Squid.registerGoals: `SquidRandomMovementGoal` claims no flags.
-        ("minecraft:squid" | "minecraft:glow_squid", MobGoal::RandomStroll) => 0,
         // Slime/MagmaCube.addBehaviourGoals: `CubeMobAttackGoal` claims LOOK.
         ("minecraft:slime" | "minecraft:magma_cube", MobGoal::MeleeChase) => GOAL_LOOK,
         // AbstractCubeMob.registerGoals: `CubeMobRandomDirectionGoal` claims LOOK.
@@ -1226,6 +1253,18 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
         MobGoal::GoToHive => 5,
         MobGoal::GoToFlower => 6,
         MobGoal::GrowCrop => 7,
+        MobGoal::SquidRandom => 0,
+        MobGoal::SquidFlee => 1,
+        MobGoal::BreathAir => 0,
+        MobGoal::FindWater => 0,
+        MobGoal::DolphinTreasure => 1,
+        MobGoal::SwimWithPlayer => 2,
+        MobGoal::DolphinJump => 5,
+        MobGoal::DolphinItem => 7,
+        MobGoal::DolphinPlay => 8,
+        MobGoal::FollowBoat => 8,
+        MobGoal::FollowNautilus => 8,
+        MobGoal::AvoidGuardian => 9,
         MobGoal::FollowFlockLeader => 5,
         MobGoal::FishSwim => 4,
         MobGoal::PufferfishPuff => 1,
@@ -1379,16 +1418,16 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
         ("minecraft:ocelot", MobGoal::Breed) => 9,
         ("minecraft:ocelot", MobGoal::LookAtPlayer) => 11,
         ("minecraft:witch", MobGoal::LookAtPlayer | MobGoal::RandomLookAround) => 3,
-        // Squid.registerGoals:60 `SquidRandomMovementGoal` at 0.
-        ("minecraft:glow_squid" | "minecraft:squid", MobGoal::RandomStroll) => 0,
+        ("minecraft:dolphin", MobGoal::RandomLookAround) => 4,
+        ("minecraft:dolphin", MobGoal::LookAtPlayer) => 5,
+        ("minecraft:dolphin", MobGoal::MeleeChase) => 6,
         // SnowGolem.registerGoals:57 / Witch.registerGoals:70 at 2.
         ("minecraft:snow_golem" | "minecraft:witch", MobGoal::RandomStroll) => 2,
         // Endermite.registerGoals:44 at 3.
         ("minecraft:endermite", MobGoal::RandomStroll) => 3,
-        // Dolphin.registerGoals:171, IronGolem.registerGoals:72, AbstractCubeMob.registerGoals:63 at 4.
+        // IronGolem.registerGoals:72, AbstractCubeMob.registerGoals:63 at 4.
         (
-            "minecraft:dolphin"
-            | "minecraft:iron_golem"
+            "minecraft:iron_golem"
             | "minecraft:magma_cube"
             | "minecraft:slime"
             | "minecraft:sulfur_cube",
@@ -1540,6 +1579,8 @@ pub(crate) const ZOMBIE_HORSE: MobKind = generic_kind("minecraft:zombie_horse");
 pub(crate) const SKELETON_HORSE: MobKind = generic_kind("minecraft:skeleton_horse");
 pub(crate) const LLAMA: MobKind = generic_kind("minecraft:llama");
 pub(crate) const TRADER_LLAMA: MobKind = generic_kind("minecraft:trader_llama");
+pub(crate) const DOLPHIN: MobKind = generic_kind("minecraft:dolphin");
+pub(crate) const SQUID: MobKind = generic_kind("minecraft:squid");
 pub(crate) const BEE: MobKind = generic_kind("minecraft:bee");
 pub(crate) const POLAR_BEAR: MobKind = generic_kind("minecraft:polar_bear");
 pub(crate) const FOX: MobKind = generic_kind("minecraft:fox");
@@ -1766,6 +1807,8 @@ impl TargetGoal {
             ResetUniversalAnger.register(MobKind::IronGolem);
         const PIGLIN_ZOMBIE_RESET_ANGER: GoalDefinition<TargetGoal> =
             ResetUniversalAnger.register(MobKind::ZombifiedPiglin);
+        const DOLPHIN_TABLE: [GoalDefinition<TargetGoal>; 1] =
+            TargetGoal::with_slots([HurtBy.register(DOLPHIN)]);
         const BEE_HURT: GoalDefinition<TargetGoal> = HurtBy.register(BEE);
         const BEE_PLAYER: GoalDefinition<TargetGoal> = Nearest(Player).register(BEE);
         const BEE_RESET_ANGER: GoalDefinition<TargetGoal> = ResetUniversalAnger.register(BEE);
@@ -1905,6 +1948,8 @@ impl TargetGoal {
             LLAMA => &LLAMA_TABLE,
             TRADER_LLAMA => &TRADER_LLAMA_TABLE,
             FOX => &FOX_TABLE,
+            DOLPHIN => &DOLPHIN_TABLE,
+            SQUID | MobKind::GlowSquid => &[],
             BEE => &BEE_TABLE,
             POLAR_BEAR => &POLAR_BEAR_TABLE,
             RABBIT => &RABBIT_TABLE,
@@ -2404,6 +2449,23 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
         MobKind::Generic(_) if kind.is_hostile() && kind.attack_damage() > 0.0 => {
             &[MobGoal::MeleeChase, MobGoal::RandomStroll]
         }
+        SQUID | MobKind::GlowSquid => &[MobGoal::SquidRandom, MobGoal::SquidFlee],
+        DOLPHIN => &[
+            MobGoal::BreathAir,
+            MobGoal::FindWater,
+            MobGoal::DolphinTreasure,
+            MobGoal::SwimWithPlayer,
+            MobGoal::FishSwim,
+            MobGoal::RandomLookAround,
+            MobGoal::LookAtPlayer,
+            MobGoal::DolphinJump,
+            MobGoal::MeleeChase,
+            MobGoal::DolphinItem,
+            MobGoal::DolphinPlay,
+            MobGoal::FollowBoat,
+            MobGoal::FollowNautilus,
+            MobGoal::AvoidGuardian,
+        ],
         MobKind::Generic(_) => &[MobGoal::RandomStroll],
         MobKind::Pig => &[
             MobGoal::Float,
@@ -2438,7 +2500,7 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::RandomLookAround,
         ],
         MobKind::Bat => &[],
-        MobKind::GlowSquid | MobKind::Villager => &[MobGoal::RandomStroll],
+        MobKind::Villager => &[MobGoal::RandomStroll],
         MobKind::Cat => &[
             MobGoal::Float,
             MobGoal::Panic,
@@ -2635,7 +2697,13 @@ fn build_mob_goal_definitions(kind: MobKind) -> Vec<GoalDefinition<MobGoal>> {
             goal,
             priority: mob_goal_priority(kind, goal),
             flags: mob_goal_flags(kind, goal),
-            interruptible: goal != MobGoal::FoxPounce,
+            interruptible: !matches!(
+                goal,
+                MobGoal::FoxPounce
+                    | MobGoal::BreathAir
+                    | MobGoal::DolphinTreasure
+                    | MobGoal::DolphinJump
+            ),
         })
         .collect()
 }
@@ -4204,6 +4272,18 @@ mod tests {
             MobGoal::GoToHive => "GoToHive",
             MobGoal::GoToFlower => "GoToFlower",
             MobGoal::GrowCrop => "GrowCrop",
+            MobGoal::SquidRandom => "SquidRandom",
+            MobGoal::SquidFlee => "SquidFlee",
+            MobGoal::BreathAir => "BreathAir",
+            MobGoal::FindWater => "FindWater",
+            MobGoal::DolphinTreasure => "DolphinTreasure",
+            MobGoal::SwimWithPlayer => "SwimWithPlayer",
+            MobGoal::DolphinJump => "DolphinJump",
+            MobGoal::DolphinItem => "DolphinItem",
+            MobGoal::DolphinPlay => "DolphinPlay",
+            MobGoal::FollowBoat => "FollowBoat",
+            MobGoal::FollowNautilus => "FollowNautilus",
+            MobGoal::AvoidGuardian => "AvoidGuardian",
             MobGoal::FollowFlockLeader => "FollowFlockLeader",
             MobGoal::FishSwim => "FishSwim",
             MobGoal::PufferfishPuff => "PufferfishPuff",
@@ -4307,6 +4387,18 @@ mod tests {
             MobGoal::GoToFlower,
             MobGoal::GrowCrop,
             MobGoal::BeeWander,
+            MobGoal::SquidRandom,
+            MobGoal::SquidFlee,
+            MobGoal::BreathAir,
+            MobGoal::FindWater,
+            MobGoal::DolphinTreasure,
+            MobGoal::SwimWithPlayer,
+            MobGoal::DolphinJump,
+            MobGoal::DolphinItem,
+            MobGoal::DolphinPlay,
+            MobGoal::FollowBoat,
+            MobGoal::FollowNautilus,
+            MobGoal::AvoidGuardian,
             MobGoal::FollowFlockLeader,
             MobGoal::FishSwim,
             MobGoal::PufferfishPuff,
@@ -4550,7 +4642,7 @@ mod tests {
                 || kind.uses_persistent_anger()
                 || kind.is_llama()
                 || kind == FOX
-                || matches!(kind, RABBIT | PANDADATA);
+                || matches!(kind, RABBIT | PANDADATA | DOLPHIN);
             let rust: BTreeSet<&str> = goals_for_mob(kind)
                 .iter()
                 .map(|g| goal_manifest_name(*g))

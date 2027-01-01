@@ -1508,6 +1508,9 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
             | super::ai::SKELETON_HORSE
             | super::ai::LLAMA
             | super::ai::TRADER_LLAMA
+            | super::ai::SQUID
+            | MobKind::GlowSquid
+            | super::ai::DOLPHIN
             | super::ai::BEE
             | super::ai::RABBIT
             | super::ai::POLAR_BEAR
@@ -1561,7 +1564,10 @@ pub const fn mob_has_leashable(kind: MobKind) -> bool {
 #[inline]
 pub const fn mob_has_default_hand_equipment(kind: MobKind) -> bool {
     kind.is_abstract_skeleton()
-        || matches!(kind, super::ai::FOX | MobKind::Illusioner | MobKind::Witch)
+        || matches!(
+            kind,
+            super::ai::FOX | super::ai::DOLPHIN | MobKind::Illusioner | MobKind::Witch
+        )
 }
 
 /// Whether `kind` mounts [`SkeletonRangedState`].
@@ -1718,6 +1724,15 @@ pub fn build_mob_entity(
     }
     if mob_kind == MobKind::ZombieVillager {
         builder.add(ZombieVillagerCuring::default());
+    }
+    if matches!(mob_kind, super::ai::SQUID | MobKind::GlowSquid) {
+        builder.add(super::aquatic::SquidState::default());
+    }
+    if mob_kind == super::ai::DOLPHIN {
+        builder.add(super::aquatic::DolphinState {
+            moisture: 2400,
+            ..Default::default()
+        });
     }
     if mob_kind.max_school_size().is_some() {
         builder.add(super::aquatic::FishSchool::default());

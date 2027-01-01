@@ -372,7 +372,7 @@ impl ServerLevel {
         self.spawn_moving_item(dim_id, stack, position, velocity, pickup_delay_ticks)
     }
 
-    fn spawn_moving_item(
+    pub(super) fn spawn_moving_item(
         &mut self,
         dim_id: &str,
         stack: ItemStack,
