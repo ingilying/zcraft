@@ -93,7 +93,7 @@
 
 ### A0 进度与复现
 
-- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：795 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 475 通过、98 近似、213 待办、9 无目标或未调用的父类注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
+- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：794 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 479 通过、97 近似、209 待办、9 无目标或未调用的父类注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
 - [x] 控制位。生成列 `flags` 记录每个注册目标的 `Goal.Flag` 集合：把注册表达式解析到 Paper 目标类，沿 `extends` 取最近一个在构造器中调用 `setFlags` 的类，并应用同一方法内后续对同一接收者的 `setFlags`，即 Guardian 对闲逛目标的改写。共解析 189 个目标类，41 个不占控制位。类名无法解析、重名或继承链不以 `Goal` 结尾时失败。
 - [x] Rust 侧对照。运行 `cargo test --lib goal_manifest_tracks_rust_registrations`（[测试](../src/entity/ai.rs#L3384)）：每个已建模的 Rust 注册必须有清单行认领，每个认领必须真实存在，`pass` 必须给出测试名，近似和通过行的控制位必须等于该物种在 Rust 中的声明。[mob_goal_flags](../src/entity/ai.rs#L848) 和 [target_goal_flags](../src/entity/ai.rs#L1119) 按物种取值，此项查出 14 行控制位与 Paper 不一致并已按 Paper 修正。
 - [ ] 清单仍缺触发与停止条件、其余构造参数、记忆读写和物种实际绑定测试。静态解析不处理字符串和注释中的括号。
@@ -397,6 +397,12 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 - [蜜蜂行为](../src/server/level/mob_ai/bee.rs)接入花源、授粉、巢址、返巢和作物生长。[授粉到入巢](../tests/phase6_smoke.rs#L16585)及[满巢与拆巢](../tests/phase6_smoke.rs#L17114)检查巢内容量与释放。区块 NBT 保留蜜蜂和停留计时，已加载蜂巢每刻更新。出口受阻时按 Paper 默认设置将重试计数重置为最短停留时间的一半，实际停留时间继续累计。
 - [专服对照](../tests/phase6_smoke.rs#L16460)使用[快照](../tests/fixtures/ai/a6_bee.json)检查入巢、等待时保留花蜜、冷却及繁殖。自由飞行的等待蜜蜂曾在 100 世界刻后分别余 109 和 100 刻，固定在独立蜂巢入口后按 100 刻精确断言。Rust 另验存档恢复、阻塞出口、疏通后离巢和蜂蜜等级。
 - [蜇刺](../tests/phase6_smoke.rs#L16619)检查普通难度中毒、清除愤怒、已蜇刺状态重载和死亡。[其余目标](../tests/phase6_smoke.rs#L16858)覆盖被移除的巢与花、回访、引诱、跟亲、游荡、浮水及作物催熟。
+
+### A7 第一批　河豚
+
+- 河豚的 4 条目标注册已关联测试。优先级依次为恐慌 0、膨胀 1、避开玩家 2、随机游泳 4。膨胀不占用移动控制。[水中移动](../tests/phase6_smoke.rs#L17245)检查水中寻路、避让抢占游泳、恐慌抢占避让。随机选点分布和逐刻游速尚未对照。
+- [Paper 专服场景](../tests/phase6_smoke.rs#L17186)用石墙隔开河豚和两格外的猪，第 44 刻采样后移走猪。[12 个采样点](../tests/fixtures/ai/a7_pufferfish.json)中第 1 刻未膨胀，第 41 刻半膨胀，第 42 刻完全膨胀，第 108 刻回到半膨胀，第 148 刻恢复原状。设置 `ZCRAFT_PAPER_SERVER_JAR` 后运行 `cargo test --locked --test phase6_smoke a7_pufferfish_matches_dedicated_paper` 可复测。
+- [威胁与毒刺](../tests/phase6_smoke.rs#L17297)检查鳕鱼豁免、距离、动态移除膨胀目标和禁用 AI 的满膨胀河豚读档后仍可刺伤生物。[玩家接触](../tests/physics_fluid_p3.rs#L1179)检查伤害被免疫时不施毒。运行 `cargo test --locked --test phase6_smoke --test physics_fluid_p3 pufferfish`。
 
 ### A4–A10　逐族接入
 

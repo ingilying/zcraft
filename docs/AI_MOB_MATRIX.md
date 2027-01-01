@@ -76,7 +76,7 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 | `cod` | [Cod](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fish/Cod.java) | 通用 | 鱼群首领丢失与重新结群 | 待核 |
 | `salmon` | [Salmon](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fish/Salmon.java) | 通用 | 体型与鱼群穿越狭道 | 待核 |
 | `tropical_fish` | [TropicalFish](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fish/TropicalFish.java) | 通用 | 入桶放回后重新结群 | 待核 |
-| `pufferfish` | [Pufferfish](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fish/Pufferfish.java) | 通用 | 威胁距离、膨胀回落与毒刺 | 待核 |
+| `pufferfish` | [Pufferfish](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fish/Pufferfish.java) | 通用 | 威胁距离、膨胀回落与毒刺 | [专服时序](../tests/phase6_smoke.rs#L17186)、[游泳与避让](../tests/phase6_smoke.rs#L17245)、[毒刺](../tests/phase6_smoke.rs#L17297) |
 | `squid` | [Squid](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/squid/Squid.java) | 通用 | 随机游动、逃逸和喷墨 | 待核 |
 | `glow_squid` | [GlowSquid](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/squid/GlowSquid.java) | 枚举 | 继承游动、受伤熄光再恢复 | 待核 |
 | `dolphin` | [Dolphin](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/dolphin/Dolphin.java) | 通用 | 换气、捡物、喂食后引路 | 待核 |

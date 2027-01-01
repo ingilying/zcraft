@@ -546,6 +546,9 @@ def check_goal_manifest(write):
                  "skeleton_horse": 8, "zombie_horse": 9, "llama": 16, "trader_llama": 20}
     actual = Counter(c[0] for c in rows if c[0] in a6_counts)
     check(actual == a6_counts, f"A6 manifest counts changed: {actual}")
+    a7_counts = {"pufferfish": 4}
+    actual = Counter(c[0] for c in rows if c[0] in a7_counts)
+    check(actual == a7_counts, f"A7 manifest counts changed: {actual}")
     smoke_tests = set(re.findall(
         r"#\[(?:tokio::)?test(?:\([^\]]*\))?\]\s+(?:async )?fn (\w+)\(",
         (ROOT / "tests/phase6_smoke.rs").read_text(),
@@ -561,6 +564,9 @@ def check_goal_manifest(write):
         evidence = cols[9]
         if cols[0] in a4_counts:
             check(cols[8].startswith("pass:") and evidence != "-", f"A4 goal lacks regression coverage {cols}")
+        if cols[0] in a7_counts:
+            check(cols[8].startswith("pass:") and evidence.startswith("test:") and evidence[5:] in smoke_tests,
+                  f"A7 goal lacks regression coverage {cols}")
         if cols[0] in a6_counts:
             check(evidence.startswith("test:") and evidence[5:] in smoke_tests,
                   f"A6 evidence must name a smoke test {cols}")
