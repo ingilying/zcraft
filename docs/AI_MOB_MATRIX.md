@@ -65,7 +65,7 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 | `trader_llama` | [TraderLlama](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/TraderLlama.java) | 通用 | 拴绳、保护商人和离场条件 | 待核 |
 | `skeleton_horse` | [SkeletonHorse](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/SkeletonHorse.java) | 通用 | 陷阱触发、骑手生成与控制 | 待核 |
 | `zombie_horse` | [ZombieHorse](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/ZombieHorse.java) | 通用 | 骑手上下马与亡灵坐骑行为 | 待核 |
-| `strider` | [Strider](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Strider.java) | 通用 | 寻熔岩、寒冷减速与骑乘 | 待核 |
+| `strider` | [Strider](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Strider.java) | 通用 | 寻熔岩、寒冷减速与骑乘 | [专服对照](../tests/phase6_smoke.rs#L15406)、[寻熔岩与遇水伤害](../tests/phase6_smoke.rs#L15456)、[目标](../tests/phase6_smoke.rs#L15489)、[鞍具与骑乘](../tests/phase6_smoke.rs#L15574) |
 
 ## A7
 

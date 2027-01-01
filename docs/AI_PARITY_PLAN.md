@@ -367,6 +367,12 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 - [Panda.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/panda/Panda.java) 的 15 条目标和 1 条索敌注册已接入。[基础测试](../tests/phase6_smoke.rs#L14939)覆盖浮水、环境伤害恐慌、繁殖、竹子引诱、担忧性格避玩家与怪物、激怒性格近战与受击反击和基因存档。[性格测试](../tests/phase6_smoke.rs#L15055)检查竹子坐下进食至吃完、懒熊猫躺倒、虚弱幼崽喷嚏 20 刻后结束、顽皮熊猫翻滚 32 刻结束、幼崽跟随及基因读写。
 - [补充行为测试](../tests/phase6_smoke.rs#L15166)覆盖无竹子时繁殖失败计数与 `cant_breed` 提示、成年熊猫从地面拾取竹子、担忧性格的 `worried_ambient` 音效、喷嚏结束时的 `1/700` 史莱姆球礼物与周边成年熊猫跳跃，以及懒熊猫移速降低；[专服对照](../tests/phase6_smoke.rs#L15344)读取[固定场景](../tests/fixtures/ai/a6_panda.json)，核对 100 刻后两只冻结熊猫的位置与 `MainGene`/`HiddenGene` 字符串。运行 `cargo test --locked --test phase6_smoke a6_panda`，设置 `ZCRAFT_PAPER_SERVER_JAR` 可重新采样。未覆盖繁殖失败时注视最近玩家、喷嚏粒子与真实客户端表现。
 
+### A6 第九批　炽足兽
+
+- A6 已有 9/18 种接入[目标清单](../tests/fixtures/ai/goal_manifest.txt)回归，覆盖 106 条注册和蝙蝠的 1 条无目标负例。兔子、北极熊仍缺专服样本。剩余物种为狐狸、蜜蜂、马、驴、骡、羊驼、行商羊驼、骷髅马和僵尸马。
+- [Strider.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Strider.java) 的 9 条注册包括[寻熔岩](../tests/phase6_smoke.rs#L15456)及[恐慌、繁殖、引诱、跟亲、漫步、注视玩家、随机环顾和注视同类](../tests/phase6_smoke.rs#L15489)。[骑乘测试](../tests/phase6_smoke.rs#L15574)检查幼体拒绝鞍具、成年装备与重载、上鞍后骑乘和诡异菌钓竿连续使用只扣一次耐久。[加速曲线测试](../src/server/level/strider_ai.rs#L141)检查峰值倍率和结束刻。
+- [专服对照](../tests/phase6_smoke.rs#L15406)使用[快照](../tests/fixtures/ai/a6_strider.json)核对温暖和寒冷时的移动速度属性 0.175 和 0.1155、单层熔岩上的脚部高度 79.5、从岸上向熔岩移动时第 40 至 80 刻的位移 1.1754 格，以及第 240 刻的浮起与回暖状态。运行 `cargo test --locked --lib --test phase6_smoke strider`。尚未核对首次入熔岩的精确刻数、流动熔岩中的轨迹、自然生成的骑手组合与真实客户端骑乘同步。
+
 ### A4–A10　逐族接入
 
 | 批次 | 数量 | 该批必须交付的共用机制与联动 |

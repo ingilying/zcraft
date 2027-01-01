@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -24,6 +24,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
     console.command("fill 0 79 -16 47 79 31 dirt")
     if parrot:
         return parrot_scene(console)
+    if strider:
+        return strider_scene(console)
     if panda:
         return panda_scene(console)
     if wolf:
@@ -559,6 +561,35 @@ def parrot_scene(console):
                    "owner": "[I; 1, 2, 3, 4]" in console.command(pet + "Owner"),
                    "sitting": "entity data: 1b" in console.command(pet + "Sitting")})
     return frames
+
+
+def strider_scene(console):
+    console.command("weather clear", "fill 3 78 3 11 78 11 dirt",
+                    "fill 4 79 4 10 79 10 lava",
+                    'summon strider 7.5 80 7.5 {PersistenceRequired:1b,Tags:["hot"]}',
+                    'summon strider 28.5 80 4.5 {PersistenceRequired:1b,Tags:["cold"]}')
+    console.step(12)
+
+    def value(tag, command):
+        target = f"@e[tag={tag},limit=1]"
+        out = console.command(
+            "execute store result storage zcraft:a6 probe.value int 1 run " + command.format(target),
+            "data get storage zcraft:a6 probe")
+        return int(re.search(r"value: (-?\d+)", out).group(1))
+
+    speed = "attribute {} minecraft:movement_speed get 1000000"
+    frame = {"hot_speed": round(value("hot", speed) / 1000000, 4),
+             "cold_speed": round(value("cold", speed) / 1000000, 4),
+             "surface": value("hot", "data get entity {} Pos[1] 100") / 100}
+    console.command('summon strider 14.5 80 7.5 {PersistenceRequired:1b,Tags:["shore"]}')
+    console.step(40)
+    start = probe_position(console, "shore")[0]
+    console.step(40)
+    frame["walk_distance_40_80"] = round(start - probe_position(console, "shore")[0], 4)
+    console.step(160)
+    frame["returned_to_lava"] = (value("shore", "data get entity {} Pos[1] 100") == 7950
+                                 and round(value("shore", speed) / 1000000, 4) == frame["hot_speed"])
+    return [frame]
 
 
 def panda_scene(console):
@@ -1109,4 +1140,5 @@ if __name__ == "__main__":
                 "--wolf" in sys.argv[2:],
                 "--parrot" in sys.argv[2:],
                 "--panda" in sys.argv[2:],
+                "--strider" in sys.argv[2:],
             ), indent=2))

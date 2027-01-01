@@ -15377,3 +15377,295 @@ async fn a6_panda_matches_dedicated_paper() {
         assert_eq!(frame["hidden"].as_str(), tag.get_string("HiddenGene"));
     }
 }
+
+fn strider() -> MobKind {
+    MobKind::by_name("minecraft:strider").unwrap()
+}
+
+async fn strider_pool(level: &mut ServerLevel) {
+    let regs = GameRegistries::global();
+    let lava = regs.block_state_id("minecraft:lava").unwrap();
+    let dirt = regs.block_state_id("minecraft:dirt").unwrap();
+    let chunk = level
+        .chunks
+        .get_or_load_chunk(ChunkPos::new(0, 0))
+        .await
+        .unwrap();
+    let mut floor = chunk.write().unwrap();
+    for x in 3..=11 {
+        for z in 3..=11 {
+            floor.set_block(x, 78, z, dirt);
+            if (4..=10).contains(&x) && (4..=10).contains(&z) {
+                floor.set_block(x, 79, z, lava);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a6_strider_matches_dedicated_paper() {
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a6_strider.json"), &["--strider"]);
+    let (mut level, _rx) = a4_scene().await;
+    strider_pool(&mut level).await;
+    let hot = level
+        .spawn_mob(strider(), Vec3::new(7.5, 80., 7.5))
+        .unwrap();
+    let cold = level
+        .spawn_mob(strider(), Vec3::new(28.5, 80., 4.5))
+        .unwrap();
+    for _ in 0..12 {
+        level.tick().await;
+    }
+    for (id, key) in [(hot, "hot_speed"), (cold, "cold_speed")] {
+        assert!(
+            (level.strider_movement_speed(id).unwrap() - frames[0][key].as_f64().unwrap()).abs()
+                < 1e-6,
+            "{key}"
+        );
+    }
+    assert_eq!(
+        level.entity_position(hot).unwrap().y,
+        frames[0]["surface"].as_f64().unwrap()
+    );
+    assert!(!level.mob_is_goal_running(hot, MobGoal::GoToLava));
+    let shore = level
+        .spawn_mob(strider(), Vec3::new(14.5, 80., 7.5))
+        .unwrap();
+    for _ in 0..40 {
+        level.tick().await;
+    }
+    let start = level.entity_position(shore).unwrap().x;
+    for _ in 0..40 {
+        level.tick().await;
+    }
+    let distance = start - level.entity_position(shore).unwrap().x;
+    assert!(
+        (distance - frames[0]["walk_distance_40_80"].as_f64().unwrap()).abs() < 0.001,
+        "walked {distance}"
+    );
+    for _ in 0..160 {
+        level.tick().await;
+    }
+    let returned = level.entity_position(shore).unwrap().y
+        == frames[0]["surface"].as_f64().unwrap()
+        && level.strider_movement_speed(shore) == level.strider_movement_speed(hot);
+    assert_eq!(Some(returned), frames[0]["returned_to_lava"].as_bool());
+}
+
+#[tokio::test]
+async fn a6_strider_lava() {
+    let (mut level, _rx) = a4_scene().await;
+    strider_pool(&mut level).await;
+    let id = level
+        .spawn_mob(strider(), Vec3::new(14.5, 80., 7.5))
+        .unwrap();
+    tick_until_goal(&mut level, id, MobGoal::GoToLava).await;
+    for _ in 0..240 {
+        level.tick().await;
+        if level.strider_movement_speed(id) == Some(0.175)
+            && !level.mob_is_goal_running(id, MobGoal::GoToLava)
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        level.strider_movement_speed(id),
+        Some(0.175),
+        "{:?}",
+        level.entity_position(id)
+    );
+    assert!(!level.mob_is_goal_running(id, MobGoal::GoToLava));
+    // Water is harmful even though lava is safe.
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    level.set_world_block(BlockPos::new(14, 80, 7), water).await;
+    level.set_entity_transform(id, Vec3::new(14.5, 80., 7.5), None, None, true);
+    let hp = level.entity_health(id).unwrap();
+    level.tick().await;
+    assert_eq!(level.entity_health(id), Some(hp - 1.));
+}
+#[tokio::test]
+async fn a6_strider_goals() {
+    let pos = Vec3::new(8.5, 80., 8.5);
+    let (mut level, _rx) = a4_scene().await;
+    let id = level.spawn_mob(strider(), pos).unwrap();
+    level
+        .with_player_mut(1, |p| {
+            p.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:warped_fungus_on_a_stick", 1).unwrap(),
+            )
+        })
+        .unwrap();
+    tick_until_goal(&mut level, id, MobGoal::TemptFood).await;
+    level
+        .with_player_mut(1, |p| p.inventory.set(36, ItemStack::empty()))
+        .unwrap();
+    assert!(level.hurt(id, Some(1), DamageKind::Melee, 1.));
+    tick_until_goal(&mut level, id, MobGoal::Panic).await;
+    let (mut level, _rx) = a4_scene().await;
+    let baby = level
+        .spawn_baby_mob(zcraft::world::DIM_OVERWORLD, strider(), pos)
+        .unwrap();
+    let parent = level
+        .spawn_mob(strider(), Vec3::new(13., 80., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(parent, true);
+    tick_until_goal(&mut level, baby, MobGoal::FollowParent).await;
+
+    for goal in [
+        MobGoal::LookAtPlayer,
+        MobGoal::LookAtStrider,
+        MobGoal::RandomLookAround,
+        MobGoal::RandomStroll,
+    ] {
+        let (mut level, _rx) = a4_scene().await;
+        let id = level.spawn_mob(strider(), pos).unwrap();
+        if goal != MobGoal::RandomStroll {
+            level.remove_mob_goal(id, MobGoal::RandomStroll);
+        }
+        if goal == MobGoal::LookAtStrider {
+            level.set_entity_transform(1, Vec3::new(21., 80., 8.), None, None, true);
+            let other = level
+                .spawn_mob(strider(), Vec3::new(11., 80., 8.5))
+                .unwrap();
+            level.set_mob_no_ai(other, true);
+        }
+        for _ in 0..1200 {
+            level.tick().await;
+            if level.mob_is_goal_running(id, goal) {
+                break;
+            }
+        }
+        assert!(level.mob_is_goal_running(id, goal), "{goal:?}");
+    }
+    let (mut level, h, _rx) = a4_scene_handle().await;
+    level
+        .with_player_mut(1, |p| {
+            p.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:warped_fungus", 2).unwrap(),
+            )
+        })
+        .unwrap();
+    let a = level.spawn_mob(strider(), Vec3::new(13., 80., 9.)).unwrap();
+    let b = level.spawn_mob(strider(), Vec3::new(15., 80., 9.)).unwrap();
+    for target_id in [a, b] {
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id,
+            hand: 0,
+        });
+    }
+    tick_until_goal(&mut level, a, MobGoal::Breed).await;
+    for _ in 0..100 {
+        level.tick().await;
+    }
+    assert!(
+        level
+            .find_mobs_by_kind(strider())
+            .into_iter()
+            .any(|r| level.mob_is_baby(r) == Some(true))
+    );
+}
+
+#[tokio::test]
+async fn a6_strider_saddle_steering_and_boost() {
+    let (mut level, h, _rx) = a4_scene_handle().await;
+    let baby = level
+        .spawn_baby_mob(
+            zcraft::world::DIM_OVERWORLD,
+            strider(),
+            Vec3::new(13., 80., 9.),
+        )
+        .unwrap();
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:saddle", 1).unwrap())
+        })
+        .unwrap();
+    h.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: baby,
+        hand: 0,
+    });
+    level.tick().await;
+    assert!(
+        level
+            .entity_to_nbt(baby)
+            .unwrap()
+            .get_compound("equipment")
+            .and_then(|e| e.get_compound("saddle"))
+            .is_none()
+    );
+    level.remove_entity(baby);
+    let id = level.spawn_mob(strider(), Vec3::new(13., 80., 9.)).unwrap();
+    level
+        .with_player_mut(1, |p| {
+            p.game_mode = GameMode::Survival;
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:saddle", 1).unwrap());
+        })
+        .unwrap();
+    let interact = || {
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: id,
+            hand: 0,
+        })
+    };
+    interact();
+    level.tick().await;
+    assert!(
+        level
+            .with_player(1, |p| p.inventory.get(36).is_empty())
+            .unwrap()
+    );
+    let tag = level.entity_to_nbt(id).unwrap();
+    assert_eq!(
+        tag.get_compound("equipment")
+            .unwrap()
+            .get_compound("saddle")
+            .unwrap()
+            .get_string("id"),
+        Some("minecraft:saddle")
+    );
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    interact();
+    level.tick().await;
+    assert_eq!(
+        level.with_player(1, |p| p.riding_vehicle_id),
+        Some(Some(id))
+    );
+    level
+        .with_player_mut(1, |p| {
+            p.inventory.set(
+                36,
+                ItemStack::from_name("minecraft:warped_fungus_on_a_stick", 1).unwrap(),
+            )
+        })
+        .unwrap();
+    let start = level.entity_position(id).unwrap();
+    for sequence in 1..=2 {
+        h.send(LevelAction::PlayerUseItem {
+            entity_id: 1,
+            hand: 0,
+            sequence,
+            y_rot: 0.,
+            x_rot: 0.,
+        });
+        level.tick().await;
+    }
+    assert_eq!(
+        level.with_player(1, |p| p.inventory.get(36).components().damage),
+        Some(Some(1))
+    );
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    assert!(level.entity_position(id).unwrap().distance_squared(start) > 0.01);
+    assert!(!level.mob_is_goal_running(id, MobGoal::TemptFood));
+}

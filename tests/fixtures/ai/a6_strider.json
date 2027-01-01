@@ -1,0 +1,9 @@
+[
+  {
+    "hot_speed": 0.175,
+    "cold_speed": 0.1155,
+    "surface": 79.5,
+    "walk_distance_40_80": 1.1754,
+    "returned_to_lava": true
+  }
+]
