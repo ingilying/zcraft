@@ -315,6 +315,18 @@ impl MobKind {
         }
     }
 
+    pub fn max_school_size(self) -> Option<usize> {
+        match self.entity_type_name() {
+            "minecraft:salmon" => Some(5),
+            "minecraft:cod" | "minecraft:tropical_fish" => Some(8),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_abstract_fish(self) -> bool {
+        self.is_pufferfish() || self.max_school_size().is_some()
+    }
+
     pub(crate) fn is_pufferfish(self) -> bool {
         self.entity_type_name() == "minecraft:pufferfish"
     }
@@ -545,6 +557,7 @@ impl MobKind {
             SKELETON_HORSE | ZOMBIE_HORSE => 0.2,
             BEE | FOX => 0.3,
             STRIDER => 0.175,
+            k if k.is_abstract_fish() => 0.7,
             Self::Generic(_) => 0.10,
             Self::Enderman | Self::Spider | Self::Piglin => 0.16,
             Self::Witch => 0.25,
@@ -961,6 +974,7 @@ pub enum MobGoal {
     GoToHive,
     GoToFlower,
     GrowCrop,
+    FollowFlockLeader,
     FishSwim,
     PufferfishPuff,
     BeeWander,
@@ -1093,6 +1107,7 @@ pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
         MobGoal::GoToHive => GOAL_MOVE,
         MobGoal::GoToFlower => GOAL_MOVE,
         MobGoal::GrowCrop => 0,
+        MobGoal::FollowFlockLeader => 0,
         MobGoal::FishSwim => GOAL_MOVE,
         MobGoal::PufferfishPuff => 0,
         MobGoal::BeeWander => GOAL_MOVE,
@@ -1211,6 +1226,7 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
         MobGoal::GoToHive => 5,
         MobGoal::GoToFlower => 6,
         MobGoal::GrowCrop => 7,
+        MobGoal::FollowFlockLeader => 5,
         MobGoal::FishSwim => 4,
         MobGoal::PufferfishPuff => 1,
         MobGoal::BeeWander => 8,
@@ -1253,7 +1269,7 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
 /// manifest rows that the Rust goal stands in for. Species without a Paper priority keep
 /// `default_mob_goal_priority`.
 pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
-    if kind.is_pufferfish() {
+    if kind.is_abstract_fish() {
         match goal {
             MobGoal::Panic => return 0,
             MobGoal::AvoidEntity(AvoidSpecies::Player) => return 2,
@@ -2152,6 +2168,12 @@ fn control_indices(mut flags: u8) -> impl Iterator<Item = usize> {
 pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
     match kind {
         MobKind::Giant => &[],
+        k if k.max_school_size().is_some() => &[
+            MobGoal::Panic,
+            MobGoal::AvoidEntity(AvoidSpecies::Player),
+            MobGoal::FishSwim,
+            MobGoal::FollowFlockLeader,
+        ],
         k if k.is_pufferfish() => &[
             MobGoal::Panic,
             MobGoal::AvoidEntity(AvoidSpecies::Player),
@@ -2900,6 +2922,37 @@ impl MoveControl {
             }
             Vec3::ZERO
         }
+    }
+
+    /// AbstractFish.FishMoveControl keeps MOVE_TO active and eases speed every tick.
+    pub(crate) fn tick_fish(
+        &self,
+        pos: Vec3,
+        nav_done: bool,
+        base_speed: f64,
+        speed: &mut f32,
+        yaw: &mut f32,
+    ) -> Vec3 {
+        if !self.has_wanted() || nav_done {
+            *speed = 0.;
+            return Vec3::ZERO;
+        }
+        let target = (base_speed * self.speed_modifier) as f32;
+        *speed += 0.125 * (target - *speed);
+        let dx = self.wanted.x - pos.x;
+        let dy = self.wanted.y - pos.y;
+        let dz = self.wanted.z - pos.z;
+        if dx != 0. || dz != 0. {
+            *yaw = rotlerp(*yaw, dz.atan2(dx).to_degrees() as f32 - 90., Self::MAX_TURN);
+        }
+        let angle = f64::from(*yaw).to_radians();
+        let forward = f64::from(*speed);
+        let lift = if dy == 0. {
+            0.
+        } else {
+            0.1 * forward * dy / pos.distance_squared(self.wanted).sqrt()
+        };
+        Vec3::new(-angle.sin() * forward, lift, angle.cos() * forward)
     }
 
     /// Paper `SmoothSwimmingMoveControl.tick`: smooth yaw/pitch aquatic steering with
@@ -4151,6 +4204,7 @@ mod tests {
             MobGoal::GoToHive => "GoToHive",
             MobGoal::GoToFlower => "GoToFlower",
             MobGoal::GrowCrop => "GrowCrop",
+            MobGoal::FollowFlockLeader => "FollowFlockLeader",
             MobGoal::FishSwim => "FishSwim",
             MobGoal::PufferfishPuff => "PufferfishPuff",
             MobGoal::BeeWander => "BeeWander",
@@ -4253,6 +4307,7 @@ mod tests {
             MobGoal::GoToFlower,
             MobGoal::GrowCrop,
             MobGoal::BeeWander,
+            MobGoal::FollowFlockLeader,
             MobGoal::FishSwim,
             MobGoal::PufferfishPuff,
             MobGoal::FoxSleep,
@@ -5475,6 +5530,25 @@ mod tests {
             ctrl.tick(0.0, false, 180.0, &mut body_yaw, &mut head_yaw, 75.0);
         }
         assert!(body_yaw.abs() < 1e-4, "body_yaw={body_yaw}");
+    }
+
+    #[test]
+    fn a7_fish_move_control_accelerates_turns_and_stops() {
+        let mut control = MoveControl::default();
+        let (mut speed, mut yaw) = (0., 0.);
+        control.set_wanted_position(Vec3::new(3., 4., 0.), 1.);
+        let first = control.tick_fish(Vec3::ZERO, false, 0.7, &mut speed, &mut yaw);
+        assert_eq!(speed, 0.0875);
+        assert_eq!(yaw, 270.);
+        assert!((first.y - 0.007).abs() < 1e-8);
+        assert!((first.x - 0.0875).abs() < 1e-8);
+        let second = control.tick_fish(Vec3::ZERO, false, 0.7, &mut speed, &mut yaw);
+        assert!(second.x > first.x);
+        assert_eq!(
+            control.tick_fish(Vec3::ZERO, true, 0.7, &mut speed, &mut yaw),
+            Vec3::ZERO
+        );
+        assert_eq!(speed, 0.);
     }
 
     #[test]

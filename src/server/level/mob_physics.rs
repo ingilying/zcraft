@@ -297,6 +297,7 @@ enum PostMoveMode {
     Climb { friction: f64 },
     InWater { drag: f64 },
     Lava,
+    Fish,
     FluidOrAir { drag: f64 },
 }
 
@@ -539,6 +540,16 @@ fn step_mob_inner(
             }
             PostMoveMode::FluidOrAir { drag }
         }
+        NavigationKind::Water if kind.is_abstract_fish() && fluid.water() => {
+            // FishMoveControl applies lift directly. Only forward input goes
+            // through LivingEntity.aiStep damping and moveRelative(0.01F).
+            let scale =
+                f64::from(0.01_f32) * f64::from(0.98_f32).min(1. / intent.x.hypot(intent.z));
+            vel.x += intent.x * scale;
+            vel.z += intent.z * scale;
+            vel.y += intent.y;
+            PostMoveMode::Fish
+        }
         NavigationKind::Water => {
             let drag = 0.8;
             vel.x += intent.x * (1.0 - drag);
@@ -709,6 +720,11 @@ fn step_mob_inner(
                 remaining.z * drag,
             )
         }
+        PostMoveMode::Fish => Vec3::new(
+            remaining.x * 0.9,
+            remaining.y * 0.9 - 0.005,
+            remaining.z * 0.9,
+        ),
         PostMoveMode::FluidOrAir { drag } => Vec3::new(
             remaining.x * drag,
             if res.vertical_collision {

@@ -1719,7 +1719,10 @@ pub fn build_mob_entity(
     if mob_kind == MobKind::ZombieVillager {
         builder.add(ZombieVillagerCuring::default());
     }
-    if mob_kind.is_pufferfish()
+    if mob_kind.max_school_size().is_some() {
+        builder.add(super::aquatic::FishSchool::default());
+    }
+    if mob_kind.is_abstract_fish()
         || super::ai::goals_for_mob(mob_kind).contains(&super::ai::MobGoal::LookAtPlayer)
     {
         builder.add(IdleLook::default());

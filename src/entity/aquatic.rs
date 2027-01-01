@@ -86,6 +86,16 @@ impl AquaticVariants {
 
 use super::{Ageable, Collider, ItemStack, LivingStats, MobCore, MobKind};
 
+/// Runtime links use generational handles so a released fish cannot inherit
+/// another entity's school after an ID is reused. Never written to NBT.
+#[derive(Default)]
+pub(crate) struct FishSchool {
+    pub leader: Option<hecs::Entity>,
+    pub followers: Vec<hecs::Entity>,
+    pub search_delay: Option<u32>,
+    pub repath: u8,
+}
+
 /// Bucketable species and frogs share appearance data. Axolotls use the normal
 /// Ageable clock, while tadpoles count ticks upwards from hatching.
 #[derive(Debug, Clone, Default)]
@@ -101,6 +111,7 @@ pub(crate) struct AquaticMob {
     pub tongue_target: Option<i32>,
     pub pose: u8,
     pub puff: u8,
+    pub swim_speed: f32,
     pub(crate) panic_damage_tick: Option<u64>,
     inflate: u8,
     deflate: u8,

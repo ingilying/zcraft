@@ -638,6 +638,17 @@ impl Perception {
         best.filter(|(d, _, _)| *d >= 9.).map(|(_, _, id)| id)
     }
 
+    pub(in crate::server::level) fn nearby_school_fish(
+        &self,
+        pos: Vec3,
+    ) -> impl Iterator<Item = hecs::Entity> + '_ {
+        // Fox fish prey and schoolable fish share the same spatial index.
+        cells(pos.x, 9.)
+            .flat_map(move |x| cells(pos.z, 9.).filter_map(move |z| self.fox_fish.get(&(x, z))))
+            .flatten()
+            .map(|&(_, handle)| handle)
+    }
+
     /// Queries the nearest threat of `species` within `AvoidEntityGoal`'s `(max_dist, 3.0, max_dist)` box.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::server::level) fn nearest_threat(

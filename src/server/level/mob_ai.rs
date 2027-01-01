@@ -402,6 +402,7 @@ struct ActionGoalInputs<'a> {
 
 #[derive(Default)]
 struct ActionGoalState {
+    school_path: Option<BlockPos>,
     stroll: Option<BlockPos>,
     shelter: Option<BlockPos>,
     restrict_sun: bool,
@@ -481,7 +482,7 @@ fn swell_in_reach(
 
 fn panic_speed(kind: MobKind) -> f64 {
     match kind {
-        k if k.is_pufferfish() => 1.25,
+        k if k.is_abstract_fish() => 1.25,
         k if k.is_equine() => 1.2,
         FOX => 2.2,
         STRIDER => 1.65,
@@ -1580,6 +1581,9 @@ impl ServerLevel {
         if mask == 0 {
             return false;
         }
+        if goal == MobGoal::FollowFlockLeader {
+            self.leave_school(id);
+        }
         let mut meta_updates: Vec<(u8, EntityDataValue)> = Vec::new();
         if let Some((core, nav, intent, controls, age, ranged, creeper)) =
             self.entities.query_one_mut::<(
@@ -2067,6 +2071,15 @@ impl ServerLevel {
         {
             bear.warning_sound_ticks -= 1;
         }
+        let leader = if full_ai
+            && definitions
+                .iter()
+                .any(|d| d.goal == MobGoal::FollowFlockLeader)
+        {
+            self.update_school(inputs, random)
+        } else {
+            None
+        };
         let rabbit_evil = kind == crate::entity::ai::RABBIT
             && self
                 .entities
@@ -2519,7 +2532,7 @@ impl ServerLevel {
                                         24.
                                     } else if species == AvoidSpecies::Monster {
                                         4.
-                                    } else if kind.is_pufferfish()
+                                    } else if kind.is_abstract_fish()
                                         || matches!(
                                             kind,
                                             crate::entity::ai::RABBIT
@@ -2560,7 +2573,7 @@ impl ServerLevel {
                             .dimensions
                             .get(inputs.dim)
                             .map_or(0.0, |d| d.dimension_type.ambient_light);
-                        if kind.is_pufferfish() {
+                        if kind.is_abstract_fish() {
                             let goal = swim_destination(
                                 &mut cache,
                                 inputs.pos,
@@ -3025,7 +3038,7 @@ impl ServerLevel {
                         if running {
                             return self.active_block_goal(id).is_some();
                         }
-                        if kind.is_pufferfish() {
+                        if kind.is_abstract_fish() {
                             if !self
                                 .entities
                                 .get_comp::<crate::entity::aquatic::AquaticMob>(id)
@@ -3241,7 +3254,11 @@ impl ServerLevel {
                             })
                     }
                     MobGoal::PufferfishPuff => inputs.puffer_threat,
+                    MobGoal::FollowFlockLeader => leader.is_some(),
                     MobGoal::FishSwim => {
+                        if !running && leader.is_some() {
+                            return false;
+                        }
                         if running {
                             return look.stroll.is_some()
                                 && (!look.admitted || self.active_block_goal(id).is_some());
@@ -4017,6 +4034,19 @@ impl ServerLevel {
                 continue;
             }
             match def.goal {
+                MobGoal::FollowFlockLeader if full_ai => {
+                    if let Some(target) = leader
+                        && let Some(mut school) = self
+                            .entities
+                            .get_comp_mut::<crate::entity::aquatic::FishSchool>(id)
+                    {
+                        school.repath = school.repath.saturating_sub(1);
+                        if school.repath == 0 {
+                            state.school_path = Some(target.block_pos());
+                            school.repath = reduced_tick_delay(10) as u8;
+                        }
+                    }
+                }
                 MobGoal::RestrictSun => state.restrict_sun = true,
                 MobGoal::FleeSun => {
                     state.idle_goal = Some(def.goal);
@@ -6746,7 +6776,7 @@ impl ServerLevel {
                         );
                     }
                 } else if let Some((_, goal, sprinting)) = action_state.escape {
-                    nav_speed_modifier = if mob_kind == FOX || mob_kind.is_pufferfish() {
+                    nav_speed_modifier = if mob_kind == FOX || mob_kind.is_abstract_fish() {
                         avoid_speed(sprinting, 1.6, 1.4)
                     } else if mob_kind.is_feline() {
                         avoid_speed(sprinting, 0.8, 1.33)
@@ -6765,6 +6795,20 @@ impl ServerLevel {
                         nav_eval,
                         full_ai,
                         0,
+                    );
+                } else if let Some(goal) = action_state
+                    .school_path
+                    .filter(|_| action_state.idle_goal.is_none())
+                {
+                    nav_speed_modifier = 1.;
+                    self.tick_block_path(
+                        mob_handle,
+                        goal,
+                        &dim_id,
+                        dim_cache.for_dim(&dim_id),
+                        nav_eval,
+                        full_ai,
+                        1,
                     );
                 } else if sitting_pose {
                     if let Some((nav, controls)) = self
@@ -8419,6 +8463,7 @@ impl ServerLevel {
                 size_opt,
                 sulfur_opt,
                 phantom_opt,
+                aquatic,
             )) = self.entities.query_handle_mut::<(
                 &mut Transform,
                 &MobNavigation,
@@ -8429,6 +8474,7 @@ impl ServerLevel {
                 Option<&CubeSize>,
                 Option<&SulfurCubeState>,
                 Option<&mut PhantomState>,
+                Option<&mut crate::entity::aquatic::AquaticMob>,
             )>(mob_handle)
             {
                 let old_yaw = tf.yaw;
@@ -8528,6 +8574,32 @@ impl ServerLevel {
                         false,
                     );
                     vel
+                } else if mob_kind.is_abstract_fish()
+                    && in_water
+                    && let Some(fish) = aquatic
+                {
+                    let mut input = controls.move_control.tick_fish(
+                        mob_pos,
+                        nav.is_done(),
+                        move_speed,
+                        &mut fish.swim_speed,
+                        &mut tf.yaw,
+                    );
+                    controls.body_yaw = tf.yaw;
+                    controls.look_control.tick(
+                        mob_pos,
+                        eye.y,
+                        nav.is_done(),
+                        controls.body_yaw,
+                        &mut controls.head_yaw,
+                        &mut tf.pitch,
+                        LookControl::DEFAULT_MAX_HEAD_Y_ROT,
+                        true,
+                    );
+                    if matches!(fluid, Fluid::Water(depth) if depth > eye.y-mob_pos.y) {
+                        input.y += 0.005;
+                    }
+                    input
                 } else if let Some((swim_params, smooth_look_max)) = smooth_swim_params(mob_kind) {
                     let (vel, buoyancy_dy) = controls.move_control.tick_smooth_swimming(
                         mob_pos,
@@ -14187,3 +14259,4 @@ pub(super) fn sample_ground_weighted(
 mod bee;
 mod equine;
 mod fox;
+mod school;
