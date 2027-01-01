@@ -193,6 +193,13 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
     if let Some(strength) = entity.get::<&super::components::LlamaStrength>() {
         tag.insert("Strength", NbtTag::Int(i32::from(strength.0)));
     }
+    if let Some(state) = entity.get::<&super::components::StriderState>()
+        && let Some(saddle) = &state.saddle
+    {
+        let mut equipment = tag.get_compound("equipment").cloned().unwrap_or_default();
+        equipment.insert("saddle", NbtTag::Compound(saddle.to_nbt()));
+        tag.insert("equipment", NbtTag::Compound(equipment));
+    }
     if let Some(rabbit) = entity.get::<&super::components::RabbitState>() {
         tag.insert("RabbitType", NbtTag::Int(rabbit.variant));
         tag.insert("MoreCarrotTicks", NbtTag::Int(rabbit.more_carrot_ticks));
@@ -654,6 +661,14 @@ pub fn entity_from_nbt_at(
         if let Some(cat) = out.get_mut::<&mut super::components::CatState>() {
             cat.flags = flags;
         }
+    }
+    if let Some(s) = out.get_mut::<&mut super::components::StriderState>() {
+        s.saddle = tag
+            .get_compound("equipment")
+            .and_then(|e| e.get_compound("saddle"))
+            .filter(|v| v.get_string("id") == Some("minecraft:saddle"))
+            .and_then(ItemStack::from_nbt)
+            .filter(|i| !i.is_empty());
     }
     if let Some(rabbit) = out.get_mut::<&mut super::components::RabbitState>() {
         rabbit.variant = match tag.get_int("RabbitType").unwrap_or(0) {

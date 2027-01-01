@@ -530,6 +530,7 @@ impl MobKind {
             BOGGED | STRAY | PARCHED | HUSK => 0.14,
             SILVERFISH => 0.13,
             PARROT => 0.2,
+            STRIDER => 0.175,
             Self::Generic(_) => 0.10,
             Self::Enderman | Self::Spider | Self::Piglin => 0.16,
             Self::Witch => 0.25,
@@ -829,6 +830,7 @@ impl MobKind {
     /// Returns the food item IDs that tempt & breed this passive mob.
     pub fn tempt_item_names(self) -> &'static [&'static str] {
         match self {
+            STRIDER => &["minecraft:warped_fungus"],
             Self::Cow | MOOSHROOM | Self::Sheep => &["minecraft:wheat"],
             Self::Pig => &["minecraft:carrot", "minecraft:potato", "minecraft:beetroot"],
             Self::Chicken => &[
@@ -915,6 +917,8 @@ pub enum MobGoal {
     SulfurCubeTempt,
     SulfurCubeSearchForItems,
     ClimbPowderSnow,
+    GoToLava,
+    LookAtStrider,
     RaidGarden,
     PandaSit,
     PandaLieOnBack,
@@ -969,6 +973,7 @@ impl MobGoal {
                 | Self::CubeMobAttack
                 | Self::CubeMobFloat
                 | Self::ClimbPowderSnow
+                | Self::GoToLava
                 | Self::RaidGarden
                 | Self::MeleeChase
                 | Self::RangedBow
@@ -1015,10 +1020,10 @@ pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
         MobGoal::MoveThroughVillage => GOAL_MOVE,
         MobGoal::RestrictSun => 0,
         MobGoal::FleeSun => GOAL_MOVE,
-        MobGoal::Beg | MobGoal::LookAtPlayer => GOAL_LOOK,
+        MobGoal::LookAtStrider | MobGoal::Beg | MobGoal::LookAtPlayer => GOAL_LOOK,
         MobGoal::RandomLookAround => GOAL_MOVE | GOAL_LOOK,
         MobGoal::EatBlock => GOAL_MOVE | GOAL_LOOK | GOAL_JUMP,
-        MobGoal::RaidGarden => GOAL_MOVE | GOAL_JUMP,
+        MobGoal::GoToLava | MobGoal::RaidGarden => GOAL_MOVE | GOAL_JUMP,
         MobGoal::PandaSit => GOAL_MOVE,
         MobGoal::PandaLieOnBack | MobGoal::PandaSneeze => 0,
         MobGoal::PandaRoll => GOAL_MOVE | GOAL_LOOK | GOAL_JUMP,
@@ -1111,6 +1116,8 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
         MobGoal::CubeMobRandomDirection => 4,
         MobGoal::CubeMobKeepOnJumping => 5,
         MobGoal::ClimbPowderSnow => 1,
+        MobGoal::GoToLava => 4,
+        MobGoal::LookAtStrider => 9,
         MobGoal::RaidGarden => 5,
         MobGoal::PandaSit => 7,
         MobGoal::PandaLieOnBack | MobGoal::PandaSneeze => 8,
@@ -1180,7 +1187,8 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
             | "minecraft:cave_spider",
             MobGoal::Float,
         ) => 1,
-        ("minecraft:pig", MobGoal::FollowParent) => 5,
+        ("minecraft:strider", MobGoal::LookAtPlayer | MobGoal::RandomLookAround) => 8,
+        ("minecraft:strider" | "minecraft:pig", MobGoal::FollowParent) => 5,
         // Witch.registerGoals:68 FloatGoal at 1, :71/:72 LookAt/RandomLookAround at 3.
         ("minecraft:cat", MobGoal::TemptFood | MobGoal::AvoidEntity(AvoidSpecies::Player)) => 4,
         ("minecraft:parrot", MobGoal::Panic | MobGoal::Float) => 0,
@@ -1380,6 +1388,7 @@ const RAVAGER: MobKind = generic_kind("minecraft:ravager");
 const EVOKER: MobKind = generic_kind("minecraft:evoker");
 const BEE: MobKind = generic_kind("minecraft:bee");
 pub(crate) const POLAR_BEAR: MobKind = generic_kind("minecraft:polar_bear");
+pub(crate) const STRIDER: MobKind = generic_kind("minecraft:strider");
 pub(crate) const RABBIT: MobKind = generic_kind("minecraft:rabbit");
 pub(crate) const PANDADATA: MobKind = generic_kind("minecraft:panda");
 
@@ -2046,6 +2055,17 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::SulfurCubeSearchForItems,
             MobGoal::CubeMobRandomDirection,
             MobGoal::CubeMobKeepOnJumping,
+        ],
+        STRIDER => &[
+            MobGoal::Panic,
+            MobGoal::Breed,
+            MobGoal::TemptFood,
+            MobGoal::GoToLava,
+            MobGoal::FollowParent,
+            MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+            MobGoal::LookAtStrider,
         ],
         RABBIT => &[
             MobGoal::Float,
@@ -3838,6 +3858,8 @@ mod tests {
             MobGoal::SulfurCubeTempt => "SulfurCubeTempt",
             MobGoal::SulfurCubeSearchForItems => "SulfurCubeSearchForItems",
             MobGoal::ClimbPowderSnow => "ClimbPowderSnow",
+            MobGoal::GoToLava => "GoToLava",
+            MobGoal::LookAtStrider => "LookAtStrider",
             MobGoal::RaidGarden => "RaidGarden",
             MobGoal::PandaSit => "PandaSit",
             MobGoal::PandaLieOnBack => "PandaLieOnBack",
@@ -3911,6 +3933,8 @@ mod tests {
             MobGoal::SulfurCubeTempt,
             MobGoal::SulfurCubeSearchForItems,
             MobGoal::ClimbPowderSnow,
+            MobGoal::GoToLava,
+            MobGoal::LookAtStrider,
             MobGoal::RaidGarden,
             MobGoal::PandaSit,
             MobGoal::PandaLieOnBack,

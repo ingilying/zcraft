@@ -208,6 +208,11 @@ pub(super) fn mob_base_path_malus(kind: MobKind, path_type: u8) -> f32 {
         return 0.0;
     }
     match kind {
+        crate::entity::ai::STRIDER => match path_type {
+            pt::WATER => return -1.,
+            pt::LAVA | pt::FIRE | pt::FIRE_IN_NEIGHBOR => return 0.,
+            _ => {}
+        },
         MobKind::Enderman if path_type == pt::WATER => return -1.0,
         MobKind::Blaze => match path_type {
             pt::WATER => return -1.0,

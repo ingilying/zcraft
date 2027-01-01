@@ -420,6 +420,17 @@ fn step_mob_inner(
         }
     };
     let fluid = body_fluid(collider.bounding_box(old_pos), |p| cache.get_block(p));
+    // LivingEntity.travel uses ground acceleration when the rider can stand on lava.
+    let fluid = if kind == crate::entity::ai::STRIDER
+        && tf.on_ground
+        && matches!(fluid, Fluid::Lava(_))
+        && old_pos.y - old_pos.y.floor() >= 0.5
+        && !super::strider_ai::lava(cache.get_block(feet_bp.offset(0, 1, 0)))
+    {
+        Fluid::Dry
+    } else {
+        fluid
+    };
     let touching_wall = nav == NavigationKind::Climber && touches_wall(cache, feet_bp);
 
     // Follow Paper's `LivingEntity#aiStep` + `travel`: apply jump impulse and movement
@@ -572,12 +583,26 @@ fn step_mob_inner(
         step,
         tf.on_ground,
     );
-    let new_pos = Vec3::new(
+    let mut new_pos = Vec3::new(
         old_pos.x + res.delta.x,
         old_pos.y + res.delta.y,
         old_pos.z + res.delta.z,
     );
-    let on_ground = res.on_ground;
+    let mut on_ground = res.on_ground;
+    let mut floated = false;
+    if kind == crate::entity::ai::STRIDER {
+        let feet = new_pos.block_pos();
+        let surface = f64::from(feet.y) + 0.5;
+        if old_pos.y >= surface - 1e-6
+            && new_pos.y <= surface
+            && super::strider_ai::lava(cache.get_block(feet))
+            && !super::strider_ai::lava(cache.get_block(feet.offset(0, 1, 0)))
+        {
+            new_pos.y = surface;
+            on_ground = true;
+            floated = true;
+        }
+    }
 
     // Refuse to cross into an unloaded chunk so active mobs near view borders cannot drop out.
     if !cache.is_loaded(new_pos.block_pos().chunk_pos()) {
@@ -608,6 +633,7 @@ fn step_mob_inner(
             || ladder
             || on_ladder
             || climbing_now
+            || (kind == crate::entity::ai::STRIDER && matches!(new_fluid, Fluid::Lava(_)))
             || new_fluid.water()
             || matches!(nav, NavigationKind::Air | NavigationKind::Water);
         let damage = track_fall(
@@ -738,6 +764,18 @@ fn step_mob_inner(
         |p| cache.get_block(p),
     );
 
+    if kind == crate::entity::ai::STRIDER && matches!(new_fluid, Fluid::Lava(_)) {
+        if floated {
+            velocity.0.y = 0.;
+        } else if new_pos.y - new_pos.y.floor() < 0.5
+            || super::strider_ai::lava(cache.get_block(new_pos.block_pos().offset(0, 1, 0)))
+        {
+            velocity.0.x *= 0.5;
+            velocity.0.y *= 0.5;
+            velocity.0.z *= 0.5;
+            velocity.0.y += 0.05;
+        }
+    }
     if new_pos != old_pos || tf.on_ground != on_ground {
         tf.position = new_pos;
         tf.on_ground = on_ground;

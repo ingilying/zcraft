@@ -1112,6 +1112,17 @@ pub struct Tameable {
     pub(crate) wolf_pose: (u8, bool),
 }
 
+#[derive(Debug, Default, Clone)]
+pub(crate) struct StriderState {
+    pub cold: bool,
+    pub saddle: Option<ItemStack>,
+    pub target: Option<BlockPos>,
+    pub search_delay: u32,
+    pub travel_ticks: u32,
+    pub boost_time: u32,
+    pub boost_total: u32,
+}
+
 /// Runtime & persisted state for `Rabbit` (`RabbitType`, `MoreCarrotTicks`,
 /// powder-snow contact and `RaidGardenGoal`).
 #[derive(Debug, Clone, Copy, Default)]
@@ -1397,6 +1408,7 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
             | MobKind::Cat
             | super::ai::PARROT
             | super::ai::OCELOT
+            | super::ai::STRIDER
             | super::ai::RABBIT
             | super::ai::POLAR_BEAR
             | super::ai::PANDADATA
@@ -1431,6 +1443,7 @@ pub const fn mob_has_leashable(kind: MobKind) -> bool {
             | MobKind::Cat
             | super::ai::PARROT
             | super::ai::OCELOT
+            | super::ai::STRIDER
             | MobKind::IronGolem
     )
 }
@@ -1522,6 +1535,9 @@ pub fn build_mob_entity(
         "minecraft:llama" | "minecraft:trader_llama"
     ) {
         builder.add(LlamaStrength(1));
+    }
+    if mob_kind == super::ai::STRIDER {
+        builder.add(StriderState::default());
     }
     if mob_kind == super::ai::RABBIT {
         builder.add(RabbitState {

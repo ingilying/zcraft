@@ -524,6 +524,17 @@ impl ServerLevel {
             .map(ToString::to_string)
             .unwrap_or_default();
 
+        if name == "minecraft:warped_fungus_on_a_stick" {
+            self.boost_strider(entity_id, slot, is_survival);
+            self.send_to(
+                entity_id,
+                OutboundPacket::new(
+                    ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                    crate::protocol::packets::encode_block_changed_ack(sequence),
+                ),
+            );
+            return;
+        }
         if name == "minecraft:ender_eye" {
             if dim == crate::world::DIM_OVERWORLD {
                 let reach = if is_survival { 4.5 } else { 5.0 };
@@ -1593,6 +1604,74 @@ impl ServerLevel {
         {
             return;
         }
+        if self.mob_kind(target_id) == Some(crate::entity::ai::STRIDER) {
+            if !matches!(hand, 0 | 1)
+                || !self.can_act(entity_id)
+                || !self.in_interaction_range(entity_id, target_id)
+            {
+                return;
+            }
+            let item = held_info
+                .and_then(|(_, id)| GameRegistries::global().items.get_key_by_id(id))
+                .map(ToString::to_string);
+            let adult = self.mob_is_baby(target_id) == Some(false);
+            if !adult
+                && item.as_deref() == Some("minecraft:warped_fungus")
+                && let Some((slot, _)) = held_info
+                && let Some(age) = self.entities.query_one_mut::<&mut Ageable>(target_id)
+                && !age.age_locked
+                && age.age_ticks < 0
+            {
+                age.age_ticks += age.age_ticks.saturating_neg() / 200 * 20;
+                self.consume_held_item(entity_id, slot);
+                return;
+            }
+            let saddled = self
+                .entities
+                .get_comp::<crate::entity::components::StriderState>(target_id)
+                .is_some_and(|s| s.saddle.is_some());
+            if adult
+                && !saddled
+                && item.as_deref() == Some("minecraft:saddle")
+                && let Some((slot, _)) = held_info
+            {
+                let mut stack = self
+                    .with_player(entity_id, |p| p.inventory.get(slot).clone())
+                    .unwrap();
+                stack.count = 1;
+                if let Some(state) = self
+                    .entities
+                    .query_one_mut::<&mut crate::entity::components::StriderState>(target_id)
+                {
+                    state.saddle = Some(stack.clone());
+                    self.consume_held_item(entity_id, slot);
+                    self.broadcast_to_observers(
+                        &self.entity_dimension(target_id),
+                        target_id,
+                        false,
+                        OutboundPacket::new(
+                            ids::PLAY_CB_SET_EQUIPMENT,
+                            crate::protocol::entity_data::encode_set_equipment(
+                                target_id,
+                                &[(7, stack)],
+                            ),
+                        ),
+                    );
+                }
+                return;
+            }
+            if adult
+                && saddled
+                && !matches!(
+                    item.as_deref(),
+                    Some("minecraft:warped_fungus" | "minecraft:lead")
+                )
+                && self.with_player(entity_id, |p| !p.sneaking) == Some(true)
+            {
+                self.mount_entity(entity_id, target_id);
+                return;
+            }
+        }
         let Some((held_slot, item_id)) = held_info else {
             return;
         };
@@ -2243,6 +2322,7 @@ impl ServerLevel {
                 mob_kind,
                 MobKind::Cow
                     | crate::entity::ai::MOOSHROOM
+                    | crate::entity::ai::STRIDER
                     | crate::entity::ai::OCELOT
                     | MobKind::Cat
                     | MobKind::Wolf

@@ -28,6 +28,7 @@ use crate::entity::{
     ProjectileKind, SkeletonRangedState, Tameable, Transform, VehicleData, VehicleKind, Velocity,
     build_mob_entity, mob_uses_brain,
 };
+use crate::entity::{ai::STRIDER, components::StriderState};
 use crate::protocol::entity_data::{
     DATA_CREEPER_SWELL_DIR, DATA_ENDERMAN_CARRY_STATE, DATA_ENDERMAN_CREEPY,
     DATA_ENDERMAN_STARED_AT, DATA_GUARDIAN_ATTACK_TARGET, DATA_MOB_FLAGS, DATA_SHARED_FLAGS,
@@ -466,6 +467,7 @@ fn swell_in_reach(
 
 fn panic_speed(kind: MobKind) -> f64 {
     match kind {
+        STRIDER => 1.65,
         MobKind::Cat | MobKind::Wolf => 1.5,
         MobKind::Cow | crate::entity::ai::MOOSHROOM => 2.,
         MobKind::Sheep | MobKind::Pig | PARROT => 1.25,
@@ -509,6 +511,7 @@ fn panic_water(origin: BlockPos, mut water: impl FnMut(BlockPos) -> bool) -> Opt
 
 fn tempt_speed(kind: MobKind) -> f64 {
     match kind {
+        STRIDER => 1.4,
         MobKind::Cat | crate::entity::ai::OCELOT => 0.6,
         MobKind::Pig => 1.2,
         MobKind::Cow | crate::entity::ai::MOOSHROOM => 1.25,
@@ -843,6 +846,13 @@ fn mob_node_y_cached(
     pos: BlockPos,
 ) -> Option<f64> {
     let nav = navigation_kind(body_spec.kind);
+    if body_spec.kind == STRIDER {
+        for cell in [pos, pos.offset(0, -1, 0)] {
+            if super::strider_ai::lava(cache.get_block(cell)) {
+                return Some(f64::from(cell.y) + 0.5);
+            }
+        }
+    }
     if nav == NavigationKind::Climber {
         let light = crate::world::BlockLightTable::global();
         if [(1, 0), (-1, 0), (0, 1), (0, -1)]
@@ -935,11 +945,11 @@ fn mob_can_occupy_feet_with_doors(
             path_type::BLOCKED
                 | path_type::FENCE
                 | path_type::POWDER_SNOW
-                | path_type::LAVA
                 | path_type::DAMAGING
                 | path_type::DOOR_IRON_CLOSED
                 | path_type::LEAVES
-        ) || (pt == path_type::DOOR_WOOD_CLOSED && !allow_wood_doors)
+        ) || (pt == path_type::LAVA && body_spec.kind != STRIDER)
+            || (pt == path_type::DOOR_WOOD_CLOSED && !allow_wood_doors)
         {
             return None;
         }
@@ -977,7 +987,13 @@ fn mob_can_occupy_feet_with_doors(
                         path_type::DOOR_WOOD_CLOSED | path_type::DOOR_OPEN
                     );
                 if (!passable_door && shapes.intersects(state, block, &body))
-                    || (y >= body.min_y.floor() as i32 && is_hazard_block(state))
+                    || (y >= body.min_y.floor() as i32
+                        && !(body_spec.kind == STRIDER
+                            && matches!(
+                                path_types.type_id(state),
+                                path_type::LAVA | path_type::FIRE
+                            ))
+                        && is_hazard_block(state))
                 {
                     return None;
                 }
@@ -1387,7 +1403,10 @@ impl ServerLevel {
                         } else if goal == MobGoal::TemptStick {
                             name.namespace() == "minecraft" && name.path() == "carrot_on_a_stick"
                         } else {
-                            kind.tempt_item_names().contains(&name.to_string().as_str())
+                            (kind == STRIDER
+                                && name.namespace() == "minecraft"
+                                && name.path() == "warped_fungus_on_a_stick")
+                                || kind.tempt_item_names().contains(&name.to_string().as_str())
                         }
                     })
             })
@@ -1524,7 +1543,10 @@ impl ServerLevel {
             if stopped_any
                 && matches!(
                     goal,
-                    MobGoal::Beg | MobGoal::LookAtPlayer | MobGoal::RandomLookAround
+                    MobGoal::LookAtStrider
+                        | MobGoal::Beg
+                        | MobGoal::LookAtPlayer
+                        | MobGoal::RandomLookAround
                 )
             {
                 // RandomLookAround locks MOVE but never issues a path.
@@ -1925,7 +1947,7 @@ impl ServerLevel {
         let nav_scratch = std::cell::RefCell::new(nav_eval);
         let range: f64 = if kind.is_feline() || kind == crate::entity::ai::RABBIT {
             10.
-        } else if kind.is_hostile() || matches!(kind, MobKind::Wolf | PARROT) {
+        } else if kind.is_hostile() || matches!(kind, MobKind::Wolf | PARROT | STRIDER) {
             8.
         } else {
             6.
@@ -2071,7 +2093,7 @@ impl ServerLevel {
                         sulfur_items.set(found);
                         found.is_some()
                     }
-                    MobGoal::Beg | MobGoal::LookAtPlayer if running => {
+                    MobGoal::LookAtStrider | MobGoal::Beg | MobGoal::LookAtPlayer if running => {
                         if kind == crate::entity::ai::PANDADATA && !self.panda_can_perform(id) {
                             return false;
                         }
@@ -2095,7 +2117,7 @@ impl ServerLevel {
                             })
                         })
                     }
-                    MobGoal::Beg | MobGoal::LookAtPlayer => {
+                    MobGoal::LookAtStrider | MobGoal::Beg | MobGoal::LookAtPlayer => {
                         if goal == MobGoal::LookAtPlayer
                             && kind == crate::entity::ai::PANDADATA
                             && !self.panda_can_perform(id)
@@ -2104,6 +2126,37 @@ impl ServerLevel {
                         }
                         if goal != MobGoal::Beg && !try_look(&mut rng.borrow_mut()) {
                             return false;
+                        }
+                        if goal == MobGoal::LookAtStrider {
+                            let target = self
+                                .entities
+                                .query::<(
+                                    &EntityIdentity,
+                                    &LivingStats,
+                                    &Transform,
+                                    &Collider,
+                                    &StriderState,
+                                )>()
+                                .iter()
+                                .filter_map(|(other, stats, tf, col, _)| {
+                                    let d = tf.position.distance_squared(inputs.pos);
+                                    if other.id == id
+                                        || other.dimension != inputs.dim
+                                        || stats.dead
+                                        || d >= range * range
+                                    {
+                                        return None;
+                                    }
+                                    let center = super::strider_ai::eye(tf.position, col);
+                                    BlockCollisionTable::global()
+                                        .clear_ray(eye, center, |b| {
+                                            self.get_world_block_sync(inputs.dim, b)
+                                        })
+                                        .then_some((other.id, d))
+                                })
+                                .min_by(|a, b| a.1.total_cmp(&b.1));
+                            watching.set(target.map(|p| p.0));
+                            return target.is_some();
                         }
                         let rider = self
                             .entities
@@ -2922,7 +2975,13 @@ impl ServerLevel {
                                         |nav| !nav.is_done() || nav.delayed_recompute,
                                     ));
                         }
-                        if !try_stroll(&mut rng.borrow_mut(), no_action) {
+                        if kind == STRIDER {
+                            if no_action >= 100
+                                || rng.borrow_mut().next_u32_bounded(reduced_tick_delay(60)) != 0
+                            {
+                                return false;
+                            }
+                        } else if !try_stroll(&mut rng.borrow_mut(), no_action) {
                             return false;
                         }
                         let Some(collider) = self.entities.get_comp::<Collider>(id) else {
@@ -2944,7 +3003,7 @@ impl ServerLevel {
                             .map_or(0.0, |d| d.dimension_type.ambient_light);
                         let goal = if kind == PARROT {
                             self.parrot_wander(inputs.dim, inputs.pos, &mut rng.borrow_mut())
-                        } else if kind == MobKind::Drowned {
+                        } else if matches!(kind, MobKind::Drowned | STRIDER) {
                             random_ground(
                                 &mut cache,
                                 GroundQuery {
@@ -3016,6 +3075,44 @@ impl ServerLevel {
                                 .entities
                                 .get_comp::<PhantomState>(id)
                                 .is_some_and(|p| p.attack_phase == PhantomAttackPhase::Circle)
+                    }
+                    MobGoal::GoToLava => {
+                        let Some(mut state) = self.entities.get_comp_mut::<StriderState>(id) else {
+                            return false;
+                        };
+                        let bounds = Collider::for_mob(kind, baby).bounding_box(inputs.pos);
+                        if matches!(
+                            body_fluid(bounds, |p| self.get_world_block_sync(inputs.dim, p)),
+                            Fluid::Lava(_)
+                        ) {
+                            return false;
+                        }
+                        if !running && state.search_delay > 0 {
+                            state.search_delay -= 1;
+                            return false;
+                        }
+                        let valid = |p: BlockPos| {
+                            BlockPathTypeTable::global()
+                                .type_id(self.get_world_block_sync(inputs.dim, p))
+                                == path_type::LAVA
+                                && !crate::world::BlockLightTable::global().has_collision(
+                                    self.get_world_block_sync(inputs.dim, p.offset(0, 1, 0)),
+                                )
+                        };
+                        if running {
+                            return state.target.is_some_and(valid);
+                        }
+                        state.search_delay =
+                            reduced_tick_delay(200 + rng.borrow_mut().next_u32_bounded(200));
+                        state.travel_ticks = 0;
+                        state.target = super::zombie_ai::move_to_block_find_nearest(
+                            inputs.pos.block_pos(),
+                            8,
+                            2,
+                            0,
+                            valid,
+                        );
+                        state.target.is_some()
                     }
                     MobGoal::RaidGarden => {
                         if kind != crate::entity::ai::RABBIT {
@@ -3143,6 +3240,14 @@ impl ServerLevel {
                     continue;
                 }
                 match d.goal {
+                    MobGoal::GoToLava if !started => {
+                        if let Some(mut s) = self.entities.get_comp_mut::<StriderState>(id) {
+                            s.target = None;
+                        }
+                        if let Some(mut nav) = self.entities.get_comp_mut::<MobNavigation>(id) {
+                            nav.stop();
+                        }
+                    }
                     MobGoal::RaidGarden if !started => {
                         if let Some(mut r) = self
                             .entities
@@ -3377,11 +3482,13 @@ impl ServerLevel {
                             }
                         }
                     }
-                    MobGoal::Beg | MobGoal::LookAtPlayer if started => {
+                    MobGoal::LookAtStrider | MobGoal::Beg | MobGoal::LookAtPlayer if started => {
                         look.look_player = watching.get();
                         look.look_ticks = watch_duration(rng);
                     }
-                    MobGoal::Beg | MobGoal::LookAtPlayer => look.look_player = None,
+                    MobGoal::LookAtStrider | MobGoal::Beg | MobGoal::LookAtPlayer => {
+                        look.look_player = None
+                    }
                     MobGoal::RandomLookAround if started => {
                         (look.look_angle, look.look_ticks) = turn_duration(rng);
                     }
@@ -3509,12 +3616,25 @@ impl ServerLevel {
                     state.idle_goal = Some(def.goal);
                     state.shelter = look.shelter;
                 }
-                MobGoal::Beg | MobGoal::LookAtPlayer | MobGoal::RandomLookAround
+                MobGoal::LookAtStrider
+                | MobGoal::Beg
+                | MobGoal::LookAtPlayer
+                | MobGoal::RandomLookAround
                     if core.goal_selector.should_tick(def, full_ai) =>
                 {
-                    let target = if matches!(def.goal, MobGoal::Beg | MobGoal::LookAtPlayer) {
+                    let target = if matches!(
+                        def.goal,
+                        MobGoal::LookAtStrider | MobGoal::Beg | MobGoal::LookAtPlayer
+                    ) {
                         look.look_player.and_then(|pid| {
-                            self.entities.position(pid).map(|p| self.target_eye(pid, p))
+                            let p = self.entities.position(pid)?;
+                            if def.goal == MobGoal::LookAtStrider {
+                                // MobCore is already borrowed by the goal selector for this archetype.
+                                let col = self.entities.get_comp::<Collider>(pid)?;
+                                Some(super::strider_ai::eye(p, &col))
+                            } else {
+                                Some(self.target_eye(pid, p))
+                            }
                         })
                     } else {
                         Some(turn_target(eye, look.look_angle))
@@ -4949,6 +5069,9 @@ impl ServerLevel {
             if no_ai {
                 continue;
             }
+            if mob_kind == STRIDER {
+                self.tick_strider(mob_id, &dim_id, mob_pos, collider);
+            }
             if !aware {
                 let nerfed_jump = self
                     .dimensions
@@ -5000,9 +5123,8 @@ impl ServerLevel {
                 continue;
             }
 
-            // Paper `LivingEntity.aiStep` (`isSensitiveToWater`): Enderman takes 1.0 Drown damage
-            // in water or open-sky rain, which in `combat.rs` triggers its 90% teleport escape.
-            if mob_kind == MobKind::Enderman {
+            // Paper LivingEntity.isSensitiveToWater applies one point of drown damage.
+            if matches!(mob_kind, MobKind::Enderman | STRIDER) {
                 let cache = dim_cache.for_dim(&dim_id);
                 let in_water =
                     body_fluid(collider.bounding_box(mob_pos), |p| cache.get_block(p)).water();
@@ -6013,6 +6135,30 @@ impl ServerLevel {
                         controls.move_control.set_wait();
                     }
                     skip_navigation = true;
+                } else if mob_kind == STRIDER && self.mob_is_goal_running(mob_id, MobGoal::GoToLava)
+                {
+                    let target =
+                        self.entities
+                            .get_comp_mut::<StriderState>(mob_id)
+                            .and_then(|mut s| {
+                                let recalc = full_ai && s.travel_ticks == 0;
+                                if recalc {
+                                    s.travel_ticks = 20;
+                                }
+                                s.travel_ticks = s.travel_ticks.saturating_sub(1);
+                                s.target.filter(|_| recalc)
+                            });
+                    if let Some(goal) = target {
+                        self.tick_block_path(
+                            mob_handle,
+                            goal,
+                            &dim_id,
+                            dim_cache.for_dim(&dim_id),
+                            nav_eval,
+                            full_ai,
+                            0,
+                        );
+                    }
                 } else if action_state.idle_goal == Some(MobGoal::FleeSun) {
                     if let Some(goal) = action_state.shelter {
                         self.tick_block_path(
@@ -7191,6 +7337,10 @@ impl ServerLevel {
                                             PaperPath::entity_pos_at_node(bb_width, node)
                                         };
                                         center.y = match nav_kind {
+                                            NavigationKind::Ground if mob_kind == STRIDER => {
+                                                mob_node_y_cached(cache, body_spec, node)
+                                                    .unwrap_or(f64::from(node.y))
+                                            }
                                             NavigationKind::Water | NavigationKind::Air => {
                                                 f64::from(node.y)
                                             }
@@ -7786,6 +7936,12 @@ impl ServerLevel {
                     vel
                 };
                 intent.velocity = velocity;
+                if mob_kind == STRIDER && tf.on_ground {
+                    let speed = velocity.x.hypot(velocity.z);
+                    let factor = super::strider_ai::ground_input(speed);
+                    intent.velocity.x *= factor;
+                    intent.velocity.z *= factor;
+                }
                 intent.jump = controls.jump_control.tick();
                 if mob_kind.entity_type_name() == "minecraft:magma_cube"
                     && let Some(size) = cube_size
@@ -9406,9 +9562,22 @@ impl ServerLevel {
         Some(id)
     }
 
-    fn player_controls_mob_mount(&self, player_id: EntityId, mount_kind: MobKind) -> bool {
+    fn player_controls_mob_mount(
+        &self,
+        player_id: EntityId,
+        mount_id: EntityId,
+        mount_kind: MobKind,
+    ) -> bool {
+        if mount_kind == STRIDER
+            && !self
+                .entities
+                .get_comp::<StriderState>(mount_id)
+                .is_some_and(|s| s.saddle.is_some())
+        {
+            return false;
+        }
         self.with_player(player_id, |player| match mount_kind {
-            MobKind::Pig => {
+            MobKind::Pig | STRIDER => {
                 let regs = GameRegistries::global();
                 [
                     player.inventory.held_item(),
@@ -9418,7 +9587,13 @@ impl ServerLevel {
                 .any(|stack| {
                     !stack.is_empty()
                         && regs.items.get_key_by_id(stack.item_id).is_some_and(|key| {
-                            key.namespace() == "minecraft" && key.path() == "carrot_on_a_stick"
+                            key.namespace() == "minecraft"
+                                && key.path()
+                                    == if mount_kind == STRIDER {
+                                        "warped_fungus_on_a_stick"
+                                    } else {
+                                        "carrot_on_a_stick"
+                                    }
                         })
                 })
             }
@@ -9429,7 +9604,6 @@ impl ServerLevel {
                     | "minecraft:mule"
                     | "minecraft:camel"
                     | "minecraft:camel_husk"
-                    | "minecraft:strider"
                     | "minecraft:happy_ghast"
             ),
         })
@@ -9467,7 +9641,7 @@ impl ServerLevel {
                 if p_mob.is_some() {
                     has_controller = true;
                 } else if p_ident.kind == EntityKind::Player {
-                    has_controller = self.player_controls_mob_mount(pid, mob_kind);
+                    has_controller = self.player_controls_mob_mount(pid, mob_id, mob_kind);
                 }
             }
         }
@@ -9611,25 +9785,44 @@ impl ServerLevel {
                         tf.dirty = true;
                     }
                 }
-            } else if self.player_controls_mob_mount(passenger_id, mount_kind)
-                && mount_kind == MobKind::Pig
-                && let Some(yaw) = self.entities.transform(passenger_id).map(|tf| tf.yaw)
-                && let Some((tf, intent)) = self
+            } else if self.player_controls_mob_mount(passenger_id, mount_id, mount_kind)
+                && matches!(mount_kind, MobKind::Pig | STRIDER)
+                && let Some((yaw, pitch)) = self
+                    .entities
+                    .transform(passenger_id)
+                    .map(|tf| (tf.yaw, tf.pitch))
+            {
+                let speed = self
+                    .entities
+                    .get_comp_mut::<StriderState>(mount_id)
+                    .map_or_else(
+                        || mount_kind.move_speed() * 0.55,
+                        |mut s| s.tick_ridden_speed(),
+                    );
+                if let Some((tf, intent)) = self
                     .entities
                     .query_one_mut::<(&mut Transform, &mut MoveIntent)>(mount_id)
-            {
-                let rad = f64::from(yaw).to_radians();
-                let speed = mount_kind.move_speed() * 0.55;
-                intent.velocity = Vec3::new(-rad.sin() * speed, 0.0, rad.cos() * speed);
-                intent.jump = false;
-                if (tf.yaw - yaw).abs() > 0.01 {
-                    tf.yaw = yaw;
-                    tf.dirty = true;
+                {
+                    let rad = f64::from(yaw).to_radians();
+                    if mount_kind == STRIDER {
+                        tf.pitch = pitch * 0.5;
+                        tf.dirty = true;
+                    }
+                    let speed = if mount_kind == STRIDER && tf.on_ground {
+                        super::strider_ai::ground_input(speed)
+                    } else {
+                        speed
+                    };
+                    intent.velocity = Vec3::new(-rad.sin() * speed, 0.0, rad.cos() * speed);
+                    intent.jump = false;
+                    if (tf.yaw - yaw).abs() > 0.01 {
+                        tf.yaw = yaw;
+                        tf.dirty = true;
+                    }
                 }
             }
         }
     }
-
     /// Paper EAR 2 `Mob.inactiveTick` + `AgeableMob.inactiveTick`: ages inactive juveniles and
     /// ticks `targetSelector` / `goalSelector` every 3rd inactive tick without stepping movement.
     #[allow(clippy::too_many_arguments)]
@@ -11922,6 +12115,11 @@ impl ServerLevel {
     }
 
     fn mob_effective_speed(&self, id: EntityId, kind: MobKind) -> f64 {
+        if kind == STRIDER {
+            return self
+                .strider_movement_speed(id)
+                .unwrap_or_else(|| kind.move_speed());
+        }
         if kind == crate::entity::ai::PANDADATA
             && self
                 .entities
@@ -13118,7 +13316,18 @@ pub(super) fn sample_ground(
     land: bool,
     draw: impl FnMut() -> Option<(i32, i32, i32)>,
 ) -> Option<BlockPos> {
+    let in_lava =
+        query.kind == STRIDER && super::strider_ai::lava(cache.get_block(query.pos.block_pos()));
     sample_ground_weighted(cache, query, land, draw, |c, p| {
+        if query.kind == STRIDER {
+            return if super::strider_ai::lava(c.get_block(p)) {
+                10.
+            } else if in_lava {
+                f64::NEG_INFINITY
+            } else {
+                0.
+            };
+        }
         let light = effective_sky_light(c.get_sky_light(p), query.day_time).max(c.block_light(p));
         f64::from(walk_target_value(
             query.kind,
@@ -13144,7 +13353,9 @@ pub(super) fn sample_ground_weighted(
         let mut p = query.pos.block_pos().offset(dx, dy, dz);
         // PathNavigation.isStableDestination runs before LandRandomPos lifts
         // a point out of solid blocks. DefaultRandomPos does not lift it.
-        if !cache.contains_height(p) || !table.is_solid_render(cache.get_block(p.offset(0, -1, 0)))
+        if !cache.contains_height(p)
+            || !(table.is_solid_render(cache.get_block(p.offset(0, -1, 0)))
+                || (query.kind == STRIDER && super::strider_ai::lava(cache.get_block(p))))
         {
             continue;
         }

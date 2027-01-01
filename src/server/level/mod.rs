@@ -36,6 +36,7 @@ mod profile;
 mod projectiles;
 mod region;
 mod spawner;
+mod strider_ai;
 mod systems;
 mod tracker;
 mod vehicle;
@@ -2015,13 +2016,29 @@ impl ServerLevel {
         {
             equipment.push((6, sulfur.body_item.clone()));
         }
+        let mut mob_metadata = Vec::new();
+        if let Some(s) = self
+            .entities
+            .get_comp::<crate::entity::components::StriderState>(target_id)
+        {
+            if let Some(stack) = &s.saddle {
+                equipment.push((7, stack.clone()));
+            }
+            mob_metadata.push((
+                strider_ai::COLD,
+                crate::protocol::entity_data::EntityDataValue::Boolean(s.cold),
+            ));
+            mob_metadata.push((
+                strider_ai::BOOST,
+                crate::protocol::entity_data::EntityDataValue::VarInt(s.boost_total as i32),
+            ));
+        }
         if !equipment.is_empty() {
             pkts.push(OutboundPacket::new(
                 ids::PLAY_CB_SET_EQUIPMENT,
                 crate::protocol::entity_data::encode_set_equipment(ident.id, &equipment),
             ));
         }
-        let mut mob_metadata = Vec::new();
         if let Some(bird) = self
             .entities
             .get_comp::<crate::entity::components::ParrotState>(target_id)
