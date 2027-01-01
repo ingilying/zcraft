@@ -487,6 +487,7 @@ impl ServerLevel {
             return;
         };
         let (lx, _, lz) = pos.section_local();
+        let mut released_bees = None;
         let previous = {
             let mut chunk = handle.write().expect("chunk lock poisoned");
             let res = chunk.set_block(usize::from(lx), pos.y, usize::from(lz), block_state_id);
@@ -494,6 +495,13 @@ impl ServerLevel {
                 if let Some(state) = piston {
                     chunks.queue_piston(pos);
                     chunk.piston_destinations.insert(pos, state);
+                }
+                if !matches!(
+                    GameRegistries::global().block_name_static_from_state(block_state_id),
+                    Some("minecraft:beehive" | "minecraft:bee_nest")
+                ) && let Some(BlockEntity::Beehive { bees }) = chunk.block_entity_mut(pos)
+                {
+                    released_bees = Some(std::mem::take(bees));
                 }
                 sync_block_entity_for_block(
                     &mut chunk,
@@ -508,6 +516,9 @@ impl ServerLevel {
         let Some(previous_block) = previous else {
             return;
         };
+        if let Some(bees) = released_bees {
+            self.release_hive(dim_id, pos, bees);
+        }
         self.notify_block_changed_for_navigation(dim_id, pos, previous_block, block_state_id);
         if let Some(name) = GameRegistries::global().block_name_from_state(block_state_id)
             && matches!(
@@ -779,6 +790,11 @@ fn sync_block_entity_for_block(
                 Some(BlockEntity::BrewingStand { .. })
             ) {
                 chunk.set_block_entity(pos, BlockEntity::new_brewing_stand());
+            }
+        }
+        "minecraft:beehive" | "minecraft:bee_nest" => {
+            if !matches!(chunk.block_entity(pos), Some(BlockEntity::Beehive { .. })) {
+                chunk.set_block_entity(pos, BlockEntity::Beehive { bees: Vec::new() });
             }
         }
         "minecraft:beacon" => {

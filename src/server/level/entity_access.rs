@@ -759,6 +759,13 @@ impl ServerLevel {
         let Some(vehicle_id) = vehicle_id else {
             return false;
         };
+        if let Some(h) = self
+            .entities
+            .query_one_mut::<&mut crate::entity::components::EquineState>(vehicle_id)
+        {
+            h.jump = 0.;
+            h.input = 0;
+        }
         let dim = self.entity_dimension(vehicle_id).to_owned();
         if let Some(v) = self
             .entities
@@ -1067,13 +1074,13 @@ impl ServerLevel {
         for goal in goals {
             self.remove_mob_goal(id, goal);
         }
-        let goal_count = crate::entity::ai::goals_for_mob(kind).len().min(16);
+        let goal_count = crate::entity::ai::goals_for_mob(kind).len().min(32);
         if let Some(mut nav) = self.entities.get_comp_mut::<MobNavigation>(id) {
             nav.removed_goal_slots = if has_body && goal_count > 0 {
-                if goal_count == 16 {
-                    u16::MAX
+                if goal_count == 32 {
+                    u32::MAX
                 } else {
-                    (1u16 << goal_count) - 1
+                    (1u32 << goal_count) - 1
                 }
             } else {
                 0

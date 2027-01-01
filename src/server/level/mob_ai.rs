@@ -11,7 +11,7 @@ use crate::api::DamageKind;
 use crate::core::{BlockPos, BlockStateTable, ChunkPos, GameRegistries, GameplayTables, Vec3};
 use crate::entity::ai::{
     AvoidSpecies, DoorVisit, GOAL_JUMP, GOAL_LOOK, GOAL_MOVE, GOAL_TARGET, GoalDefinition,
-    LookControl, MAX_RUNNING_GOALS, MobControls, MobGoal, MobSensing, PARROT, PaperPath,
+    LookControl, MAX_REGISTERED_GOALS, MobControls, MobGoal, MobSensing, PARROT, PaperPath,
     TargetClass, TargetGoal, active_mob_goal_definitions, degrees_difference, goals_for_mob,
     mob_goal_definitions, reduced_tick_delay, rotate_towards, target_goal_interval,
     target_goal_unseen_ticks, wrap_degrees,
@@ -29,8 +29,8 @@ use crate::entity::{
     build_mob_entity, mob_uses_brain,
 };
 use crate::entity::{
-    ai::{FOX, STRIDER},
-    components::{FoxState, StriderState},
+    ai::{BEE, FOX, STRIDER},
+    components::{BeeState, EquineState, FoxState, StriderState},
 };
 use crate::protocol::entity_data::{
     DATA_CREEPER_SWELL_DIR, DATA_ENDERMAN_CARRY_STATE, DATA_ENDERMAN_CREEPY,
@@ -189,10 +189,12 @@ fn can_scan_target(
         *remaining = reduced_tick_delay(60) as u8;
         return true;
     }
-    if !matches!(
-        goal,
-        TargetGoal::Nearest(_) | TargetGoal::PolarBearAttackPlayers
-    ) {
+    if !(kind == FOX && goal == TargetGoal::OwnerHurtBy)
+        && !matches!(
+            goal,
+            TargetGoal::Nearest(_) | TargetGoal::PolarBearAttackPlayers
+        )
+    {
         return true;
     }
     let interval = reduced_tick_delay(target_goal_interval(kind, goal));
@@ -203,25 +205,25 @@ fn can_scan_target(
 /// static table whenever no registrations have been dynamically removed.
 struct ActiveGoalDefs<'a> {
     borrowed: &'a [GoalDefinition<MobGoal>],
-    filtered: [GoalDefinition<MobGoal>; MAX_RUNNING_GOALS],
+    filtered: [GoalDefinition<MobGoal>; MAX_REGISTERED_GOALS],
     filtered_len: usize,
 }
 
 impl<'a> ActiveGoalDefs<'a> {
-    fn for_mob(kind: MobKind, holds_bow: bool, removed_slots: u16) -> Self {
+    fn for_mob(kind: MobKind, holds_bow: bool, removed_slots: u32) -> Self {
         let base = active_mob_goal_definitions(kind, holds_bow);
         let placeholder = GoalDefinition::new(0, MobGoal::RandomStroll, 0, 0, true);
         if removed_slots == 0 {
             return Self {
                 borrowed: base,
-                filtered: [placeholder; MAX_RUNNING_GOALS],
+                filtered: [placeholder; MAX_REGISTERED_GOALS],
                 filtered_len: 0,
             };
         }
-        let mut filtered = [placeholder; MAX_RUNNING_GOALS];
+        let mut filtered = [placeholder; MAX_REGISTERED_GOALS];
         let mut len = 0;
         for &def in base {
-            if removed_slots & (1u16 << def.slot) == 0 && len < MAX_RUNNING_GOALS {
+            if removed_slots & (1u32 << def.slot) == 0 && len < MAX_REGISTERED_GOALS {
                 filtered[len] = def;
                 len += 1;
             }
@@ -478,6 +480,7 @@ fn swell_in_reach(
 
 fn panic_speed(kind: MobKind) -> f64 {
     match kind {
+        k if k.is_equine() => 1.2,
         FOX => 2.2,
         STRIDER => 1.65,
         MobKind::Cat | MobKind::Wolf => 1.5,
@@ -523,6 +526,7 @@ fn panic_water(origin: BlockPos, mut water: impl FnMut(BlockPos) -> bool) -> Opt
 
 fn tempt_speed(kind: MobKind) -> f64 {
     match kind {
+        k if k.is_equine() => 1.25,
         STRIDER => 1.4,
         MobKind::Cat | crate::entity::ai::OCELOT => 0.6,
         MobKind::Pig => 1.2,
@@ -674,6 +678,7 @@ fn can_continue_parent(age: i32, alive: bool, distance_squared: f64) -> bool {
 fn parent_speed(kind: MobKind) -> f64 {
     match kind {
         MobKind::Cow | crate::entity::ai::MOOSHROOM => 1.25,
+        k if k.is_equine() => 1.,
         FOX | crate::entity::ai::POLAR_BEAR => 1.25,
         _ => 1.1,
     }
@@ -1418,6 +1423,9 @@ impl ServerLevel {
                             (kind == STRIDER
                                 && name.namespace() == "minecraft"
                                 && name.path() == "warped_fungus_on_a_stick")
+                                || (kind == BEE
+                                    && crate::core::TagRegistry::global()
+                                        .has_item_tag("minecraft:bee_food", &name.to_string()))
                                 || kind.tempt_item_names().contains(&name.to_string().as_str())
                         }
                     })
@@ -1466,6 +1474,30 @@ impl ServerLevel {
         pos: Vec3,
     ) -> Option<(EntityId, Vec3)> {
         let age = self.entities.get_comp::<Ageable>(id)?;
+        use crate::entity::ai::{DONKEY, HORSE, MULE, SKELETON_HORSE, ZOMBIE_HORSE};
+        let compatible = |other: MobKind| {
+            kind == other
+                || (kind.is_llama() && other.is_llama())
+                || matches!((kind, other), (HORSE, DONKEY) | (DONKEY, HORSE))
+        };
+        let ready = |id| {
+            !kind.is_equine()
+                || (self
+                    .entities
+                    .get_comp::<EquineState>(id)
+                    .is_some_and(|h| h.tamed)
+                    && self
+                        .entities
+                        .get_comp::<LivingStats>(id)
+                        .is_some_and(|l| l.health >= l.max_health)
+                    && self
+                        .entities
+                        .get_comp::<MobMount>(id)
+                        .is_none_or(|m| m.passenger_id.is_none() && m.vehicle_id.is_none()))
+        };
+        if matches!(kind, MULE | ZOMBIE_HORSE | SKELETON_HORSE) || !ready(id) {
+            return None;
+        }
         if mob_has_tameable(kind) && self.mob_owner_uuid(id).flatten().is_none() {
             return None;
         }
@@ -1475,6 +1507,7 @@ impl ServerLevel {
         let valid =
             |ident: &EntityIdentity, other: &Ageable, living: &LivingStats, core: &MobCore| {
                 ident.id != id
+                    && ready(ident.id)
                     && (!mob_has_tameable(kind)
                         || (self.mob_owner_uuid(ident.id).flatten().is_some()
                             && self.mob_is_sitting(ident.id) != Some(true)))
@@ -1485,7 +1518,7 @@ impl ServerLevel {
                         !living.dead,
                         other.love_ticks > 0,
                         core.goal_selector
-                            .is_running_in(mob_goal_definitions(kind), MobGoal::Panic),
+                            .is_running_in(mob_goal_definitions(core.mob_kind), MobGoal::Panic),
                     )
             };
         // A running BreedGoal keeps its original mate even if another gets closer.
@@ -1498,7 +1531,7 @@ impl ServerLevel {
                 &MobCore,
             )>(partner);
             let (ident, tf, other, living, core) = query.get().ok()?;
-            return (core.mob_kind == kind && valid(ident, other, living, core))
+            return (compatible(core.mob_kind) && valid(ident, other, living, core))
                 .then_some((partner, tf.position));
         }
         self.entities
@@ -1511,7 +1544,7 @@ impl ServerLevel {
             )>()
             .iter()
             .filter(|(ident, tf, other, living, core)| {
-                core.mob_kind == kind
+                compatible(core.mob_kind)
                     && valid(ident, other, living, core)
                     && pos.distance_squared(tf.position) <= 64.0
             })
@@ -1536,10 +1569,10 @@ impl ServerLevel {
             return false;
         };
         let defs = mob_goal_definitions(kind);
-        let mut mask = 0u16;
+        let mut mask = 0u32;
         for def in defs {
             if def.goal == goal {
-                mask |= 1u16 << def.slot;
+                mask |= 1u32 << def.slot;
             }
         }
         if mask == 0 {
@@ -2320,8 +2353,8 @@ impl ServerLevel {
                             return look.shelter.is_some() && self.active_block_goal(id).is_some();
                         }
                         if inputs.has_target
-                            || !inputs.bright
-                            || !inputs.on_fire
+                            || !(inputs.bright || (kind == FOX && self.level_data.thundering))
+                            || (kind != FOX && !inputs.on_fire)
                             || !inputs.can_see_sky
                         {
                             return false;
@@ -2347,6 +2380,14 @@ impl ServerLevel {
                         goal.is_some()
                     }
                     MobGoal::AvoidEntity(species) => {
+                        if kind == FOX
+                            && self
+                                .entities
+                                .get_comp::<FoxState>(id)
+                                .is_some_and(|f| f.flags & 128 != 0)
+                        {
+                            return false;
+                        }
                         if species == AvoidSpecies::Llama && pet {
                             return false;
                         }
@@ -2763,6 +2804,13 @@ impl ServerLevel {
                         parent.is_some() && (!running || previous_parent == parent)
                     }
                     MobGoal::CreeperSwell => inputs.can_swell,
+                    MobGoal::MeleeChase if kind == BEE => {
+                        inputs.has_target
+                            && self
+                                .entities
+                                .get_comp::<BeeState>(id)
+                                .is_some_and(|b| !b.stung)
+                    }
                     MobGoal::MeleeChase if uses_melee_attack_goal(kind) => {
                         if kind == crate::entity::ai::RABBIT && !rabbit_evil {
                             return false;
@@ -2846,14 +2894,74 @@ impl ServerLevel {
                             inputs.has_target && !inputs.is_sitting && holds
                         }
                     }
-                    MobGoal::Panic => {
+                    MobGoal::RandomStand => {
+                        if running {
+                            return false;
+                        }
+                        let Some(mut h) = self.entities.get_comp_mut::<EquineState>(id) else {
+                            return false;
+                        };
+                        h.next_stand += 1;
+                        if h.next_stand > 0
+                            && rng.borrow_mut().next_u32_bounded(1000) < h.next_stand as u32
+                        {
+                            h.next_stand = -120;
+                            if h.standing == 0
+                                && inputs.on_ground
+                                && rng.borrow_mut().next_u32_bounded(10) == 0
+                            {
+                                h.standing = 20;
+                                return true;
+                            }
+                        }
+                        false
+                    }
+                    MobGoal::SkeletonTrap => {
+                        self.entities
+                            .get_comp::<EquineState>(id)
+                            .is_some_and(|h| h.trap)
+                            && inputs
+                                .perception
+                                .players
+                                .get(inputs.dim)
+                                .is_some_and(|grid| {
+                                    grid.nearest_attackable_player(
+                                        kind,
+                                        inputs.pos,
+                                        inputs.pos,
+                                        10.,
+                                        |_, _, _| true,
+                                    )
+                                    .is_some()
+                                })
+                    }
+                    MobGoal::Caravan => self
+                        .caravan_head(id, inputs.dim, inputs.pos, running)
+                        .is_some(),
+                    MobGoal::LlamaSpit => inputs.has_target,
+                    MobGoal::TraderPanic | MobGoal::Panic | MobGoal::RunWild => {
+                        let wild = goal == MobGoal::RunWild;
+                        if wild
+                            && (!self
+                                .entities
+                                .get_comp::<MobMount>(id)
+                                .is_some_and(|m| m.passenger_id.is_some())
+                                || self
+                                    .entities
+                                    .get_comp::<EquineState>(id)
+                                    .is_none_or(|h| h.tamed))
+                        {
+                            return false;
+                        }
                         if running {
                             return self.active_block_goal(id).is_some();
                         }
-                        if !age.as_ref().is_some_and(|age| {
-                            age.panic_ticks > 0
-                                || panic_recent(age.panic_damage_tick, self.current_tick)
-                        }) {
+                        if !wild
+                            && !age.as_ref().is_some_and(|age| {
+                                age.panic_ticks > 0
+                                    || panic_recent(age.panic_damage_tick, self.current_tick)
+                            })
+                        {
                             return false;
                         }
                         let mut cache =
@@ -3153,6 +3261,26 @@ impl ServerLevel {
                                 .entities
                                 .get_comp::<PhantomState>(id)
                                 .is_some_and(|p| p.attack_phase == PhantomAttackPhase::Circle)
+                    }
+                    MobGoal::EnterHive
+                    | MobGoal::LocateHive
+                    | MobGoal::ValidateHive
+                    | MobGoal::ValidateFlower
+                    | MobGoal::Pollinate
+                    | MobGoal::GoToHive
+                    | MobGoal::GoToFlower
+                    | MobGoal::GrowCrop
+                    | MobGoal::BeeWander => {
+                        self.bee_can_use(inputs, goal, running, &mut rng.borrow_mut())
+                    }
+                    MobGoal::Faceplant
+                    | MobGoal::StalkPrey
+                    | MobGoal::FoxPounce
+                    | MobGoal::FoxVillage
+                    | MobGoal::FoxBerries
+                    | MobGoal::FoxItems
+                    | MobGoal::Perch => {
+                        self.fox_can_use(inputs, goal, running, &mut rng.borrow_mut())
                     }
                     MobGoal::FoxSleep => {
                         let Some(mut fox) = self.entities.get_comp_mut::<FoxState>(id) else {
@@ -3580,7 +3708,9 @@ impl ServerLevel {
                             p.roll_counter = 0;
                         }
                     }
-                    MobGoal::Panic if started => state.panic_start = panic_start.get(),
+                    MobGoal::TraderPanic | MobGoal::RunWild | MobGoal::Panic if started => {
+                        state.panic_start = panic_start.get()
+                    }
                     MobGoal::FleeSun => {
                         look.shelter = if started { shelter.get() } else { None };
                     }
@@ -4119,7 +4249,9 @@ impl ServerLevel {
                 {
                     state.combat_goal = Some(def.goal);
                 }
-                MobGoal::Panic
+                MobGoal::TraderPanic
+                | MobGoal::RunWild
+                | MobGoal::Panic
                 | MobGoal::Breed
                 | MobGoal::TemptStick
                 | MobGoal::TemptFood
@@ -4855,6 +4987,19 @@ impl ServerLevel {
             .target_random
             .take()
             .unwrap_or_else(|| LegacyRandomSource::new(self.level_data.seed));
+        // UUID-based lead references may resolve after the holder's chunk loads.
+        for (ident, l) in self
+            .entities
+            .query::<(&EntityIdentity, &mut Leashable)>()
+            .iter()
+        {
+            if let Some(uuid) = l.holder_uuid {
+                l.leashed_to = self.entities.id_by_uuid(uuid).filter(|&id| {
+                    id != ident.id
+                        && self.entities.dimension(id).as_deref() == Some(ident.dimension.as_str())
+                });
+            }
+        }
         self.sync_mounted_mobs();
         let perception = Perception::collect(&self.entities);
         self.profile.count(
@@ -4883,6 +5028,7 @@ impl ServerLevel {
         nav_eval.path_queue.begin(self.ai_budget.max_path_searches);
         self.stroll_queue.begin(self.ai_budget.max_stroll_starts);
         let mut grown_babies = Vec::new();
+        let mut equine_events = equine::EquineEvents::default();
         let mut births = Vec::new();
         let mut tadpoles = Vec::new();
         let mut puffers = Vec::new();
@@ -5310,6 +5456,8 @@ impl ServerLevel {
             let angry_at = neutral.then(|| self.anger_target(mob_id)).flatten();
             let is_universally_angry = neutral && self.is_angry_at_all_players(mob_id);
             let can_target = match mob_kind {
+                FOX => true,
+                k if k.is_llama() => true,
                 crate::entity::ai::OCELOT
                 | crate::entity::ai::RABBIT
                 | crate::entity::ai::POLAR_BEAR
@@ -5317,7 +5465,14 @@ impl ServerLevel {
                 MobKind::Cat => owner_uuid.is_none(),
                 MobKind::Giant => false,
                 MobKind::IronGolem | MobKind::Enderman => true,
-                _ if mob_kind.entity_type_name() == "minecraft:bee" => {
+                BEE if self
+                    .entities
+                    .get_comp::<BeeState>(mob_id)
+                    .is_some_and(|b| b.stung) =>
+                {
+                    false
+                }
+                BEE => {
                     angry_at.is_some()
                         || is_universally_angry
                         || self
@@ -5430,7 +5585,13 @@ impl ServerLevel {
                         else {
                             continue;
                         };
-                        let definitions = TargetGoal::registrations(mob_kind);
+                        let fox_defs;
+                        let definitions = if mob_kind == FOX {
+                            fox_defs = self.fox_targets(mob_id);
+                            &fox_defs[..]
+                        } else {
+                            TargetGoal::registrations(mob_kind)
+                        };
                         if nearest.is_none()
                             && let Some(hurt_id) = hurt_target_fallback(&combat, definitions)
                         {
@@ -5523,7 +5684,7 @@ impl ServerLevel {
                                 let candidate = match goal {
                                     TargetGoal::EndermanLookForPlayer => unreachable!(),
                                     TargetGoal::OwnerHurtBy | TargetGoal::OwnerHurt => self
-                                        .wolf_owner_target(mob_id, goal)
+                                        .protected_entity_target(mob_id, goal)
                                         .and_then(|(id, tick)| {
                                             let pair = live_target(id).filter(|(id, pos)| {
                                                 eligible(*id, *pos, true, false)
@@ -5657,8 +5818,13 @@ impl ServerLevel {
                                         eye,
                                         range,
                                         |id, pos| {
-                                            (class != TargetClass::BabyTurtle
-                                                || self.turtle_on_land(id, &dim_id, pos))
+                                            (!mob_kind.is_llama()
+                                                || class != TargetClass::Wolf
+                                                || (self.mob_owner_uuid(id).flatten().is_none()
+                                                    && mob_pos.distance_squared(pos)
+                                                        <= (range * 0.25).powi(2)))
+                                                && (class != TargetClass::BabyTurtle
+                                                    || self.turtle_on_land(id, &dim_id, pos))
                                                 && (class != TargetClass::Fox || !polar_baby)
                                                 && eligible(
                                                     id,
@@ -5860,7 +6026,7 @@ impl ServerLevel {
                             combat.target_selector.stop_flag(definitions, GOAL_TARGET);
                             nearest = None;
                         }
-                        self.mark_wolf_owner_event(mob_id, owner_event);
+                        self.mark_defense_event(mob_id, owner_event);
                         if !changes.started.is_empty() || !changes.stopped.is_empty() {
                             combat.unseen_checks = 0;
                             combat.reach_cache.reset();
@@ -6054,7 +6220,15 @@ impl ServerLevel {
                     let can_see_sky = cache.get_sky_light(mob_pos.block_pos()) >= 15;
                     (wolf, on_fire, can_see_sky)
                 } else {
-                    (None, false, false)
+                    (
+                        None,
+                        false,
+                        mob_kind == FOX
+                            && dim_cache
+                                .for_dim(&dim_id)
+                                .get_sky_light(mob_pos.block_pos())
+                                >= 15,
+                    )
                 };
                 let zombie = if mob_kind.is_zombie_family() {
                     self.zombie_inputs(mob_id)
@@ -6223,8 +6397,77 @@ impl ServerLevel {
                     || mob_kind == crate::entity::MobKind::Illusioner)
                     && holds_bow;
                 combat_goal = action_state.combat_goal;
+                if mob_kind == crate::entity::ai::POLAR_BEAR
+                    && combat_goal != Some(MobGoal::MeleeChase)
+                    && let Some(mut bear) = self
+                        .entities
+                        .get_comp_mut::<crate::entity::components::PolarBearState>(mob_id)
+                    && bear.standing
+                {
+                    bear.standing = false;
+                    metadata_broadcasts.push((
+                        dim_id.clone(),
+                        mob_id,
+                        vec![(18, EntityDataValue::Boolean(false))],
+                    ));
+                }
 
-                let cat_destination = if mob_kind == MobKind::Cat {
+                if mob_kind.is_equine() {
+                    self.equine_step(
+                        mob_id,
+                        &dim_id,
+                        mob_pos,
+                        full_ai,
+                        &mut target_random,
+                        &mut equine_events,
+                        &mut metadata_broadcasts,
+                    );
+                }
+                let species_destination = if mob_kind == BEE {
+                    let result = self
+                        .bee_step(
+                            mob_id,
+                            &dim_id,
+                            mob_pos,
+                            fluid.water(),
+                            nearest,
+                            &mut target_random,
+                        )
+                        .await;
+                    if self.mob_kind(mob_id).is_none() {
+                        continue;
+                    }
+                    if let Some(mut b) = self.entities.get_comp_mut::<BeeState>(mob_id)
+                        && b.flags() != b.last_flags
+                    {
+                        b.last_flags = b.flags();
+                        metadata_broadcasts.push((
+                            dim_id.clone(),
+                            mob_id,
+                            vec![(18, EntityDataValue::Byte(b.last_flags))],
+                        ));
+                    }
+                    result
+                } else if mob_kind == FOX {
+                    self.fox_step(
+                        mob_id,
+                        &dim_id,
+                        mob_pos,
+                        nearest,
+                        &mut target_random,
+                        &mut melee_attacks,
+                    )
+                    .await
+                } else if mob_kind.is_llama() {
+                    self.llama_step(
+                        mob_id,
+                        &dim_id,
+                        mob_pos,
+                        nearest,
+                        &mut equine_events,
+                        dim_cache.for_dim(&dim_id),
+                    )
+                } else if mob_kind == MobKind::Cat {
                     self.cat_rest_step(mob_id, mob_pos, full_ai, &dim_id, &mut metadata_broadcasts)
                 } else {
                     None
@@ -6246,6 +6489,8 @@ impl ServerLevel {
                 }
                 let sitting_pose = if mob_kind == FOX {
                     self.mob_is_goal_running(mob_id, MobGoal::FoxSleep)
+                        || self.mob_is_goal_running(mob_id, MobGoal::Faceplant)
+                        || self.mob_is_goal_running(mob_id, MobGoal::Perch)
                 } else if mob_has_tameable(mob_kind) {
                     self.mob_is_goal_running(mob_id, MobGoal::SitWhenOrdered)
                 } else {
@@ -6267,7 +6512,7 @@ impl ServerLevel {
                         ));
                     }
                 }
-                if let Some((goal, speed)) = cat_destination {
+                if let Some((goal, speed)) = species_destination {
                     nav_speed_modifier = speed;
                     self.tick_block_path(
                         mob_handle,
@@ -6405,6 +6650,27 @@ impl ServerLevel {
                         nav.path_index = 0;
                         nav.direct_move = Some((hpos, speed_mult));
                         controls.look_control.set_look_at_default(target_eye);
+                    }
+                } else if mob_kind == BEE
+                    && combat_goal == Some(MobGoal::MeleeChase)
+                    && let Some((target, p)) = nearest
+                {
+                    let aim = self.target_eye(target, p);
+                    nav_speed_modifier = 1.4;
+                    self.tick_block_path(
+                        mob_handle,
+                        aim.block_pos(),
+                        &dim_id,
+                        dim_cache.for_dim(&dim_id),
+                        nav_eval,
+                        full_ai,
+                        0,
+                    );
+                    if mob_pos.distance_squared(aim) < 2.25
+                        && BlockCollisionTable::global()
+                            .clear_ray(mob_pos, aim, |p| dim_cache.for_dim(&dim_id).get_block(p))
+                    {
+                        melee_attacks.push((mob_id, target, 2.));
                     }
                 } else if mob_kind.is_feline()
                     && combat_goal == Some(MobGoal::MeleeChase)
@@ -6716,10 +6982,24 @@ impl ServerLevel {
                                 tb,
                             )
                         });
+                        let mut warning = false;
+                        let mut standing = false;
                         if let Some(core) =
                             self.entities.query_handle_mut::<&mut MobCore>(mob_handle)
                         {
                             core.attack_cooldown = core.attack_cooldown.saturating_sub(1);
+                            if mob_kind == crate::entity::ai::POLAR_BEAR
+                                && !(core.attack_cooldown == 0 && in_range && has_los)
+                            {
+                                let close = target_box.is_some_and(|tb| {
+                                    mob_pos.distance_squared(target_pos)
+                                        < (tb.max_x - tb.min_x + 3.).powi(2)
+                                });
+                                if !close || core.attack_cooldown == 0 {
+                                    core.attack_cooldown = 20;
+                                }
+                                standing = close && core.attack_cooldown <= 10;
+                            }
                             if core.attack_cooldown == 0 && in_range && has_los {
                                 core.attack_cooldown = 20;
                                 melee_swings.push((dim_id.clone(), mob_id));
@@ -6731,6 +7011,34 @@ impl ServerLevel {
                                     ));
                                 }
                             }
+                        }
+                        if mob_kind == crate::entity::ai::POLAR_BEAR
+                            && let Some(mut bear) = self
+                                .entities
+                                .get_comp_mut::<crate::entity::components::PolarBearState>(
+                                mob_id,
+                            )
+                        {
+                            if standing != bear.standing {
+                                bear.standing = standing;
+                                metadata_broadcasts.push((
+                                    dim_id.clone(),
+                                    mob_id,
+                                    vec![(18, EntityDataValue::Boolean(standing))],
+                                ));
+                            }
+                            if standing && bear.warning_sound_ticks <= 0 {
+                                warning = true;
+                                bear.warning_sound_ticks = 40;
+                            }
+                        }
+                        if warning {
+                            self.creeper_sound(
+                                &dim_id,
+                                mob_pos,
+                                "minecraft:entity.polar_bear.warning",
+                                1.,
+                            );
                         }
                     } else if !using_spear
                         && mob_pos.distance_squared(target_pos) <= 2.25
@@ -7173,8 +7481,15 @@ impl ServerLevel {
                                 core.stroll_cooldown = 40 + ((h >> 16) & 0x3F) as u8;
                             }
                         }
-                    } else if active_goal == Some(MobGoal::Panic) {
-                        nav_speed_modifier = panic_speed(mob_kind);
+                    } else if matches!(
+                        active_goal,
+                        Some(MobGoal::TraderPanic | MobGoal::Panic | MobGoal::RunWild)
+                    ) {
+                        nav_speed_modifier = if active_goal == Some(MobGoal::TraderPanic) {
+                            2.
+                        } else {
+                            panic_speed(mob_kind)
+                        };
                         if let Some(goal) = action_state
                             .panic_start
                             .or_else(|| self.active_block_goal(mob_id))
@@ -7326,6 +7641,15 @@ impl ServerLevel {
                                 }
                             } else {
                                 if breeding && let Some(other) = self.entities.handle(target) {
+                                    let offspring = if matches!(
+                                        mob_kind,
+                                        crate::entity::ai::HORSE | crate::entity::ai::DONKEY
+                                    ) && self.mob_kind(target) != Some(mob_kind)
+                                    {
+                                        crate::entity::ai::MULE
+                                    } else {
+                                        mob_kind
+                                    };
                                     let mut parents = self.entities.view_mut::<&mut Ageable>();
                                     if let [Some(age), Some(mate)] =
                                         parents.get_disjoint_mut([mob_handle, other])
@@ -7339,9 +7663,10 @@ impl ServerLevel {
                                             }
                                             births.push((
                                                 dim_id.clone(),
-                                                mob_kind,
+                                                offspring,
                                                 mob_pos,
                                                 owner_uuid,
+                                                mob_kind.is_llama().then_some((mob_id, target)),
                                                 (mob_kind == FOX).then(|| {
                                                     (
                                                         mob_id,
@@ -8189,8 +8514,35 @@ impl ServerLevel {
             _,
         ) = self.stroll_queue.finish();
         self.navigation_scratch = scratch;
-        for (dim, kind, pos, owner, fox_parents) in births {
+        self.apply_equine_events(equine_events);
+        for (dim, kind, pos, owner, llama_parents, fox_parents) in births {
             if let Some(child) = self.spawn_baby_mob(&dim, kind, pos) {
+                if let Some(h) = self.entities.query_one_mut::<&mut EquineState>(child) {
+                    h.bred = true;
+                }
+                if let Some((a, b)) = llama_parents {
+                    use crate::entity::components::LlamaStrength;
+                    let strength = |id| {
+                        self.entities
+                            .get_comp::<LlamaStrength>(id)
+                            .map_or(1, |s| s.0)
+                    };
+                    let maximum = strength(a).max(strength(b));
+                    let random = self
+                        .target_random
+                        .get_or_insert_with(|| LegacyRandomSource::new(self.level_data.seed));
+                    let value = 1
+                        + random.next_u32_bounded(maximum.into()) as u8
+                        + u8::from(random.next_f32() < 0.03);
+                    if let Some(s) = self.entities.query_one_mut::<&mut LlamaStrength>(child) {
+                        s.0 = value.min(5);
+                    }
+                    if kind == crate::entity::ai::TRADER_LLAMA
+                        && let Some(core) = self.entities.query_one_mut::<&mut MobCore>(child)
+                    {
+                        core.persistence_required = true;
+                    }
+                }
                 if mob_has_tameable(kind) {
                     self.set_mob_owner_uuid(child, owner);
                 }
@@ -8409,6 +8761,7 @@ impl ServerLevel {
             }
             if self.hurt(target_id, Some(mob_id), DamageKind::Melee, dmg) {
                 match self.mob_kind(mob_id) {
+                    Some(BEE) => self.bee_sting(mob_id, target_id),
                     Some(MobKind::WitherSkeleton) => {
                         self.apply_effect(target_id, "minecraft:wither", 200, 0)
                     }
@@ -8800,7 +9153,35 @@ impl ServerLevel {
 
     /// OwnerHurtByTargetGoal and OwnerHurtTargetGoal only spend a timestamp
     /// when the selector starts the corresponding registration.
-    fn wolf_owner_target(&self, wolf: EntityId, goal: TargetGoal) -> Option<(EntityId, u64)> {
+    fn protected_entity_target(&self, wolf: EntityId, goal: TargetGoal) -> Option<(EntityId, u64)> {
+        if let Some(fox) = self.entities.get_comp::<FoxState>(wolf) {
+            return fox.trusted.iter().flatten().find_map(|uuid| {
+                let owner = self.entities.id_by_uuid(*uuid)?;
+                let (attacker, tick) = self
+                    .entities
+                    .get_comp::<super::combat::CombatHistory>(owner)?
+                    .attacked_by?;
+                if fox.trusted.contains(&Some(attacker))
+                    || self.current_tick.saturating_sub(tick) > 100
+                    || fox.defended_at == Some(tick)
+                {
+                    return None;
+                }
+                Some((self.entities.id_by_uuid(attacker)?, tick))
+            });
+        }
+        if let Some(h) = self.entities.get_comp::<EquineState>(wolf) {
+            let owner = self.entities.get_comp::<Leashable>(wolf)?.leashed_to?;
+            if self.mob_kind(owner)?.entity_type_name() != "minecraft:wandering_trader" {
+                return None;
+            }
+            let (uuid, tick) = self
+                .entities
+                .get_comp::<super::combat::CombatHistory>(owner)?
+                .attacked_by?;
+            return (Some(tick) != h.defended_at && self.current_tick.saturating_sub(tick) <= 100)
+                .then_some((self.entities.id_by_uuid(uuid)?, tick));
+        }
         let tame = self.entities.get_comp::<Tameable>(wolf)?;
         if tame.sitting {
             return None;
@@ -8829,7 +9210,20 @@ impl ServerLevel {
         Some((target, tick))
     }
 
-    fn mark_wolf_owner_event(&self, wolf: EntityId, event: Option<(TargetGoal, u64)>) {
+    fn mark_defense_event(&self, wolf: EntityId, event: Option<(TargetGoal, u64)>) {
+        if let Some((_, tick)) = event
+            && let Some(mut fox) = self.entities.get_comp_mut::<FoxState>(wolf)
+        {
+            fox.defended_at = Some(tick);
+            fox.flags = 128;
+            return;
+        }
+        if let Some((_, tick)) = event
+            && let Some(mut h) = self.entities.get_comp_mut::<EquineState>(wolf)
+        {
+            h.defended_at = Some(tick);
+            return;
+        }
         if let Some((goal, tick)) = event
             && let Some(mut tame) = self.entities.get_comp_mut::<Tameable>(wolf)
         {
@@ -9788,6 +10182,13 @@ impl ServerLevel {
         mount_id: EntityId,
         mount_kind: MobKind,
     ) -> bool {
+        if mount_kind.is_equine() {
+            return !mount_kind.is_llama()
+                && self
+                    .entities
+                    .get_comp::<EquineState>(mount_id)
+                    .is_some_and(|h| h.tamed && h.saddle.is_some());
+        }
         if mount_kind == STRIDER
             && !self
                 .entities
@@ -10006,12 +10407,37 @@ impl ServerLevel {
                     }
                 }
             } else if self.player_controls_mob_mount(passenger_id, mount_id, mount_kind)
-                && matches!(mount_kind, MobKind::Pig | STRIDER)
+                && (mount_kind.is_equine() || matches!(mount_kind, MobKind::Pig | STRIDER))
                 && let Some((yaw, pitch)) = self
                     .entities
                     .transform(passenger_id)
                     .map(|tf| (tf.yaw, tf.pitch))
             {
+                if let Some((tf, intent, h)) =
+                    self.entities
+                        .query_one_mut::<(&mut Transform, &mut MoveIntent, &mut EquineState)>(
+                            mount_id,
+                        )
+                {
+                    let rad = f64::from(yaw).to_radians();
+                    let axis = |mask: u8| f64::from(u8::from(h.input & mask != 0));
+                    let x = (axis(4) - axis(8)) * 0.5 * mount_kind.move_speed();
+                    let z = (axis(1) - axis(2)) * mount_kind.move_speed();
+                    let z = if z < 0. { z * 0.25 } else { z };
+                    tf.yaw = yaw;
+                    tf.pitch = pitch * 0.5;
+                    tf.dirty = true;
+                    intent.velocity = Vec3::new(
+                        x * rad.cos() - z * rad.sin(),
+                        0.,
+                        z * rad.cos() + x * rad.sin(),
+                    );
+                    intent.jump = tf.on_ground && h.jump > 0.;
+                    if intent.jump {
+                        intent.jump_velocity = Some(0.7 * f64::from(std::mem::take(&mut h.jump)));
+                    }
+                    continue;
+                }
                 let speed = self
                     .entities
                     .get_comp_mut::<StriderState>(mount_id)
@@ -10195,13 +10621,22 @@ impl ServerLevel {
             let angry_at = neutral.then(|| self.anger_target(mob_id)).flatten();
             let is_universally_angry = neutral && self.is_angry_at_all_players(mob_id);
             let can_target = match mob_kind {
+                FOX => true,
+                k if k.is_llama() => true,
                 crate::entity::ai::OCELOT
                 | crate::entity::ai::RABBIT
                 | crate::entity::ai::POLAR_BEAR
                 | crate::entity::ai::PANDADATA => true,
                 MobKind::Cat => owner_uuid.is_none(),
                 MobKind::IronGolem => true,
-                _ if mob_kind.entity_type_name() == "minecraft:bee" => {
+                BEE if self
+                    .entities
+                    .get_comp::<BeeState>(mob_id)
+                    .is_some_and(|b| b.stung) =>
+                {
+                    false
+                }
+                BEE => {
                     angry_at.is_some()
                         || is_universally_angry
                         || self
@@ -10300,7 +10735,7 @@ impl ServerLevel {
                     false
                 };
             let can_see_sky = goal_due
-                && mob_kind.is_abstract_skeleton()
+                && (mob_kind == FOX || mob_kind.is_abstract_skeleton())
                 && dim_cache.get_sky_light_if_dim(&dim_id, mob_pos.block_pos()) >= 15;
             let spider_in_light = mob_kind.is_spider()
                 && self.spider_in_light(&dim_id, eye, dim_cache.for_dim(&dim_id));
@@ -10434,7 +10869,13 @@ impl ServerLevel {
                 let mut alert_attacker = None;
                 let mut reset_universal_anger = false;
                 if let Some(mut combat) = self.entities.get_comp_mut::<MobCombatTarget>(mob_id) {
-                    let definitions = TargetGoal::registrations(mob_kind);
+                    let fox_defs;
+                    let definitions = if mob_kind == FOX {
+                        fox_defs = self.fox_targets(mob_id);
+                        &fox_defs[..]
+                    } else {
+                        TargetGoal::registrations(mob_kind)
+                    };
                     if nearest.is_none()
                         && let Some(hurt_id) = hurt_target_fallback(&combat, definitions)
                     {
@@ -10480,14 +10921,14 @@ impl ServerLevel {
                                 return false;
                             }
                             let candidate = match goal {
-                                TargetGoal::OwnerHurtBy | TargetGoal::OwnerHurt => {
-                                    self.wolf_owner_target(mob_id, goal).and_then(|(id, tick)| {
+                                TargetGoal::OwnerHurtBy | TargetGoal::OwnerHurt => self
+                                    .protected_entity_target(mob_id, goal)
+                                    .and_then(|(id, tick)| {
                                         let pair = live_target(id)
                                             .filter(|(id, pos)| eligible(*id, *pos, true, false))?;
                                         owner_event = Some((goal, tick));
                                         Some(pair)
-                                    })
-                                }
+                                    }),
                                 TargetGoal::HurtBy => retaliation_target(
                                     pending,
                                     hurt_by_target,
@@ -10628,8 +11069,13 @@ impl ServerLevel {
                                     eye,
                                     range,
                                     |id, pos| {
-                                        (class != TargetClass::BabyTurtle
-                                            || self.turtle_on_land(id, &dim_id, pos))
+                                        (!mob_kind.is_llama()
+                                            || class != TargetClass::Wolf
+                                            || (self.mob_owner_uuid(id).flatten().is_none()
+                                                && mob_pos.distance_squared(pos)
+                                                    <= (range * 0.25).powi(2)))
+                                            && (class != TargetClass::BabyTurtle
+                                                || self.turtle_on_land(id, &dim_id, pos))
                                             && (class != TargetClass::Fox || !polar_baby)
                                             && eligible(
                                                 id,
@@ -10708,7 +11154,7 @@ impl ServerLevel {
                         combat.target_selector.stop_flag(definitions, GOAL_TARGET);
                         nearest = None;
                     }
-                    self.mark_wolf_owner_event(mob_id, owner_event);
+                    self.mark_defense_event(mob_id, owner_event);
                     if !changes.started.is_empty() || !changes.stopped.is_empty() {
                         combat.unseen_checks = 0;
                         combat.reach_cache.reset();
@@ -13266,7 +13712,8 @@ fn find_drowned_beach(cache: &mut OwnedChunkReadCache, base: BlockPos) -> Option
 }
 
 fn uses_melee_attack_goal(kind: MobKind) -> bool {
-    kind.is_spider()
+    kind == FOX
+        || kind.is_spider()
         || kind.is_abstract_skeleton()
         || kind.is_zombie_family()
         || matches!(
@@ -13612,3 +14059,7 @@ pub(super) fn sample_ground_weighted(
     }
     best
 }
+
+mod bee;
+mod equine;
+mod fox;

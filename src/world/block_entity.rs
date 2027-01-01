@@ -39,6 +39,9 @@ pub enum BlockEntity {
         /// `0..=2` bottles, `3` ingredient, `4` blaze powder fuel.
         items: [ItemStack; 5],
     },
+    Beehive {
+        bees: Vec<NbtCompound>,
+    },
     Beacon {
         primary_effect: Option<i32>,
         secondary_effect: Option<i32>,
@@ -51,7 +54,7 @@ impl BlockEntity {
             Self::Chest { items } => items.into_values().collect(),
             Self::Furnace { items, .. } => items.to_vec(),
             Self::Hopper { items } | Self::BrewingStand { items, .. } => items.to_vec(),
-            Self::Sign { .. } | Self::Beacon { .. } => Vec::new(),
+            Self::Beehive { .. } | Self::Sign { .. } | Self::Beacon { .. } => Vec::new(),
         }
     }
 
@@ -107,6 +110,7 @@ impl BlockEntity {
             Self::Furnace { id, .. } => id,
             Self::Hopper { .. } => "minecraft:hopper",
             Self::BrewingStand { .. } => "minecraft:brewing_stand",
+            Self::Beehive { .. } => "minecraft:beehive",
             Self::Beacon { .. } => "minecraft:beacon",
         }
     }
@@ -181,6 +185,21 @@ impl BlockEntity {
                     .map(|(slot, stack)| NbtTag::Compound(item_slot_to_nbt(slot as u8, stack)))
                     .collect();
                 tag.insert("Items", NbtTag::List(list));
+            }
+            Self::Beehive { bees } => {
+                tag.insert(
+                    "bees",
+                    NbtTag::List(
+                        bees.iter()
+                            .cloned()
+                            .map(|mut bee| {
+                                // On reload Paper initializes this timer from ticks_in_hive.
+                                bee.remove("zcraft:exit_counter");
+                                NbtTag::Compound(bee)
+                            })
+                            .collect(),
+                    ),
+                );
             }
             Self::Beacon {
                 primary_effect,
@@ -299,6 +318,20 @@ impl BlockEntity {
                     items,
                 }
             }
+            "minecraft:beehive" => Self::Beehive {
+                bees: tag
+                    .get_list("bees")
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|t| {
+                        if let NbtTag::Compound(c) = t {
+                            Some(c.clone())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect(),
+            },
             "minecraft:beacon" => Self::Beacon {
                 primary_effect: tag.get_int("primary_effect"),
                 secondary_effect: tag.get_int("secondary_effect"),

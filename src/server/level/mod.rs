@@ -2017,6 +2017,42 @@ impl ServerLevel {
             equipment.push((6, sulfur.body_item.clone()));
         }
         let mut mob_metadata = Vec::new();
+        if let Some(b) = self
+            .entities
+            .get_comp::<crate::entity::components::PolarBearState>(target_id)
+        {
+            mob_metadata.push((
+                18,
+                crate::protocol::entity_data::EntityDataValue::Boolean(b.standing),
+            ));
+        }
+        if let Some(b) = self
+            .entities
+            .get_comp::<crate::entity::components::BeeState>(target_id)
+        {
+            mob_metadata.push((
+                18,
+                crate::protocol::entity_data::EntityDataValue::Byte(b.flags()),
+            ));
+        }
+        if let Some(h) = self
+            .entities
+            .get_comp::<crate::entity::components::EquineState>(target_id)
+        {
+            mob_metadata.push((
+                18,
+                crate::protocol::entity_data::EntityDataValue::Byte(h.flags()),
+            ));
+            if h.chest {
+                mob_metadata.push((
+                    19,
+                    crate::protocol::entity_data::EntityDataValue::Boolean(true),
+                ));
+            }
+            if let Some(stack) = &h.saddle {
+                equipment.push((7, stack.clone()));
+            }
+        }
         if let Some(fox) = self
             .entities
             .get_comp::<crate::entity::components::FoxState>(target_id)

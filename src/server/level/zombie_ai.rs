@@ -154,7 +154,7 @@ pub(super) fn move_to_block_find_nearest(
     search_range: i32,
     vertical_search_range: i32,
     vertical_search_start: i32,
-    is_valid: impl Fn(BlockPos) -> bool,
+    mut is_valid: impl FnMut(BlockPos) -> bool,
 ) -> Option<BlockPos> {
     let mut y = vertical_search_start;
     while y <= vertical_search_range {
@@ -403,7 +403,7 @@ impl ServerLevel {
         crate::entity::ai::mob_goal_definitions(kind)
             .iter()
             .any(|def| {
-                def.goal == MobGoal::BreakDoor && nav.removed_goal_slots & (1u16 << def.slot) == 0
+                def.goal == MobGoal::BreakDoor && nav.removed_goal_slots & (1u32 << def.slot) == 0
             })
     }
 
@@ -478,7 +478,7 @@ fn section_chebyshev(a: BlockPos, b: BlockPos) -> i32 {
 }
 
 impl ServerLevel {
-    fn occupied_village_pois(&self, dim: &str) -> Vec<BlockPos> {
+    pub(super) fn occupied_village_pois(&self, dim: &str) -> Vec<BlockPos> {
         let mut pois = Vec::new();
         let mut residents = self.entities.query::<(
             &crate::entity::EntityIdentity,

@@ -315,6 +315,12 @@ impl MobKind {
         }
     }
 
+    pub(crate) fn is_equine(self) -> bool {
+        matches!(self, HORSE | DONKEY | MULE | SKELETON_HORSE | ZOMBIE_HORSE) || self.is_llama()
+    }
+    pub(crate) fn is_llama(self) -> bool {
+        matches!(self, LLAMA | TRADER_LLAMA)
+    }
     pub(crate) fn is_feline(self) -> bool {
         matches!(self, Self::Cat | OCELOT)
     }
@@ -530,7 +536,10 @@ impl MobKind {
             BOGGED | STRAY | PARCHED | HUSK => 0.14,
             SILVERFISH => 0.13,
             PARROT => 0.2,
-            FOX => 0.3,
+            HORSE => 0.225,
+            DONKEY | MULE | LLAMA | TRADER_LLAMA => 0.175,
+            SKELETON_HORSE | ZOMBIE_HORSE => 0.2,
+            BEE | FOX => 0.3,
             STRIDER => 0.175,
             Self::Generic(_) => 0.10,
             Self::Enderman | Self::Spider | Self::Piglin => 0.16,
@@ -831,6 +840,13 @@ impl MobKind {
     /// Returns the food item IDs that tempt & breed this passive mob.
     pub fn tempt_item_names(self) -> &'static [&'static str] {
         match self {
+            HORSE | DONKEY | MULE => &[
+                "minecraft:golden_carrot",
+                "minecraft:golden_apple",
+                "minecraft:enchanted_golden_apple",
+            ],
+            LLAMA | TRADER_LLAMA => &["minecraft:hay_block"],
+            ZOMBIE_HORSE => &["minecraft:red_mushroom"],
             FOX => &["minecraft:sweet_berries", "minecraft:glow_berries"],
             STRIDER => &["minecraft:warped_fungus"],
             Self::Cow | MOOSHROOM | Self::Sheep => &["minecraft:wheat"],
@@ -920,6 +936,28 @@ pub enum MobGoal {
     SulfurCubeTempt,
     SulfurCubeSearchForItems,
     ClimbPowderSnow,
+    RunWild,
+    RandomStand,
+    SkeletonTrap,
+    Caravan,
+    LlamaSpit,
+    TraderPanic,
+    Faceplant,
+    StalkPrey,
+    FoxPounce,
+    FoxVillage,
+    FoxBerries,
+    FoxItems,
+    Perch,
+    EnterHive,
+    ValidateHive,
+    ValidateFlower,
+    Pollinate,
+    LocateHive,
+    GoToHive,
+    GoToFlower,
+    GrowCrop,
+    BeeWander,
     FoxSleep,
     GoToLava,
     LookAtStrider,
@@ -968,7 +1006,8 @@ impl MobGoal {
     pub const fn requires_update_every_tick(self) -> bool {
         matches!(
             self,
-            Self::CatLieOnBlock
+            Self::RandomStand
+                | Self::CatLieOnBlock
                 | Self::CatSitOnBlock
                 | Self::BreakDoor
                 | Self::AttackTurtleEgg
@@ -1027,6 +1066,28 @@ pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
         MobGoal::LookAtStrider | MobGoal::Beg | MobGoal::LookAtPlayer => GOAL_LOOK,
         MobGoal::RandomLookAround => GOAL_MOVE | GOAL_LOOK,
         MobGoal::EatBlock => GOAL_MOVE | GOAL_LOOK | GOAL_JUMP,
+        MobGoal::RunWild => GOAL_MOVE,
+        MobGoal::RandomStand => 0,
+        MobGoal::SkeletonTrap => 0,
+        MobGoal::Caravan => GOAL_MOVE,
+        MobGoal::LlamaSpit => GOAL_MOVE | GOAL_LOOK,
+        MobGoal::TraderPanic => GOAL_MOVE,
+        MobGoal::Faceplant => GOAL_MOVE | GOAL_LOOK | GOAL_JUMP,
+        MobGoal::StalkPrey => GOAL_MOVE | GOAL_LOOK,
+        MobGoal::FoxPounce => GOAL_MOVE | GOAL_JUMP,
+        MobGoal::FoxVillage => GOAL_MOVE,
+        MobGoal::FoxBerries => GOAL_MOVE | GOAL_JUMP,
+        MobGoal::FoxItems => GOAL_MOVE,
+        MobGoal::Perch => GOAL_MOVE | GOAL_LOOK,
+        MobGoal::EnterHive => 0,
+        MobGoal::ValidateHive => 0,
+        MobGoal::ValidateFlower => 0,
+        MobGoal::Pollinate => GOAL_MOVE,
+        MobGoal::LocateHive => 0,
+        MobGoal::GoToHive => GOAL_MOVE,
+        MobGoal::GoToFlower => GOAL_MOVE,
+        MobGoal::GrowCrop => 0,
+        MobGoal::BeeWander => GOAL_MOVE,
         MobGoal::FoxSleep => GOAL_MOVE | GOAL_LOOK | GOAL_JUMP,
         MobGoal::GoToLava | MobGoal::RaidGarden => GOAL_MOVE | GOAL_JUMP,
         MobGoal::PandaSit => GOAL_MOVE,
@@ -1121,6 +1182,28 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
         MobGoal::CubeMobRandomDirection => 4,
         MobGoal::CubeMobKeepOnJumping => 5,
         MobGoal::ClimbPowderSnow => 1,
+        MobGoal::RunWild => 1,
+        MobGoal::RandomStand => 9,
+        MobGoal::SkeletonTrap => 1,
+        MobGoal::Caravan => 2,
+        MobGoal::LlamaSpit => 3,
+        MobGoal::TraderPanic => 1,
+        MobGoal::Faceplant => 1,
+        MobGoal::StalkPrey => 5,
+        MobGoal::FoxPounce => 6,
+        MobGoal::FoxVillage => 9,
+        MobGoal::FoxBerries => 10,
+        MobGoal::FoxItems => 11,
+        MobGoal::Perch => 13,
+        MobGoal::EnterHive => 1,
+        MobGoal::ValidateHive => 3,
+        MobGoal::ValidateFlower => 3,
+        MobGoal::Pollinate => 4,
+        MobGoal::LocateHive => 5,
+        MobGoal::GoToHive => 5,
+        MobGoal::GoToFlower => 6,
+        MobGoal::GrowCrop => 7,
+        MobGoal::BeeWander => 8,
         MobGoal::FoxSleep => 7,
         MobGoal::GoToLava => 4,
         MobGoal::LookAtStrider => 9,
@@ -1160,6 +1243,18 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
 /// manifest rows that the Rust goal stands in for. Species without a Paper priority keep
 /// `default_mob_goal_priority`.
 pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
+    if kind.is_equine() {
+        match goal {
+            MobGoal::Float => return 0,
+            MobGoal::Panic => return if kind.is_llama() { 3 } else { 1 },
+            MobGoal::Breed => return if kind.is_llama() { 4 } else { 2 },
+            MobGoal::TemptFood => return if kind.is_llama() { 5 } else { 3 },
+            MobGoal::FollowParent => return if kind.is_llama() { 6 } else { 4 },
+            MobGoal::LookAtPlayer => return if kind.is_llama() { 8 } else { 7 },
+            MobGoal::RandomLookAround => return if kind.is_llama() { 9 } else { 8 },
+            _ => {}
+        }
+    }
     match (kind.entity_type_name(), goal) {
         ("minecraft:pig" | "minecraft:sheep" | "minecraft:endermite", MobGoal::LookAtPlayer) => 7,
         (
@@ -1194,6 +1289,13 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
             MobGoal::Float,
         ) => 1,
         ("minecraft:fox", MobGoal::Float | MobGoal::ClimbPowderSnow) => 0,
+        ("minecraft:bee", MobGoal::MeleeChase) => 0,
+        ("minecraft:bee", MobGoal::Float) => 9,
+        ("minecraft:bee", MobGoal::Breed) => 2,
+        ("minecraft:bee", MobGoal::FollowParent) => 5,
+        ("minecraft:fox", MobGoal::FleeSun) => 6,
+        ("minecraft:fox", MobGoal::MeleeChase) => 7,
+        ("minecraft:fox", MobGoal::LeapAtTarget) => 10,
         ("minecraft:fox", MobGoal::Panic) => 2,
         ("minecraft:fox", MobGoal::Breed) => 3,
         ("minecraft:fox", MobGoal::AvoidEntity(_)) => 4,
@@ -1398,7 +1500,14 @@ const SLIME: MobKind = generic_kind("minecraft:slime");
 const VEX: MobKind = generic_kind("minecraft:vex");
 const RAVAGER: MobKind = generic_kind("minecraft:ravager");
 const EVOKER: MobKind = generic_kind("minecraft:evoker");
-const BEE: MobKind = generic_kind("minecraft:bee");
+pub(crate) const HORSE: MobKind = generic_kind("minecraft:horse");
+pub(crate) const DONKEY: MobKind = generic_kind("minecraft:donkey");
+pub(crate) const MULE: MobKind = generic_kind("minecraft:mule");
+pub(crate) const ZOMBIE_HORSE: MobKind = generic_kind("minecraft:zombie_horse");
+pub(crate) const SKELETON_HORSE: MobKind = generic_kind("minecraft:skeleton_horse");
+pub(crate) const LLAMA: MobKind = generic_kind("minecraft:llama");
+pub(crate) const TRADER_LLAMA: MobKind = generic_kind("minecraft:trader_llama");
+pub(crate) const BEE: MobKind = generic_kind("minecraft:bee");
 pub(crate) const POLAR_BEAR: MobKind = generic_kind("minecraft:polar_bear");
 pub(crate) const FOX: MobKind = generic_kind("minecraft:fox");
 pub(crate) const STRIDER: MobKind = generic_kind("minecraft:strider");
@@ -1408,6 +1517,9 @@ pub(crate) const PANDADATA: MobKind = generic_kind("minecraft:panda");
 /// Registration priority of target `goal` on `kind`, per the Paper `addGoal` priority.
 pub(crate) const fn target_goal_priority(kind: MobKind, goal: TargetGoal) -> u8 {
     match (kind, goal) {
+        (FOX, TargetGoal::OwnerHurtBy) => 3,
+        (FOX, TargetGoal::Nearest(_)) => 4,
+        (LLAMA | TRADER_LLAMA, TargetGoal::Nearest(_)) => 2,
         (MobKind::Cat | OCELOT, TargetGoal::Nearest(_)) => 1,
         (
             MobKind::Zombie | MobKind::ZombieVillager | HUSK | MobKind::Drowned,
@@ -1457,7 +1569,8 @@ pub(crate) const fn reduced_tick_delay(ticks: u32) -> u32 {
 /// `NearestAttackableTargetGoal`'s constructor argument.
 pub(crate) const fn target_goal_interval(kind: MobKind, goal: TargetGoal) -> u32 {
     match (kind, goal) {
-        // IronGolem.registerGoals:79 passes 5.
+        (FOX, TargetGoal::Nearest(TargetClass::FoxFish)) => 20,
+        (LLAMA | TRADER_LLAMA, TargetGoal::Nearest(TargetClass::Wolf)) => 16, // IronGolem.registerGoals:79 passes 5.
         (MobKind::IronGolem, TargetGoal::Nearest(TargetClass::Hostile)) => 5,
         (MobKind::Witch, TargetGoal::WitchHealRaiders) => 500,
         (POLAR_BEAR, TargetGoal::PolarBearAttackPlayers) => 20,
@@ -1492,6 +1605,10 @@ pub(crate) const fn target_goal_flags(kind: MobKind, goal: TargetGoal) -> u8 {
 /// in registration order, and the incumbent keeps TARGET while it is valid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetClass {
+    FoxFish,
+    FoxLand,
+    Illager,
+    ZombieFamily,
     WolfPrey,
     AbstractSkeleton,
     Rabbit,
@@ -1697,6 +1814,21 @@ impl TargetGoal {
             Nearest(AbstractSkeleton).register(MobKind::Wolf),
             WOLF_RESET_ANGER,
         ]);
+        const LLAMA_TABLE: [GoalDefinition<TargetGoal>; 2] =
+            TargetGoal::with_slots([HurtBy.register(LLAMA), Nearest(Wolf).register(LLAMA)]);
+        const TRADER_LLAMA_TABLE: [GoalDefinition<TargetGoal>; 5] = TargetGoal::with_slots([
+            OwnerHurtBy.register(TRADER_LLAMA),
+            Nearest(ZombieFamily).register(TRADER_LLAMA),
+            Nearest(Illager).register(TRADER_LLAMA),
+            HurtBy.register(TRADER_LLAMA),
+            Nearest(Wolf).register(TRADER_LLAMA),
+        ]);
+        const FOX_TABLE: [GoalDefinition<TargetGoal>; 4] = TargetGoal::with_slots([
+            OwnerHurtBy.register(FOX),
+            Nearest(FoxLand).register(FOX),
+            Nearest(BabyTurtle).register(FOX),
+            Nearest(FoxFish).register(FOX),
+        ]);
         const BEE_TABLE: [GoalDefinition<TargetGoal>; 3] =
             TargetGoal::with_slots([BEE_HURT, BEE_PLAYER, BEE_RESET_ANGER]);
         const POLAR_BEAR_TABLE: [GoalDefinition<TargetGoal>; 5] = TargetGoal::with_slots([
@@ -1736,6 +1868,10 @@ impl TargetGoal {
             MobKind::MagmaCube => &MAGMA_CUBE_TABLE,
             MobKind::Witch => &WITCH_TABLE,
             MobKind::Wolf => &WOLF_TABLE,
+            ZOMBIE_HORSE => &[],
+            LLAMA => &LLAMA_TABLE,
+            TRADER_LLAMA => &TRADER_LLAMA_TABLE,
+            FOX => &FOX_TABLE,
             BEE => &BEE_TABLE,
             POLAR_BEAR => &POLAR_BEAR_TABLE,
             RABBIT => &RABBIT_TABLE,
@@ -1748,6 +1884,7 @@ impl TargetGoal {
     }
 }
 
+pub const MAX_REGISTERED_GOALS: usize = 32;
 pub const MAX_RUNNING_GOALS: usize = 14;
 pub type GoalSelector = RegisteredGoals<MAX_RUNNING_GOALS>;
 /// Holds one TARGET-flagged goal plus optional flagless target goals (e.g. universal anger reset).
@@ -2069,18 +2206,104 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::CubeMobRandomDirection,
             MobGoal::CubeMobKeepOnJumping,
         ],
+        HORSE | DONKEY | MULE => &[
+            MobGoal::RunWild,
+            MobGoal::Breed,
+            MobGoal::FollowParent,
+            MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+            MobGoal::RandomStand,
+            MobGoal::Float,
+            MobGoal::Panic,
+            MobGoal::TemptFood,
+        ],
+        SKELETON_HORSE => &[
+            MobGoal::SkeletonTrap,
+            MobGoal::RunWild,
+            MobGoal::Breed,
+            MobGoal::FollowParent,
+            MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+            MobGoal::RandomStand,
+        ],
+        ZOMBIE_HORSE => &[
+            MobGoal::RunWild,
+            MobGoal::Breed,
+            MobGoal::FollowParent,
+            MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+            MobGoal::RandomStand,
+            MobGoal::Float,
+            MobGoal::TemptFood,
+        ],
+        LLAMA => &[
+            MobGoal::Float,
+            MobGoal::RunWild,
+            MobGoal::Caravan,
+            MobGoal::LlamaSpit,
+            MobGoal::Panic,
+            MobGoal::Breed,
+            MobGoal::TemptFood,
+            MobGoal::FollowParent,
+            MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+        ],
+        TRADER_LLAMA => &[
+            MobGoal::TraderPanic,
+            MobGoal::Float,
+            MobGoal::RunWild,
+            MobGoal::Caravan,
+            MobGoal::LlamaSpit,
+            MobGoal::Panic,
+            MobGoal::Breed,
+            MobGoal::TemptFood,
+            MobGoal::FollowParent,
+            MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+        ],
+        BEE => &[
+            MobGoal::MeleeChase,
+            MobGoal::EnterHive,
+            MobGoal::Breed,
+            MobGoal::TemptFood,
+            MobGoal::ValidateHive,
+            MobGoal::ValidateFlower,
+            MobGoal::Pollinate,
+            MobGoal::FollowParent,
+            MobGoal::LocateHive,
+            MobGoal::GoToHive,
+            MobGoal::GoToFlower,
+            MobGoal::GrowCrop,
+            MobGoal::BeeWander,
+            MobGoal::Float,
+        ],
         FOX => &[
             MobGoal::Float,
             MobGoal::ClimbPowderSnow,
+            MobGoal::Faceplant,
             MobGoal::Panic,
             MobGoal::Breed,
             MobGoal::AvoidEntity(AvoidSpecies::Player),
             MobGoal::AvoidEntity(AvoidSpecies::Wolf),
             MobGoal::AvoidEntity(AvoidSpecies::PolarBear),
+            MobGoal::StalkPrey,
+            MobGoal::FoxPounce,
+            MobGoal::FleeSun,
+            MobGoal::MeleeChase,
             MobGoal::FoxSleep,
             MobGoal::FollowParent,
+            MobGoal::FoxVillage,
+            MobGoal::FoxBerries,
+            MobGoal::LeapAtTarget,
             MobGoal::RandomStroll,
+            MobGoal::FoxItems,
             MobGoal::LookAtPlayer,
+            MobGoal::Perch,
         ],
         STRIDER => &[
             MobGoal::Panic,
@@ -2367,7 +2590,7 @@ fn build_mob_goal_definitions(kind: MobKind) -> Vec<GoalDefinition<MobGoal>> {
             goal,
             priority: mob_goal_priority(kind, goal),
             flags: mob_goal_flags(kind, goal),
-            interruptible: true,
+            interruptible: goal != MobGoal::FoxPounce,
         })
         .collect()
 }
@@ -3884,6 +4107,28 @@ mod tests {
             MobGoal::SulfurCubeTempt => "SulfurCubeTempt",
             MobGoal::SulfurCubeSearchForItems => "SulfurCubeSearchForItems",
             MobGoal::ClimbPowderSnow => "ClimbPowderSnow",
+            MobGoal::RunWild => "RunWild",
+            MobGoal::RandomStand => "RandomStand",
+            MobGoal::SkeletonTrap => "SkeletonTrap",
+            MobGoal::Caravan => "Caravan",
+            MobGoal::LlamaSpit => "LlamaSpit",
+            MobGoal::TraderPanic => "TraderPanic",
+            MobGoal::Faceplant => "Faceplant",
+            MobGoal::StalkPrey => "StalkPrey",
+            MobGoal::FoxPounce => "FoxPounce",
+            MobGoal::FoxVillage => "FoxVillage",
+            MobGoal::FoxBerries => "FoxBerries",
+            MobGoal::FoxItems => "FoxItems",
+            MobGoal::Perch => "Perch",
+            MobGoal::EnterHive => "EnterHive",
+            MobGoal::ValidateHive => "ValidateHive",
+            MobGoal::ValidateFlower => "ValidateFlower",
+            MobGoal::Pollinate => "Pollinate",
+            MobGoal::LocateHive => "LocateHive",
+            MobGoal::GoToHive => "GoToHive",
+            MobGoal::GoToFlower => "GoToFlower",
+            MobGoal::GrowCrop => "GrowCrop",
+            MobGoal::BeeWander => "BeeWander",
             MobGoal::FoxSleep => "FoxSleep",
             MobGoal::GoToLava => "GoToLava",
             MobGoal::LookAtStrider => "LookAtStrider",
@@ -3961,6 +4206,28 @@ mod tests {
             MobGoal::SulfurCubeTempt,
             MobGoal::SulfurCubeSearchForItems,
             MobGoal::ClimbPowderSnow,
+            MobGoal::RunWild,
+            MobGoal::RandomStand,
+            MobGoal::SkeletonTrap,
+            MobGoal::Caravan,
+            MobGoal::LlamaSpit,
+            MobGoal::TraderPanic,
+            MobGoal::Faceplant,
+            MobGoal::StalkPrey,
+            MobGoal::FoxPounce,
+            MobGoal::FoxVillage,
+            MobGoal::FoxBerries,
+            MobGoal::FoxItems,
+            MobGoal::Perch,
+            MobGoal::EnterHive,
+            MobGoal::ValidateHive,
+            MobGoal::ValidateFlower,
+            MobGoal::Pollinate,
+            MobGoal::LocateHive,
+            MobGoal::GoToHive,
+            MobGoal::GoToFlower,
+            MobGoal::GrowCrop,
+            MobGoal::BeeWander,
             MobGoal::FoxSleep,
             MobGoal::GoToLava,
             MobGoal::LookAtStrider,
@@ -4022,6 +4289,10 @@ mod tests {
             TargetGoal::Nearest(TargetClass::Axolotl),
             TargetGoal::Nearest(TargetClass::WolfPrey),
             TargetGoal::Nearest(TargetClass::AbstractSkeleton),
+            TargetGoal::Nearest(TargetClass::ZombieFamily),
+            TargetGoal::Nearest(TargetClass::Illager),
+            TargetGoal::Nearest(TargetClass::FoxLand),
+            TargetGoal::Nearest(TargetClass::FoxFish),
             TargetGoal::Nearest(TargetClass::Rabbit),
             TargetGoal::Nearest(TargetClass::Chicken),
             TargetGoal::Nearest(TargetClass::Endermite),
@@ -4070,6 +4341,10 @@ mod tests {
             TargetGoal::Nearest(TargetClass::Axolotl) => "NearestAxolotl",
             TargetGoal::Nearest(TargetClass::WolfPrey) => "NearestWolfPrey",
             TargetGoal::Nearest(TargetClass::AbstractSkeleton) => "NearestAbstractSkeleton",
+            TargetGoal::Nearest(TargetClass::ZombieFamily) => "NearestZombieFamily",
+            TargetGoal::Nearest(TargetClass::Illager) => "NearestIllager",
+            TargetGoal::Nearest(TargetClass::FoxLand) => "NearestFoxLand",
+            TargetGoal::Nearest(TargetClass::FoxFish) => "NearestFoxFish",
             TargetGoal::Nearest(TargetClass::Rabbit) => "NearestRabbit",
             TargetGoal::Nearest(TargetClass::Chicken) => "NearestChicken",
             TargetGoal::Nearest(TargetClass::Endermite) => "NearestEndermite",
@@ -4191,6 +4466,8 @@ mod tests {
             let targeting = kind.is_feline()
                 || kind.is_hostile()
                 || kind.uses_persistent_anger()
+                || kind.is_llama()
+                || kind == FOX
                 || matches!(kind, RABBIT | PANDADATA);
             let rust: BTreeSet<&str> = goals_for_mob(kind)
                 .iter()

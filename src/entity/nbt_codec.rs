@@ -193,12 +193,54 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
     if let Some(strength) = entity.get::<&super::components::LlamaStrength>() {
         tag.insert("Strength", NbtTag::Int(i32::from(strength.0)));
     }
-    if let Some(state) = entity.get::<&super::components::StriderState>()
-        && let Some(saddle) = &state.saddle
+    if let Some(uuid) = entity
+        .get::<&super::components::Leashable>()
+        .and_then(|l| l.holder_uuid)
+    {
+        tag.insert("leash", NbtTag::IntArray(uuid_to_int_array(uuid)));
+    }
+    if let Some(h) = entity.get::<&super::components::EquineState>() {
+        if h.chest {
+            tag.insert("ChestedHorse", NbtTag::Byte(1));
+        }
+        if let Some(delay) = h.despawn_delay {
+            tag.insert("DespawnDelay", NbtTag::Int(delay));
+        }
+        tag.insert("Tame", NbtTag::Byte(h.tamed as i8));
+        tag.insert("Bred", NbtTag::Byte(h.bred as i8));
+        tag.insert("Temper", NbtTag::Int(h.temper));
+        if let Some(owner) = h.owner {
+            tag.insert("Owner", NbtTag::IntArray(uuid_to_int_array(owner)));
+        }
+        if h.trap || h.trap_time > 0 {
+            tag.insert("SkeletonTrap", NbtTag::Byte(h.trap as i8));
+            tag.insert("SkeletonTrapTime", NbtTag::Int(h.trap_time));
+        }
+    }
+    if let Some(saddle) = entity
+        .get::<&super::components::EquineState>()
+        .and_then(|h| h.saddle.clone())
+        .or_else(|| {
+            entity
+                .get::<&super::components::StriderState>()
+                .and_then(|h| h.saddle.clone())
+        })
     {
         let mut equipment = tag.get_compound("equipment").cloned().unwrap_or_default();
         equipment.insert("saddle", NbtTag::Compound(saddle.to_nbt()));
         tag.insert("equipment", NbtTag::Compound(equipment));
+    }
+    if let Some(b) = entity.get::<&super::components::BeeState>() {
+        for (key, p) in [("hive_pos", b.hive), ("flower_pos", b.flower)] {
+            if let Some(p) = p {
+                tag.insert(key, NbtTag::IntArray(vec![p.x, p.y, p.z]));
+            }
+        }
+        tag.insert("HasNectar", NbtTag::Byte(b.nectar as i8));
+        tag.insert("HasStung", NbtTag::Byte(b.stung as i8));
+        tag.insert("TicksSincePollination", NbtTag::Int(b.ticks));
+        tag.insert("CannotEnterHiveTicks", NbtTag::Int(b.stay_out));
+        tag.insert("CropsGrownSincePollination", NbtTag::Int(b.crops));
     }
     if let Some(fox) = entity.get::<&super::components::FoxState>() {
         tag.insert(
@@ -528,11 +570,11 @@ pub fn entity_from_nbt_at(
     if let Some(nav) = out.get_mut::<&mut MobNavigation>() {
         let has_body = out_has_sulfur_body_hint(tag);
         if has_body {
-            let count = crate::entity::ai::goals_for_mob(mob_kind).len().min(15);
-            nav.removed_goal_slots = if count == 16 {
-                u16::MAX
+            let count = crate::entity::ai::goals_for_mob(mob_kind).len().min(32);
+            nav.removed_goal_slots = if count == 32 {
+                u32::MAX
             } else {
-                (1u16 << count) - 1
+                (1u32 << count) - 1
             };
         }
     }
@@ -686,6 +728,31 @@ pub fn entity_from_nbt_at(
             cat.flags = flags;
         }
     }
+    if let Some(l) = out.get_mut::<&mut super::components::Leashable>()
+        && let Some(NbtTag::IntArray(values)) = tag.get("leash")
+    {
+        l.holder_uuid = uuid_from_int_array(values);
+    }
+    if let Some(h) = out.get_mut::<&mut super::components::EquineState>() {
+        h.chest = tag.get_byte("ChestedHorse") == Some(1);
+        if h.despawn_delay.is_some() {
+            h.despawn_delay = Some(tag.get_int("DespawnDelay").unwrap_or(47999));
+        }
+        h.tamed = tag.get_byte("Tame") == Some(1);
+        h.bred = tag.get_byte("Bred") == Some(1);
+        h.temper = tag.get_int("Temper").unwrap_or_default();
+        if let Some(NbtTag::IntArray(values)) = tag.get("Owner") {
+            h.owner = uuid_from_int_array(values);
+        }
+        h.trap = tag.get_byte("SkeletonTrap") == Some(1);
+        h.trap_time = tag.get_int("SkeletonTrapTime").unwrap_or_default();
+        h.saddle = tag
+            .get_compound("equipment")
+            .and_then(|e| e.get_compound("saddle"))
+            .filter(|v| v.get_string("id") == Some("minecraft:saddle"))
+            .and_then(ItemStack::from_nbt)
+            .filter(|i| !i.is_empty());
+    }
     if let Some(s) = out.get_mut::<&mut super::components::StriderState>() {
         s.saddle = tag
             .get_compound("equipment")
@@ -693,6 +760,21 @@ pub fn entity_from_nbt_at(
             .filter(|v| v.get_string("id") == Some("minecraft:saddle"))
             .and_then(ItemStack::from_nbt)
             .filter(|i| !i.is_empty());
+    }
+    if let Some(b) = out.get_mut::<&mut super::components::BeeState>() {
+        let pos = |key: &str| match tag.get(key) {
+            Some(NbtTag::IntArray(v)) if v.len() == 3 => {
+                Some(crate::core::BlockPos::new(v[0], v[1], v[2]))
+            }
+            _ => None,
+        };
+        b.hive = pos("hive_pos");
+        b.flower = pos("flower_pos");
+        b.nectar = tag.get_byte("HasNectar") == Some(1);
+        b.stung = tag.get_byte("HasStung") == Some(1);
+        b.ticks = tag.get_int("TicksSincePollination").unwrap_or(0);
+        b.stay_out = tag.get_int("CannotEnterHiveTicks").unwrap_or(0);
+        b.crops = tag.get_int("CropsGrownSincePollination").unwrap_or(0);
     }
     if let Some(fox) = out.get_mut::<&mut super::components::FoxState>() {
         fox.snow = tag.get_string("Type") == Some("snow");

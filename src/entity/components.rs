@@ -885,7 +885,7 @@ pub struct MobNavigation {
     /// Doors opened while following a path; closed after the mob passes through.
     pub opened_doors: Vec<DoorVisit>,
     /// Bitmask of registration slots dynamically removed on this mob (`removeGoal` / `removeFreeWill`).
-    pub(crate) removed_goal_slots: u16,
+    pub(crate) removed_goal_slots: u32,
     /// Paper `Mob.inactiveTickDisableCounter` for `inactiveMobGoalSelectorThrottleRate`.
     pub(crate) inactive_goal_throttle_counter: u32,
     /// Active single-target steering request `(wanted_pos, speed_multiplier)` driven by `navigation.tick()`.
@@ -1113,7 +1113,70 @@ pub struct Tameable {
 }
 
 #[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct BeeState {
+    pub hive: Option<BlockPos>,
+    pub flower: Option<BlockPos>,
+    pub nectar: bool,
+    pub stung: bool,
+    pub ticks: i32,
+    pub stay_out: i32,
+    pub crops: i32,
+    pub sting_time: u32,
+    pub submerged: u16,
+    pub pollination: u16,
+    pub locate_delay: u16,
+    pub flower_delay: u16,
+    pub travel: u16,
+    pub last_flags: u8,
+    pub wander: Option<BlockPos>,
+    pub rolling: bool,
+}
+impl BeeState {
+    pub fn flags(self) -> u8 {
+        (u8::from(self.nectar) << 3) | (u8::from(self.stung) << 2) | (u8::from(self.rolling) << 1)
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub(crate) struct EquineState {
+    pub chest: bool,
+    pub despawn_delay: Option<i32>,
+    pub caravan: Option<EntityId>,
+    pub caravan_ticks: u16,
+    pub spit_ticks: u8,
+    pub defended_at: Option<u64>,
+    pub tamed: bool,
+    pub owner: Option<Uuid>,
+    pub bred: bool,
+    pub temper: i32,
+    pub saddle: Option<ItemStack>,
+    pub trap: bool,
+    pub trap_time: i32,
+    pub standing: u8,
+    pub next_stand: i32,
+    pub last_flags: u8,
+    pub input: u8,
+    pub jump: f32,
+}
+impl EquineState {
+    pub fn flags(&self) -> u8 {
+        (u8::from(self.tamed) << 1)
+            | (u8::from(self.bred) << 3)
+            | (u8::from(self.standing > 0) << 5)
+    }
+}
+#[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct FoxState {
+    pub defended_at: Option<u64>,
+    pub crouch: u8,
+    pub faceplant: u8,
+    pub perch: u16,
+    pub food_ticks: u16,
+    pub search_delay: u16,
+    pub wait: u8,
+    pub berries: Option<BlockPos>,
+    pub item: Option<EntityId>,
+    pub village: Option<BlockPos>,
     pub snow: bool,
     pub trusted: [Option<Uuid>; 2],
     pub love_cause: Option<Uuid>,
@@ -1284,6 +1347,7 @@ pub(crate) struct LlamaStrength(pub u8);
 /// Layer 2 lead attachment state mounted on leashable mobs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Leashable {
+    pub holder_uuid: Option<Uuid>,
     pub leashed_to: Option<EntityId>,
 }
 
@@ -1437,6 +1501,14 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
             | super::ai::OCELOT
             | super::ai::STRIDER
             | super::ai::FOX
+            | super::ai::HORSE
+            | super::ai::DONKEY
+            | super::ai::MULE
+            | super::ai::ZOMBIE_HORSE
+            | super::ai::SKELETON_HORSE
+            | super::ai::LLAMA
+            | super::ai::TRADER_LLAMA
+            | super::ai::BEE
             | super::ai::RABBIT
             | super::ai::POLAR_BEAR
             | super::ai::PANDADATA
@@ -1473,6 +1545,14 @@ pub const fn mob_has_leashable(kind: MobKind) -> bool {
             | super::ai::OCELOT
             | super::ai::STRIDER
             | super::ai::FOX
+            | super::ai::HORSE
+            | super::ai::DONKEY
+            | super::ai::MULE
+            | super::ai::ZOMBIE_HORSE
+            | super::ai::SKELETON_HORSE
+            | super::ai::LLAMA
+            | super::ai::TRADER_LLAMA
+            | super::ai::BEE
             | MobKind::IronGolem
     )
 }
@@ -1480,7 +1560,8 @@ pub const fn mob_has_leashable(kind: MobKind) -> bool {
 /// Whether `kind` mounts [`HandEquipment`] by default.
 #[inline]
 pub const fn mob_has_default_hand_equipment(kind: MobKind) -> bool {
-    kind.is_abstract_skeleton() || matches!(kind, MobKind::Illusioner | MobKind::Witch)
+    kind.is_abstract_skeleton()
+        || matches!(kind, super::ai::FOX | MobKind::Illusioner | MobKind::Witch)
 }
 
 /// Whether `kind` mounts [`SkeletonRangedState`].
@@ -1564,6 +1645,16 @@ pub fn build_mob_entity(
         "minecraft:llama" | "minecraft:trader_llama"
     ) {
         builder.add(LlamaStrength(1));
+    }
+    if mob_kind == super::ai::BEE {
+        builder.add(BeeState::default());
+    }
+    if mob_kind.is_equine() {
+        builder.add(EquineState {
+            next_stand: -120,
+            despawn_delay: (mob_kind == super::ai::TRADER_LLAMA).then_some(47999),
+            ..Default::default()
+        });
     }
     if mob_kind == super::ai::FOX {
         builder.add(FoxState::default());
@@ -1771,12 +1862,12 @@ pub(crate) fn release_sulfur_cube_from_bucket(
     }
     if let Some(nav) = builder.get_mut::<&mut MobNavigation>() {
         let has_body = stack.components().sulfur_cube_content.is_some();
-        let count = super::ai::goals_for_mob(kind).len().min(16);
+        let count = super::ai::goals_for_mob(kind).len().min(32);
         nav.removed_goal_slots = if has_body && count > 0 {
-            if count == 16 {
-                u16::MAX
+            if count == 32 {
+                u32::MAX
             } else {
-                (1u16 << count) - 1
+                (1u32 << count) - 1
             }
         } else {
             0

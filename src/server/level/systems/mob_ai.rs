@@ -262,6 +262,10 @@ pub(in crate::server::level) struct Perception {
     foxes: MobGrid,
     monsters: MobGrid,
     skeletons: MobGrid,
+    zombie_prey: MobGrid,
+    illagers: MobGrid,
+    fox_land: MobGrid,
+    fox_fish: MobGrid,
     wolf_prey: MobGrid,
     farm_animals: MobGrid,
     pub villagers_grid: MobGrid,
@@ -315,6 +319,10 @@ impl Perception {
         let mut foxes = MobGrid::new();
         let mut monsters = MobGrid::new();
         let mut skeletons = MobGrid::new();
+        let mut zombie_prey = MobGrid::new();
+        let mut illagers = MobGrid::new();
+        let mut fox_land = MobGrid::new();
+        let mut fox_fish = MobGrid::new();
         let mut wolf_prey = MobGrid::new();
         let mut turtles = MobGrid::new();
         let mut farm_animals: MobGrid = HashMap::new();
@@ -352,6 +360,42 @@ impl Perception {
                 }
             }
             if !living.dead {
+                if matches!(
+                    core.mob_kind.entity_type_name(),
+                    "minecraft:cod" | "minecraft:salmon" | "minecraft:tropical_fish"
+                ) {
+                    fox_fish
+                        .entry(spatial_cell(tf.position))
+                        .or_default()
+                        .push((seq, handle));
+                }
+                if matches!(
+                    core.mob_kind.entity_type_name(),
+                    "minecraft:chicken" | "minecraft:rabbit"
+                ) {
+                    fox_land
+                        .entry(spatial_cell(tf.position))
+                        .or_default()
+                        .push((seq, handle));
+                }
+                if matches!(
+                    core.mob_kind.entity_type_name(),
+                    "minecraft:evoker"
+                        | "minecraft:pillager"
+                        | "minecraft:vindicator"
+                        | "minecraft:illusioner"
+                ) {
+                    illagers
+                        .entry(spatial_cell(tf.position))
+                        .or_default()
+                        .push((seq, handle));
+                }
+                if core.mob_kind.is_zombie_family() && core.mob_kind != MobKind::ZombifiedPiglin {
+                    zombie_prey
+                        .entry(spatial_cell(tf.position))
+                        .or_default()
+                        .push((seq, handle));
+                }
                 if matches!(
                     core.mob_kind.entity_type_name(),
                     "minecraft:sheep" | "minecraft:rabbit" | "minecraft:fox"
@@ -522,6 +566,10 @@ impl Perception {
             foxes,
             monsters,
             skeletons,
+            zombie_prey,
+            illagers,
+            fox_land,
+            fox_fish,
             wolf_prey,
             farm_animals,
             villagers_grid,
@@ -691,6 +739,10 @@ impl Perception {
             TargetClass::Fox => &self.foxes,
             TargetClass::Wolf => &self.wolves,
             TargetClass::AbstractSkeleton => &self.skeletons,
+            TargetClass::ZombieFamily => &self.zombie_prey,
+            TargetClass::Illager => &self.illagers,
+            TargetClass::FoxLand => &self.fox_land,
+            TargetClass::FoxFish => &self.fox_fish,
             TargetClass::WolfPrey => &self.wolf_prey,
             TargetClass::Chicken => &self.farm_animals,
             TargetClass::BabyTurtle => &self.turtles,

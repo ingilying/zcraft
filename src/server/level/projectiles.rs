@@ -653,6 +653,11 @@ impl ServerLevel {
                 self.wind_burst(&dim, position).await;
             }
             ProjectileKind::FishingBobber | ProjectileKind::EnderEye => {}
+            ProjectileKind::LlamaSpit => {
+                if let Some(target) = target {
+                    self.hurt(target, data.shooter_id, crate::api::DamageKind::Generic, 1.);
+                }
+            }
             ProjectileKind::Snowball | ProjectileKind::Egg => {
                 if let Some(target) = target {
                     self.hurt(

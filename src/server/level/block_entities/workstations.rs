@@ -753,10 +753,11 @@ impl ServerLevel {
         (dropped, offhand_changed)
     }
 
-    /// Ticks active brewing stands across loaded chunks (every tick) and beacons (every 80 ticks).
+    /// Ticks occupied hives and active brewing stands across loaded chunks (every tick) and beacons (every 80 ticks).
     pub(in crate::server::level) async fn tick_workstations(&mut self) {
         let dims: Vec<String> = self.dimensions.keys().cloned().collect();
         let do_beacon = self.current_tick.is_multiple_of(80);
+        let mut hives = Vec::new();
         let mut completed_brews: Vec<(String, BlockPos, BlockEntity)> = Vec::new();
         let mut beacon_pulses: Vec<(String, BlockPos, Option<i32>, Option<i32>)> = Vec::new();
 
@@ -773,6 +774,9 @@ impl ServerLevel {
                 );
                 for (&bpos, be) in guard.block_entities() {
                     match be {
+                        BlockEntity::Beehive { bees } if !bees.is_empty() => {
+                            hives.push((dim.clone(), bpos));
+                        }
                         BlockEntity::BrewingStand {
                             brew_time,
                             fuel,
@@ -813,6 +817,9 @@ impl ServerLevel {
             }
         }
 
+        for (dim, pos) in hives {
+            self.tick_hive(&dim, pos).await;
+        }
         for (dim, bpos, be) in completed_brews {
             self.write_block_entity(&dim, bpos, be).await;
         }

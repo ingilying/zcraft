@@ -6,6 +6,7 @@ use crate::core::{Aabb, Vec3};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectileKind {
     Arrow,
+    LlamaSpit,
     Snowball,
     Egg,
     EnderPearl,
@@ -22,6 +23,7 @@ impl ProjectileKind {
     pub fn entity_type_name(self) -> &'static str {
         match self {
             Self::Arrow => "minecraft:arrow",
+            Self::LlamaSpit => "minecraft:llama_spit",
             Self::Snowball => "minecraft:snowball",
             Self::Egg => "minecraft:egg",
             Self::EnderPearl => "minecraft:ender_pearl",
@@ -50,7 +52,7 @@ impl ProjectileKind {
     pub(crate) fn flight(self, velocity: Vec3, water: bool) -> (Vec3, Vec3) {
         let scale = |k: f64| Vec3::new(velocity.x * k, velocity.y * k, velocity.z * k);
         match self {
-            Self::Arrow | Self::Trident => {
+            Self::Arrow | Self::Trident | Self::LlamaSpit => {
                 let drag = if water && self == Self::Arrow {
                     0.6
                 } else {
@@ -90,6 +92,7 @@ impl ProjectileKind {
 
     pub fn gravity(self) -> f64 {
         match self {
+            Self::LlamaSpit => 0.06,
             Self::Arrow | Self::Trident => 0.05,
             Self::Snowball | Self::Egg | Self::EnderPearl | Self::FishingBobber => 0.03,
             Self::SplashPotion => 0.05,

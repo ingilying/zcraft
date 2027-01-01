@@ -303,7 +303,7 @@ impl ServerLevel {
         let sneaking = flags & 0x20 != 0;
         let sprinting = flags & 0x40 != 0;
         if sneaking && player.riding_vehicle_id.is_some() {
-            self.dismount_vehicle(entity_id);
+            self.dismount_entity(entity_id);
         }
         let Some(player) = self.entities.player_mut(entity_id) else {
             return;
@@ -316,6 +316,13 @@ impl ServerLevel {
         }
         if changed && let Some(entries) = self.player_pose_entries(entity_id) {
             self.broadcast_player_metadata(entity_id, &entries);
+        }
+        if let Some(id) = vehicle_id
+            && let Some(h) = self
+                .entities
+                .query_one_mut::<&mut crate::entity::components::EquineState>(id)
+        {
+            h.input = flags;
         }
         if let Some(vehicle_id) = vehicle_id
             && let Some(v) = self.entities.query_one_mut::<&mut VehicleData>(vehicle_id)
@@ -386,6 +393,19 @@ impl ServerLevel {
                 }
                 _ => {}
             }
+        }
+        if let Some(scale) = horse_jump
+            && let Some(id) = self
+                .entities
+                .player(entity_id)
+                .and_then(|p| p.riding_vehicle_id)
+            && let Some(h) = self
+                .entities
+                .query_one_mut::<&mut crate::entity::components::EquineState>(id)
+            && h.tamed
+            && h.saddle.is_some()
+        {
+            h.jump = scale;
         }
         if let Some(scale) = horse_jump
             && let Some(vehicle_id) = self
@@ -1418,6 +1438,153 @@ impl ServerLevel {
     }
 
     // Return false to let shared lead and animal feeding handlers consume the interaction.
+    fn interact_equine(
+        &mut self,
+        player: EntityId,
+        id: EntityId,
+        kind: crate::entity::MobKind,
+        hand: i32,
+        held: Option<(usize, u32)>,
+    ) -> bool {
+        use crate::entity::{
+            ai::{SKELETON_HORSE, ZOMBIE_HORSE},
+            components::EquineState,
+        };
+        if !matches!(hand, 0 | 1) || !self.can_act(player) || !self.in_interaction_range(player, id)
+        {
+            return true;
+        }
+        let item = held
+            .and_then(|(_, i)| crate::core::GameRegistries::global().items.get_key_by_id(i))
+            .map(ToString::to_string);
+        let name = item.as_deref().unwrap_or_default();
+        if name == "minecraft:lead" {
+            return false;
+        }
+        let llama = kind.is_llama();
+        let Some((tamed, saddled)) = self
+            .entities
+            .get_comp::<EquineState>(id)
+            .map(|h| (h.tamed, h.saddle.is_some()))
+        else {
+            return true;
+        };
+        if kind == SKELETON_HORSE && !tamed {
+            return true;
+        }
+        let food = match name {
+            "minecraft:red_mushroom" if kind == ZOMBIE_HORSE => Some((3., 0, 3, false)),
+            _ if matches!(kind, ZOMBIE_HORSE | SKELETON_HORSE) => None,
+            "minecraft:wheat" if llama => Some((2., 10, 3, false)),
+            "minecraft:hay_block" if llama => Some((10., 90, 6, true)),
+            _ if llama => None,
+            "minecraft:wheat" => Some((2., 20, 3, false)),
+            "minecraft:sugar" => Some((1., 30, 3, false)),
+            "minecraft:hay_block" => Some((20., 180, 0, false)),
+            "minecraft:apple" | "minecraft:carrot" => Some((3., 60, 3, false)),
+            "minecraft:golden_carrot" => Some((4., 60, 5, true)),
+            "minecraft:golden_apple" | "minecraft:enchanted_golden_apple" => {
+                Some((10., 240, 10, true))
+            }
+            _ => None,
+        };
+        if let (Some((heal, seconds, temper, breed)), Some((slot, _))) = (food, held) {
+            let mut used = false;
+            if let Some((l, a, h)) = self.entities.query_one_mut::<(
+                &mut crate::entity::LivingStats,
+                &mut Ageable,
+                &mut EquineState,
+            )>(id)
+            {
+                if l.health < l.max_health {
+                    l.health = (l.health + heal).min(l.max_health);
+                    used = true;
+                }
+                if seconds > 0 && a.age_ticks < 0 && !a.age_locked {
+                    a.age_ticks = (a.age_ticks + seconds * 20).min(0);
+                    a.is_baby = a.age_ticks < 0;
+                    used = true;
+                } else if breed && tamed && a.age_ticks == 0 && a.love_ticks == 0 {
+                    a.love_ticks = 600;
+                    used = true;
+                }
+                let max = if llama { 30 } else { 100 };
+                if temper > 0 && (used || !tamed) && h.temper < max {
+                    h.temper = (h.temper + temper).min(max);
+                    used = true;
+                }
+            }
+            if used {
+                self.consume_held_item(player, slot);
+            }
+            return true;
+        }
+        if self.mob_is_baby(id) != Some(false) {
+            return true;
+        }
+        if tamed
+            && (llama || matches!(kind, crate::entity::ai::DONKEY | crate::entity::ai::MULE))
+            && name == "minecraft:chest"
+            && let Some((slot, _)) = held
+            && let Some(h) = self.entities.query_one_mut::<&mut EquineState>(id)
+            && !h.chest
+        {
+            h.chest = true;
+            self.consume_held_item(player, slot);
+            if let Ok(body) = crate::protocol::entity_data::encode_set_entity_data(
+                id,
+                &[(19, EntityDataValue::Boolean(true))],
+            ) {
+                self.broadcast_to_observers(
+                    &self.entity_dimension(id),
+                    id,
+                    false,
+                    OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
+                );
+            }
+            return true;
+        }
+        if kind == crate::entity::ai::TRADER_LLAMA
+            && self
+                .entities
+                .get_comp::<Leashable>(id)
+                .and_then(|l| l.leashed_to)
+                .and_then(|holder| self.mob_kind(holder))
+                .is_some_and(|m| m.entity_type_name() == "minecraft:wandering_trader")
+        {
+            return true;
+        }
+        if !llama
+            && tamed
+            && !saddled
+            && name == "minecraft:saddle"
+            && let Some((slot, _)) = held
+        {
+            let mut stack = self
+                .with_player(player, |p| p.inventory.get(slot).clone())
+                .unwrap();
+            stack.count = 1;
+            if let Some(h) = self.entities.query_one_mut::<&mut EquineState>(id) {
+                h.saddle = Some(stack.clone());
+                self.consume_held_item(player, slot);
+                self.broadcast_to_observers(
+                    &self.entity_dimension(id),
+                    id,
+                    false,
+                    OutboundPacket::new(
+                        ids::PLAY_CB_SET_EQUIPMENT,
+                        crate::protocol::entity_data::encode_set_equipment(id, &[(7, stack)]),
+                    ),
+                );
+            }
+        } else if (tamed || held.is_none())
+            && self.with_player(player, |p| !p.sneaking) == Some(true)
+        {
+            self.mount_entity(player, id);
+        }
+        true
+    }
+
     fn interact_pet(
         &mut self,
         player: EntityId,
@@ -1601,6 +1768,12 @@ impl ServerLevel {
             .mob_kind(target_id)
             .is_some_and(crate::entity::components::mob_has_tameable)
             && self.interact_pet(entity_id, target_id, hand, held_info)
+        {
+            return;
+        }
+        if let Some(k) = self.mob_kind(target_id)
+            && k.is_equine()
+            && self.interact_equine(entity_id, target_id, k, hand, held_info)
         {
             return;
         }
@@ -2107,6 +2280,7 @@ impl ServerLevel {
 
         // 1c. Attaching/detaching Lead on a passive or tameable mob.
         if item_name == "minecraft:lead" {
+            let holder_uuid = self.entity_uuid(entity_id);
             let mut consume = false;
             if let Some((core, leash)) = self
                 .entities
@@ -2114,8 +2288,10 @@ impl ServerLevel {
             {
                 if leash.leashed_to == Some(entity_id) {
                     leash.leashed_to = None;
+                    leash.holder_uuid = None;
                 } else {
                     leash.leashed_to = Some(entity_id);
+                    leash.holder_uuid = holder_uuid;
                     core.persistence_required = true;
                     consume = true;
                 }
@@ -2125,6 +2301,7 @@ impl ServerLevel {
                     target_id,
                     Leashable {
                         leashed_to: Some(entity_id),
+                        holder_uuid,
                     },
                 );
                 consume = true;
@@ -2317,7 +2494,12 @@ impl ServerLevel {
         // 3. Feeding / breeding passive animals (marks persistent + spawns baby if partner in love)
         let axolotl_food = mob_kind.entity_type_name() == "minecraft:axolotl"
             && item_name == "minecraft:tropical_fish_bucket";
-        if mob_kind == crate::entity::ai::FOX && mob_kind.tempt_item_names().contains(&item_name) {
+        let bee_food = mob_kind == crate::entity::ai::BEE
+            && crate::core::TagRegistry::global().has_item_tag("minecraft:bee_food", item_name);
+        if bee_food
+            || (mob_kind == crate::entity::ai::FOX
+                && mob_kind.tempt_item_names().contains(&item_name))
+        {
             if !matches!(hand, 0 | 1)
                 || !self.can_act(entity_id)
                 || !self.in_interaction_range(entity_id, target_id)
@@ -2334,12 +2516,15 @@ impl ServerLevel {
                 return;
             }
         }
-        if !is_baby && (axolotl_food || mob_kind.tempt_item_names().contains(&item_name)) {
+        if !is_baby
+            && (bee_food || axolotl_food || mob_kind.tempt_item_names().contains(&item_name))
+        {
             let breed_goal = matches!(
                 mob_kind,
                 MobKind::Cow
                     | crate::entity::ai::MOOSHROOM
                     | crate::entity::ai::FOX
+                    | crate::entity::ai::BEE
                     | crate::entity::ai::STRIDER
                     | crate::entity::ai::OCELOT
                     | MobKind::Cat
