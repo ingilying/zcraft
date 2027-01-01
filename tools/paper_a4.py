@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -24,6 +24,10 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
     console.command("fill 0 79 -16 47 79 31 dirt")
     if parrot:
         return parrot_scene(console)
+    if bees:
+        return bee_scene(console)
+    if equines:
+        return equine_scene(console)
     if fox:
         return fox_scene(console)
     if strider:
@@ -563,6 +567,54 @@ def parrot_scene(console):
                    "owner": "[I; 1, 2, 3, 4]" in console.command(pet + "Owner"),
                    "sitting": "entity data: 1b" in console.command(pet + "Sitting")})
     return frames
+
+
+def bee_scene(console):
+    console.command("time set noon", "weather clear",
+                    "setblock 8 80 8 beehive[facing=south]",
+                    'summon bee 8.5 80 9.5 {HasNectar:1b,hive_pos:[I;8,80,8],Tags:["return"]}',
+                    "fill 10 79 7 12 81 9 glass hollow",
+                    "setblock 10 80 8 beehive[facing=east]",
+                    'summon bee 11.5 80 8.5 {HasNectar:1b,hive_pos:[I;10,80,8],CannotEnterHiveTicks:200,Tags:["wait"]}',
+                    'summon bee 30.5 80 8.5 {InLove:600,Tags:["parent"]}',
+                    'summon bee 31.5 80 8.5 {InLove:600,Tags:["parent"]}')
+    console.step(100)
+
+    def data(query):
+        return re.search(r"entity data: (.+)", console.command("data get entity " + query)).group(1).strip()
+
+    return [{"entered": "[Server] IN" in console.command("execute unless entity @e[tag=return] run say IN"),
+             "waiting": int(data("@e[tag=wait,limit=1] CannotEnterHiveTicks")),
+             "nectar": data("@e[tag=wait,limit=1] HasNectar") == "1b",
+             "child": int(data("@e[type=bee,tag=!parent,tag=!wait,tag=!return,limit=1] Age")) < 0}]
+
+
+def equine_scene(console):
+    console.command(
+        'summon horse 4.5 80 4.5 {Tame:1b,Temper:65,InLove:600}',
+        'summon donkey 6.5 80 4.5 {Tame:1b,InLove:600}',
+        'summon llama 28.5 80 4.5 {Tame:1b,InLove:600,Tags:["parent"]}',
+        'summon llama 30.5 80 4.5 {Tame:1b,InLove:600,Tags:["parent"]}',
+        'summon trader_llama 22.5 80 20.5 {Tame:1b,Temper:18}',
+        'summon zombie_horse 38.5 80 4.5 {Tame:1b,Temper:25}',
+        'summon skeleton_horse 40.5 80 4.5 {SkeletonTrap:1b,SkeletonTrapTime:123}',
+        'summon rabbit 3.5 80 23.5 {InLove:600,Tags:["parent"]}',
+        'summon rabbit 5.5 80 23.5 {InLove:600,Tags:["parent"]}',
+        'summon polar_bear 36.5 80 23.5',
+        'summon fox 37.5 80 23.5 {NoAI:1b}')
+
+    def field(kind, key):
+        out = console.command(f"data get entity @e[type={kind},limit=1] {key}")
+        return re.search(r"entity data: (.+)", out).group(1).strip()
+
+    console.step(100)
+    frame = {kind: int(field(kind, "Temper")) for kind in ("horse", "trader_llama", "zombie_horse")}
+    for kind in ("rabbit", "llama", "mule"):
+        frame[kind] = int(field(kind + ",tag=!parent", "Age")) < 0
+    frame["donkey"] = int(field("donkey", "Age")) > 0
+    frame["skeleton_horse"] = int(field("skeleton_horse", "SkeletonTrapTime"))
+    frame["polar_bear"] = "[Server] DEAD" in console.command("execute unless entity @e[type=fox] run say DEAD")
+    return [frame]
 
 
 def fox_scene(console):
@@ -1175,4 +1227,6 @@ if __name__ == "__main__":
                 "--panda" in sys.argv[2:],
                 "--strider" in sys.argv[2:],
                 "--fox" in sys.argv[2:],
+                "--equines" in sys.argv[2:],
+                "--bees" in sys.argv[2:],
             ), indent=2))

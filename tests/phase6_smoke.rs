@@ -16018,3 +16018,1166 @@ async fn a6_fox_movement() {
         assert!(level.mob_is_goal_running(id, goal), "{goal:?}");
     }
 }
+
+fn a6_kind(name: &str) -> MobKind {
+    MobKind::by_name(name).unwrap()
+}
+
+#[tokio::test]
+async fn a6_equines_matches_dedicated_paper() {
+    use zcraft::nbt::NbtTag;
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a6_equines.json"), &["--equines"]);
+    let (mut level, _rx) = a4_scene().await;
+    let mut ids = std::collections::HashMap::new();
+    for (kind, x, z, temper, love) in [
+        ("horse", 4.5, 4.5, 65, true),
+        ("donkey", 6.5, 4.5, 0, true),
+        ("llama", 28.5, 4.5, 0, true),
+        ("llama", 30.5, 4.5, 0, true),
+        ("trader_llama", 22.5, 20.5, 18, false),
+        ("zombie_horse", 38.5, 4.5, 25, false),
+        ("skeleton_horse", 40.5, 4.5, 0, false),
+        ("rabbit", 3.5, 23.5, 0, true),
+        ("rabbit", 5.5, 23.5, 0, true),
+        ("polar_bear", 36.5, 23.5, 0, false),
+        ("fox", 37.5, 23.5, 0, false),
+    ] {
+        let id = level
+            .spawn_mob(a6_kind(kind), Vec3::new(x, 80., z))
+            .unwrap();
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        if kind == "skeleton_horse" {
+            tag.insert("SkeletonTrap", NbtTag::Byte(1));
+            tag.insert("SkeletonTrapTime", NbtTag::Int(123));
+        } else if !matches!(kind, "fox" | "rabbit" | "polar_bear") {
+            tag.insert("Tame", NbtTag::Byte(1));
+            tag.insert("Temper", NbtTag::Int(temper));
+        }
+        if love {
+            tag.insert("InLove", NbtTag::Int(600));
+        }
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+        if kind == "fox" {
+            level.set_mob_no_ai(id, true);
+        }
+        ids.insert(kind, id);
+    }
+    for _ in 0..100 {
+        level.tick().await;
+    }
+    let mut actual = serde_json::json!({});
+    for k in ["horse", "trader_llama", "zombie_horse", "skeleton_horse"] {
+        actual[k] = level
+            .entity_to_nbt(ids[k])
+            .unwrap()
+            .get_int(if k == "skeleton_horse" {
+                "SkeletonTrapTime"
+            } else {
+                "Temper"
+            })
+            .unwrap()
+            .into();
+    }
+    for k in ["mule", "rabbit", "llama"] {
+        actual[k] = level
+            .find_mobs_by_kind(a6_kind(k))
+            .iter()
+            .any(|&id| level.mob_is_baby(id) == Some(true))
+            .into();
+    }
+    actual["donkey"] = (level
+        .entity_to_nbt(ids["donkey"])
+        .unwrap()
+        .get_int("Age")
+        .unwrap()
+        > 0)
+    .into();
+    actual["polar_bear"] = level
+        .entity_health(ids["fox"])
+        .is_none_or(|h| h <= 0.)
+        .into();
+    assert_eq!(actual, frames[0]);
+}
+
+#[tokio::test]
+async fn a6_equine_taming_riding_and_trap() {
+    use zcraft::nbt::NbtTag;
+    let (mut level, h, _rx) = a4_scene_handle().await;
+    let pos = Vec3::new(13., 80., 9.);
+    let id = level.spawn_mob(a6_kind("horse"), pos).unwrap();
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    tag.insert("Temper", NbtTag::Int(99));
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    let interact = || {
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: id,
+            hand: 0,
+        })
+    };
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:wheat", 1).unwrap())
+        })
+        .unwrap();
+    interact();
+    level.tick().await;
+    assert_eq!(
+        level.entity_to_nbt(id).unwrap().get_int("Temper"),
+        Some(100)
+    );
+    level
+        .with_player_mut(1, |p| p.inventory.set(36, ItemStack::empty()))
+        .unwrap();
+    interact();
+    level.tick().await;
+    tick_until_goal(&mut level, id, MobGoal::RunWild).await;
+    for _ in 0..600 {
+        level.tick().await;
+        if level.entity_to_nbt(id).unwrap().get_byte("Tame") == Some(1) {
+            break;
+        }
+    }
+    let tag = level.entity_to_nbt(id).unwrap();
+    assert_eq!(tag.get_byte("Tame"), Some(1));
+    assert!(tag.get("Owner").is_some());
+    level.dismount_entity(1);
+    level.set_entity_transform(id, pos, None, None, true);
+    level.set_entity_transform(1, Vec3::new(14., 80., 10.), Some(0.), None, true);
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:saddle", 1).unwrap())
+        })
+        .unwrap();
+    interact();
+    level.tick().await;
+    let tag = level.entity_to_nbt(id).unwrap();
+    assert!(
+        tag.get_compound("equipment")
+            .unwrap()
+            .get_compound("saddle")
+            .is_some()
+    );
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    interact();
+    level.tick().await;
+    h.send(LevelAction::PlayerInput {
+        entity_id: 1,
+        flags: 1,
+    });
+    h.send(LevelAction::PlayerCommandState {
+        entity_id: 1,
+        action: 3,
+        data: 90,
+    });
+    for _ in 0..5 {
+        level.tick().await;
+    }
+    let after = level.entity_transform(id).unwrap().position;
+    assert!(after.z > pos.z && after.y > pos.y, "{after:?}");
+    h.send(LevelAction::PlayerInput {
+        entity_id: 1,
+        flags: 32,
+    });
+    level.tick().await;
+    assert_eq!(level.with_player(1, |p| p.riding_vehicle_id), Some(None));
+    let (mut level, _rx) = a4_scene().await;
+    let kind = a6_kind("skeleton_horse");
+    let id = level.spawn_mob(kind, pos).unwrap();
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    tag.insert("SkeletonTrap", NbtTag::Byte(1));
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    assert_eq!(level.find_mobs_by_kind(kind).len(), 1);
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    assert_eq!(level.find_mobs_by_kind(kind).len(), 4);
+    assert_eq!(level.find_mobs_by_kind(MobKind::Skeleton).len(), 4);
+}
+
+#[tokio::test]
+async fn a6_equine_goals() {
+    use zcraft::entity::ai::goals_for_mob;
+    for k in [
+        "horse",
+        "donkey",
+        "mule",
+        "skeleton_horse",
+        "zombie_horse",
+        "llama",
+        "trader_llama",
+    ] {
+        let (mut level, _rx) = a4_scene().await;
+        let kind = a6_kind(k);
+        let pos = Vec3::new(8.5, 80., 8.5);
+        let id = level.spawn_mob(kind, pos).unwrap();
+        let defs = goals_for_mob(kind);
+        let llama = k.ends_with("llama");
+        assert_eq!(
+            defs.iter().filter(|&&g| g == MobGoal::Float).count(),
+            usize::from(k != "skeleton_horse")
+        );
+        assert_eq!(
+            defs.iter().filter(|&&g| g == MobGoal::TemptFood).count(),
+            usize::from(k != "skeleton_horse")
+        );
+        assert_eq!(
+            defs.iter().filter(|&&g| g == MobGoal::Panic).count(),
+            usize::from(!k.ends_with("_horse"))
+        );
+        if k != "skeleton_horse" {
+            level
+                .with_player_mut(1, |p| {
+                    p.inventory.set(
+                        36,
+                        ItemStack::from_name(
+                            if llama {
+                                "minecraft:hay_block"
+                            } else if k == "zombie_horse" {
+                                "minecraft:red_mushroom"
+                            } else {
+                                "minecraft:golden_carrot"
+                            },
+                            1,
+                        )
+                        .unwrap(),
+                    )
+                })
+                .unwrap();
+            tick_until_goal(&mut level, id, MobGoal::TemptFood).await;
+            level
+                .with_player_mut(1, |p| p.inventory.set(36, ItemStack::empty()))
+                .unwrap();
+            level
+                .set_world_block(
+                    pos.block_pos(),
+                    GameRegistries::global()
+                        .block_state_id("minecraft:water")
+                        .unwrap(),
+                )
+                .await;
+            level.set_entity_transform(id, pos, None, None, true);
+            tick_until_goal(&mut level, id, MobGoal::Float).await;
+            level.set_world_block(pos.block_pos(), 0).await;
+        }
+        level.set_entity_transform(id, pos, None, None, true);
+        level.set_mob_no_ai(id, true);
+        let baby = level
+            .spawn_baby_mob(zcraft::world::DIM_OVERWORLD, kind, Vec3::new(4., 80., 8.5))
+            .unwrap();
+        tick_until_goal(&mut level, baby, MobGoal::FollowParent).await;
+        if !k.ends_with("_horse") {
+            assert!(level.hurt(baby, Some(1), DamageKind::Melee, 1.));
+            tick_until_goal(
+                &mut level,
+                baby,
+                if k == "trader_llama" {
+                    MobGoal::TraderPanic
+                } else {
+                    MobGoal::Panic
+                },
+            )
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a6_equine_caravan_and_spit() {
+    let (mut level, h, _rx) = a4_scene_handle().await;
+    let head = level
+        .spawn_mob(a6_kind("llama"), Vec3::new(13., 80., 9.))
+        .unwrap();
+    let tail = level
+        .spawn_mob(a6_kind("trader_llama"), Vec3::new(6., 80., 9.))
+        .unwrap();
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:lead", 1).unwrap())
+        })
+        .unwrap();
+    h.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: head,
+        hand: 0,
+    });
+    tick_until_goal(&mut level, tail, MobGoal::Caravan).await;
+    for _ in 0..15 {
+        level.tick().await;
+    }
+    assert!(level.entity_transform(tail).unwrap().position.x > 6.);
+    level.remove_entity(head);
+    for _ in 0..8 {
+        level.tick().await;
+    }
+    assert!(!level.mob_is_goal_running(tail, MobGoal::Caravan));
+    for (llama, target) in [
+        ("llama", MobKind::Wolf),
+        ("trader_llama", MobKind::Zombie),
+        ("trader_llama", a6_kind("pillager")),
+    ] {
+        let (mut level, _rx) = a4_scene().await;
+        level.day_time = 18000;
+        let id = level
+            .spawn_mob(a6_kind(llama), Vec3::new(8., 80., 8.))
+            .unwrap();
+        let prey = level.spawn_mob(target, Vec3::new(11., 80., 8.)).unwrap();
+        level.set_mob_no_ai(prey, true);
+        let hp = level.entity_health(prey).unwrap();
+        tick_until_target(&mut level, id, prey).await;
+        tick_until_goal(&mut level, id, MobGoal::LlamaSpit).await;
+        for _ in 0..55 {
+            level.tick().await;
+        }
+        assert_eq!(level.entity_health(prey), Some(hp - 1.), "{target:?}");
+    }
+}
+
+#[tokio::test]
+async fn a6_fox_hunting() {
+    for (name, x) in [("chicken", 16.), ("rabbit", 10.), ("cod", 10.)] {
+        let (mut level, _rx) = a4_scene().await;
+        level.day_time = 18000;
+        let id = level.spawn_mob(fox(), Vec3::new(8., 80., 8.)).unwrap();
+        let prey = level
+            .spawn_mob(a6_kind(name), Vec3::new(x, 80., 8.))
+            .unwrap();
+        level.set_mob_no_ai(prey, true);
+        let hp = level.entity_health(prey).unwrap();
+        tick_until_target(&mut level, id, prey).await;
+        let mut stalk = false;
+        let mut pounce = false;
+        let mut melee = false;
+        for _ in 0..180 {
+            level.tick().await;
+            stalk |= level.mob_is_goal_running(id, MobGoal::StalkPrey);
+            pounce |= level.mob_is_goal_running(id, MobGoal::FoxPounce);
+            melee |= level.mob_is_goal_running(id, MobGoal::MeleeChase);
+            if level.entity_health(prey).is_none_or(|h| h < hp) {
+                break;
+            }
+        }
+        assert!(
+            level.entity_health(prey).is_none_or(|h| h < hp),
+            "{name} {stalk} {pounce} {melee} {:?}",
+            level.entity_transform(id)
+        );
+        if name == "chicken" {
+            assert!(stalk && pounce);
+        } else {
+            assert!(melee);
+        }
+    }
+}
+#[tokio::test]
+async fn a6_fox_foraging() {
+    use zcraft::core::BlockStateTable;
+    for item in [true, false] {
+        let (mut level, _rx) = a4_scene().await;
+        level.day_time = 18000;
+        level.level_data.mob_griefing = true;
+        let pos = Vec3::new(8.5, 80., 8.5);
+        let id = level.spawn_mob(fox(), pos).unwrap();
+        assert!(level.remove_mob_goal(id, MobGoal::RandomStroll));
+        assert!(level.remove_mob_goal(id, MobGoal::Perch));
+        let p = BlockPos::new(9, 80, 8);
+        if item {
+            level.spawn_item_entity_in(
+                zcraft::world::DIM_OVERWORLD,
+                ItemStack::from_name("minecraft:apple", 1).unwrap(),
+                pos,
+                0,
+            );
+        } else {
+            let state = GameRegistries::global()
+                .block_state_id("minecraft:sweet_berry_bush")
+                .unwrap();
+            level
+                .set_world_block(
+                    p,
+                    BlockStateTable::global().with_property(state, "age", "3"),
+                )
+                .await;
+        }
+        let mut ran = false;
+        for _ in 0..160 {
+            level.tick().await;
+            ran |= level.mob_is_goal_running(
+                id,
+                if item {
+                    MobGoal::FoxItems
+                } else {
+                    MobGoal::FoxBerries
+                },
+            );
+            let tag = level.entity_to_nbt(id).unwrap();
+            if let Some(zcraft::nbt::NbtTag::Compound(hand)) =
+                tag.get_list("HandItems").and_then(|v| v.first())
+                && matches!(
+                    hand.get_string("id"),
+                    Some("minecraft:apple" | "minecraft:sweet_berries")
+                )
+            {
+                break;
+            }
+        }
+        assert!(ran, "{item}");
+        if !item {
+            assert_eq!(
+                BlockStateTable::global().get_property(level.get_world_block(p).await, "age"),
+                Some("1")
+            );
+        }
+        let tag = level.entity_to_nbt(id).unwrap();
+        let zcraft::nbt::NbtTag::Compound(hand) = &tag.get_list("HandItems").unwrap()[0] else {
+            panic!()
+        };
+        assert_eq!(
+            hand.get_string("id"),
+            Some(if item {
+                "minecraft:apple"
+            } else {
+                "minecraft:sweet_berries"
+            })
+        );
+    }
+}
+
+#[tokio::test]
+async fn a6_bee_matches_dedicated_paper() {
+    use zcraft::core::BlockStateTable;
+    use zcraft::nbt::NbtTag;
+    use zcraft::world::block_entity::BlockEntity;
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a6_bee.json"), &["--bees"]);
+    let (mut level, _rx) = a4_scene().await;
+    level.day_time = 6000;
+    let hive = BlockPos::new(8, 80, 8);
+    let table = BlockStateTable::global();
+    let block = GameRegistries::global()
+        .block_state_id("minecraft:beehive")
+        .unwrap();
+    level
+        .set_world_block(hive, table.with_property(block, "facing", "south"))
+        .await;
+    let kind = a6_kind("bee");
+    let glass = GameRegistries::global()
+        .block_state_id("minecraft:glass")
+        .unwrap();
+    for x in 10..=12 {
+        for y in 79..=81 {
+            for z in 7..=9 {
+                if (x, y, z) != (11, 80, 8) {
+                    level.set_world_block(BlockPos::new(x, y, z), glass).await;
+                }
+            }
+        }
+    }
+    level
+        .set_world_block(
+            BlockPos::new(10, 80, 8),
+            table.with_property(block, "facing", "east"),
+        )
+        .await;
+    let mut bees = Vec::new();
+    for n in 0..4 {
+        let pos = if n == 1 {
+            Vec3::new(11.5, 80., 8.5)
+        } else if n < 2 {
+            Vec3::new(8.5, 80., 9.5)
+        } else {
+            Vec3::new(28.5 + f64::from(n), 80., 8.5)
+        };
+        let id = level.spawn_mob(kind, pos).unwrap();
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        if n < 2 {
+            tag.insert("HasNectar", NbtTag::Byte(1));
+            tag.insert("hive_pos", NbtTag::IntArray(vec![8 + 2 * n, 80, 8]));
+            tag.insert("CannotEnterHiveTicks", NbtTag::Int(n * 200));
+        } else {
+            tag.insert("InLove", NbtTag::Int(600));
+        }
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+        bees.push(id);
+    }
+    for _ in 0..100 {
+        level.tick().await;
+    }
+    let saved = level.entity_to_nbt(bees[1]).unwrap();
+    assert_eq!(level.entity_to_nbt(bees[0]).is_none(), frames[0]["entered"]);
+    assert_eq!(saved.get_byte("HasNectar") == Some(1), frames[0]["nectar"]);
+    let remaining = saved.get_int("CannotEnterHiveTicks").unwrap();
+    assert_eq!(remaining, 100);
+    assert_eq!(remaining, frames[0]["waiting"]);
+    assert_eq!(
+        level
+            .find_mobs_by_kind(kind)
+            .iter()
+            .any(|&id| level.mob_is_baby(id) == Some(true)),
+        frames[0]["child"]
+    );
+    let chunk = level
+        .chunks
+        .get_or_load_chunk(hive.chunk_pos())
+        .await
+        .unwrap();
+    {
+        let mut c = chunk.write().unwrap();
+        let saved = c.block_entity(hive).unwrap().to_nbt(hive);
+        let (_, mut restored) = BlockEntity::from_nbt(&saved).unwrap();
+        let BlockEntity::Beehive { bees } = &mut restored else {
+            panic!()
+        };
+        assert_eq!(bees.len(), 1);
+        assert_eq!(bees[0].get_int("min_ticks_in_hive"), Some(2400));
+        bees[0].insert("min_ticks_in_hive", NbtTag::Int(4));
+        bees[0].insert("ticks_in_hive", NbtTag::Int(4));
+        c.set_block_entity(hive, restored);
+    }
+    let exit = hive.offset(0, 0, 1);
+    level
+        .set_world_block(
+            exit,
+            GameRegistries::global()
+                .block_state_id("minecraft:stone")
+                .unwrap(),
+        )
+        .await;
+    // First attempt on the second tick fails and resets only the exit timer to 2.
+    for _ in 0..2 {
+        level.tick().await;
+    }
+    assert_eq!(level.find_mobs_by_kind(kind).len(), 4);
+    level.set_world_block(exit, 0).await;
+    for _ in 0..3 {
+        level.tick().await;
+        assert_eq!(level.find_mobs_by_kind(kind).len(), 4);
+    }
+    {
+        let c = chunk.read().unwrap();
+        let saved = c.block_entity(hive).unwrap().to_nbt(hive);
+        let (_, BlockEntity::Beehive { bees }) = BlockEntity::from_nbt(&saved).unwrap() else {
+            panic!()
+        };
+        assert_eq!(bees[0].get_int("ticks_in_hive"), Some(9));
+        assert_eq!(bees[0].get_int("zcraft:exit_counter"), None);
+    }
+    level.tick().await;
+    assert_eq!(level.find_mobs_by_kind(kind).len(), 5);
+    assert_eq!(
+        table.get_property(level.get_world_block(hive).await, "honey_level"),
+        Some("1")
+    );
+}
+
+#[tokio::test]
+async fn a6_bee_pollination_and_hive() {
+    let (mut level, _rx) = a4_scene().await;
+    level.day_time = 6000;
+    let flower = BlockPos::new(8, 80, 8);
+    let hive = BlockPos::new(11, 80, 8);
+    let regs = GameRegistries::global();
+    level
+        .set_world_block(flower, regs.block_state_id("minecraft:dandelion").unwrap())
+        .await;
+    level
+        .set_world_block(hive, regs.block_state_id("minecraft:bee_nest").unwrap())
+        .await;
+    let id = level
+        .spawn_mob(a6_kind("bee"), Vec3::new(8.5, 80.6, 8.5))
+        .unwrap();
+    tick_until_goal(&mut level, id, MobGoal::Pollinate).await;
+    let mut nectar = false;
+    let mut home = false;
+    for _ in 0..700 {
+        level.tick().await;
+        let Some(tag) = level.entity_to_nbt(id) else {
+            break;
+        };
+        nectar |= tag.get_byte("HasNectar") == Some(1);
+        home |= level.mob_is_goal_running(id, MobGoal::GoToHive);
+    }
+    assert!(
+        nectar && home && level.entity_to_nbt(id).is_none(),
+        "{nectar} {home} {:?}",
+        level.entity_to_nbt(id)
+    );
+}
+
+#[tokio::test]
+async fn a6_bee_sting() {
+    let (mut level, _rx) = a4_scene().await;
+    level.level_data.difficulty = 2;
+    level
+        .with_player_mut(1, |p| p.game_mode = GameMode::Survival)
+        .unwrap();
+    let id = level
+        .spawn_mob(a6_kind("bee"), Vec3::new(13.5, 81.5, 10.))
+        .unwrap();
+    assert!(level.hurt(id, Some(1), DamageKind::Melee, 1.));
+    for _ in 0..20 {
+        level.tick().await;
+        if level.has_effect(1, "minecraft:poison") {
+            break;
+        }
+    }
+    assert!(level.has_effect(1, "minecraft:poison"));
+    assert_eq!(level.mob_target(id), Some(None));
+    let tag = level.entity_to_nbt(id).unwrap();
+    assert_eq!(tag.get_byte("HasStung"), Some(1));
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    // Keep the bee active in the observed chunks for the full post-sting countdown.
+    level.remove_mob_goal(id, MobGoal::BeeWander);
+    for _ in 0..1230 {
+        level.tick().await;
+        if level.entity_health(id).is_none_or(|h| h <= 0.) {
+            return;
+        }
+    }
+    panic!("stung bee survived");
+}
+
+#[tokio::test]
+async fn a6_fox_and_trader_defense() {
+    use zcraft::nbt::NbtTag;
+    for trader in [false, true] {
+        let (mut level, _rx) = a4_scene().await;
+        level.day_time = 18000;
+        let kind = if trader {
+            a6_kind("trader_llama")
+        } else {
+            fox()
+        };
+        let protected = level
+            .spawn_mob(
+                if trader {
+                    a6_kind("wandering_trader")
+                } else {
+                    MobKind::Cow
+                },
+                Vec3::new(10., 80., 8.),
+            )
+            .unwrap();
+        level.set_mob_no_ai(protected, true);
+        let uuid = level
+            .entity_to_nbt(protected)
+            .unwrap()
+            .get("UUID")
+            .unwrap()
+            .clone();
+        let id = level.spawn_mob(kind, Vec3::new(8., 80., 8.)).unwrap();
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        if trader {
+            tag.insert("leash", uuid);
+        } else {
+            tag.insert("Trusted", NbtTag::List(vec![uuid]));
+        }
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+        let attacker = level
+            .spawn_mob(MobKind::Spider, Vec3::new(12., 80., 8.))
+            .unwrap();
+        level.set_mob_no_ai(attacker, true);
+        assert!(level.hurt(protected, Some(attacker), DamageKind::Melee, 1.));
+        tick_until_target(&mut level, id, attacker).await;
+        tick_until_goal(
+            &mut level,
+            id,
+            if trader {
+                MobGoal::LlamaSpit
+            } else {
+                MobGoal::MeleeChase
+            },
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn a6_equine_lifecycle() {
+    use zcraft::nbt::NbtTag;
+    let (mut level, h, _rx) = a4_scene_handle().await;
+    let pos = Vec3::new(13., 80., 9.);
+    for (kind, key, delay) in [
+        ("trader_llama", "DespawnDelay", 1),
+        ("skeleton_horse", "SkeletonTrapTime", 18000),
+    ] {
+        let id = level.spawn_mob(a6_kind(kind), pos).unwrap();
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        tag.insert(key, NbtTag::Int(delay));
+        tag.insert("PersistenceRequired", NbtTag::Byte(0));
+        tag.insert("SkeletonTrap", NbtTag::Byte(1));
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+        level.tick().await;
+        assert!(level.mob_kind(id).is_none(), "{kind}");
+    }
+    for kind in [
+        "donkey",
+        "mule",
+        "llama",
+        "trader_llama",
+        "zombie_horse",
+        "skeleton_horse",
+    ] {
+        let id = level.spawn_mob(a6_kind(kind), pos).unwrap();
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        tag.insert("Tame", NbtTag::Byte(1));
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+        if !kind.ends_with("_horse") {
+            level
+                .with_player_mut(1, |p| {
+                    p.inventory
+                        .set(36, ItemStack::from_name("minecraft:chest", 1).unwrap())
+                })
+                .unwrap();
+            h.send(LevelAction::PlayerInteract {
+                entity_id: 1,
+                target_id: id,
+                hand: 0,
+            });
+            level.tick().await;
+            let tag = level.entity_to_nbt(id).unwrap();
+            assert_eq!(tag.get_byte("ChestedHorse"), Some(1));
+            level.remove_entity(id);
+            assert!(level.spawn_entity_from_nbt(id, &tag));
+        }
+        level
+            .with_player_mut(1, |p| p.inventory.set(36, ItemStack::empty()))
+            .unwrap();
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: id,
+            hand: 0,
+        });
+        level.tick().await;
+        assert_eq!(
+            level.with_player(1, |p| p.riding_vehicle_id),
+            Some(Some(id))
+        );
+        assert!(level.dismount_entity(1));
+        level.remove_entity(id);
+        level.set_entity_transform(1, Vec3::new(14., 80., 10.), None, None, true);
+    }
+}
+#[tokio::test]
+async fn a6_fox_rest_and_village() {
+    for village in [false, true] {
+        let (mut level, _rx) = a4_scene().await;
+        level.day_time = 18000;
+        let id = level.spawn_mob(fox(), Vec3::new(7., 80., 8.)).unwrap();
+        level.remove_mob_goal(id, MobGoal::RandomStroll);
+        level.remove_mob_goal(id, MobGoal::LookAtPlayer);
+        if village {
+            level.remove_mob_goal(id, MobGoal::Perch);
+            let bed = BlockPos::new(14, 80, 8);
+            level
+                .set_world_block(
+                    bed,
+                    GameRegistries::global()
+                        .block_state_id("minecraft:red_bed")
+                        .unwrap(),
+                )
+                .await;
+            let villager = level
+                .spawn_mob(MobKind::Villager, Vec3::new(34., 80., 8.))
+                .unwrap();
+            level.set_mob_no_ai(villager, true);
+            assert!(level.set_mob_brain_memory(
+                villager,
+                MemoryModuleType::Home,
+                MemoryValue::GlobalPos(GlobalPos::new("minecraft:overworld", bed))
+            ));
+        }
+        let goal = if village {
+            MobGoal::FoxVillage
+        } else {
+            MobGoal::Perch
+        };
+        for _ in 0..1600 {
+            level.tick().await;
+            if level.mob_is_goal_running(id, goal) {
+                break;
+            }
+        }
+        assert!(level.mob_is_goal_running(id, goal), "{goal:?}");
+    }
+}
+#[tokio::test]
+async fn a6_polar_bear_warning_and_alert() {
+    use zcraft::protocol::entity_data::{EntityDataValue, decode_set_entity_data};
+    let (mut level, mut rx) = a4_scene().await;
+    level.day_time = 18000;
+    let pos = Vec3::new(8., 80., 8.);
+    let adult = level.spawn_mob(polar_bear(), pos).unwrap();
+    let baby = level
+        .spawn_baby_mob(
+            zcraft::world::DIM_OVERWORLD,
+            polar_bear(),
+            Vec3::new(9., 80., 9.),
+        )
+        .unwrap();
+    let attacker = level
+        .spawn_mob(MobKind::Spider, Vec3::new(11.5, 80., 8.))
+        .unwrap();
+    level.set_mob_no_ai(attacker, true);
+    assert!(level.hurt(baby, Some(attacker), DamageKind::Melee, 1.));
+    tick_until_target(&mut level, adult, attacker).await;
+    assert_eq!(level.mob_target(baby), Some(None));
+    for _ in 0..40 {
+        level.set_entity_transform(adult, pos, None, None, true);
+        level.tick().await;
+        if drain(&mut rx)
+            .into_iter()
+            .filter(|p| p.id == ids::PLAY_CB_SET_ENTITY_DATA)
+            .filter_map(|p| decode_set_entity_data(&p.body).ok())
+            .any(|(id, entries)| {
+                id == adult && entries.contains(&(18, EntityDataValue::Boolean(true)))
+            })
+        {
+            return;
+        }
+    }
+    panic!("adult did not warn");
+}
+
+#[tokio::test]
+async fn a6_bee_goals() {
+    use zcraft::nbt::NbtTag;
+    let (mut level, _rx) = a4_scene().await;
+    level.day_time = 6000;
+    let pos = Vec3::new(8.5, 80.5, 8.5);
+    let kind = a6_kind("bee");
+    let id = level.spawn_mob(kind, pos).unwrap();
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    for key in ["flower_pos", "hive_pos"] {
+        tag.insert(key, NbtTag::IntArray(vec![10, 80, 8]));
+    }
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    for _ in 0..8 {
+        level.tick().await;
+    }
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    for key in ["flower_pos", "hive_pos"] {
+        assert!(!tag.contains_key(key));
+    }
+    let regs = GameRegistries::global();
+    let p = BlockPos::new(16, 80, 8);
+    level
+        .set_world_block(p, regs.block_state_id("minecraft:poppy").unwrap())
+        .await;
+    tag.insert("flower_pos", NbtTag::IntArray(vec![16, 80, 8]));
+    tag.insert("TicksSincePollination", NbtTag::Int(601));
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    tick_until_goal(&mut level, id, MobGoal::GoToFlower).await;
+    level
+        .with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:dandelion", 1).unwrap())
+        })
+        .unwrap();
+    tick_until_goal(&mut level, id, MobGoal::TemptFood).await;
+    level
+        .with_player_mut(1, |p| p.inventory.set(36, ItemStack::empty()))
+        .unwrap();
+    level.set_world_block(p, 0).await;
+    level.set_entity_transform(id, pos, None, None, true);
+    level.set_mob_no_ai(id, true);
+    let baby = level
+        .spawn_baby_mob(zcraft::world::DIM_OVERWORLD, kind, Vec3::new(4., 80., 8.))
+        .unwrap();
+    tick_until_goal(&mut level, baby, MobGoal::FollowParent).await;
+    level.remove_entity(id);
+    for _ in 0..200 {
+        level.tick().await;
+        if level.mob_is_goal_running(baby, MobGoal::BeeWander) {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(baby, MobGoal::BeeWander));
+    let cell = pos.block_pos();
+    level
+        .set_world_block(cell, regs.block_state_id("minecraft:water").unwrap())
+        .await;
+    level.set_entity_transform(baby, Vec3::new(8.5, 80., 8.5), None, None, true);
+    tick_until_goal(&mut level, baby, MobGoal::Float).await;
+    level.remove_entity(baby);
+    level
+        .set_world_block(cell, regs.block_state_id("minecraft:wheat").unwrap())
+        .await;
+    level
+        .set_world_block(p, regs.block_state_id("minecraft:beehive").unwrap())
+        .await;
+    level.level_data.mob_griefing = true;
+    let id = level.spawn_mob(kind, Vec3::new(8.5, 81.2, 8.5)).unwrap();
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    tag.insert("hive_pos", NbtTag::IntArray(vec![16, 80, 8]));
+    tag.insert("HasNectar", NbtTag::Byte(1));
+    tag.insert("CannotEnterHiveTicks", NbtTag::Int(500));
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    level.remove_mob_goal(id, MobGoal::BeeWander);
+    for _ in 0..300 {
+        level.set_entity_transform(id, Vec3::new(8.5, 81.2, 8.5), None, None, true);
+        level.tick().await;
+        if level
+            .entity_to_nbt(id)
+            .unwrap()
+            .get_int("CropsGrownSincePollination")
+            == Some(1)
+        {
+            return;
+        }
+    }
+    panic!("no crop growth");
+}
+#[tokio::test]
+async fn a6_equine_idle() {
+    let (mut level, _rx) = a4_scene().await;
+    let mut watchers = Vec::new();
+    for (i, k) in [
+        "horse",
+        "donkey",
+        "mule",
+        "skeleton_horse",
+        "zombie_horse",
+        "llama",
+        "trader_llama",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let pos = Vec3::new(10. + (i % 4) as f64 * 2., 80., 7. + (i / 4) as f64 * 5.);
+        let id = level.spawn_mob(a6_kind(k), pos).unwrap();
+        watchers.push((id, pos));
+    }
+    let mut seen = [false; 4];
+    for _ in 0..4500 {
+        for &(id, pos) in &watchers {
+            level.set_entity_transform(id, pos, None, None, true);
+        }
+        level.tick().await;
+        for (flag, g) in seen.iter_mut().zip([
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+            MobGoal::RandomStroll,
+            MobGoal::RandomStand,
+        ]) {
+            *flag |= watchers
+                .iter()
+                .any(|&(id, _)| level.mob_is_goal_running(id, g));
+        }
+        if seen.iter().all(|&v| v) {
+            return;
+        }
+    }
+    panic!("missing idle goal {seen:?}");
+}
+#[tokio::test]
+async fn a6_fox_turtle_and_leap() {
+    use zcraft::nbt::NbtTag;
+    for snow in [false, true] {
+        let (mut level, _rx) = a4_scene().await;
+        let id = level.spawn_mob(fox(), Vec3::new(8.5, 80., 8.5)).unwrap();
+        if snow {
+            let mut tag = level.entity_to_nbt(id).unwrap();
+            tag.insert("Type", NbtTag::String("snow".to_owned()));
+            level.remove_entity(id);
+            assert!(level.spawn_entity_from_nbt(id, &tag));
+        }
+        level.remove_mob_goal(id, MobGoal::MeleeChase);
+        level.remove_mob_goal(id, MobGoal::RandomStroll);
+        let prey = level
+            .spawn_baby_mob(
+                zcraft::world::DIM_OVERWORLD,
+                a6_kind("turtle"),
+                Vec3::new(11.5, 80., 8.5),
+            )
+            .unwrap();
+        level.set_mob_no_ai(prey, true);
+        tick_until_target(&mut level, id, prey).await;
+        for _ in 0..120 {
+            level.tick().await;
+            if level.mob_is_goal_running(id, MobGoal::LeapAtTarget) {
+                break;
+            }
+        }
+        assert!(level.mob_is_goal_running(id, MobGoal::LeapAtTarget));
+    }
+}
+
+#[tokio::test]
+async fn a6_fox_faceplant_and_shelter() {
+    let (mut level, _rx) = a4_scene().await;
+    level.day_time = 18000;
+    let id = level.spawn_mob(fox(), Vec3::new(7., 80., 8.)).unwrap();
+    let prey = level
+        .spawn_mob(MobKind::Chicken, Vec3::new(15., 80., 8.))
+        .unwrap();
+    level.set_mob_no_ai(prey, true);
+    for _ in 0..140 {
+        level.tick().await;
+        if level.mob_is_goal_running(id, MobGoal::FoxPounce) {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(id, MobGoal::FoxPounce));
+    level.set_entity_transform(prey, Vec3::new(6., 80., 8.), None, None, true);
+    let p = BlockPos::new(12, 80, 8);
+    level
+        .set_world_block(
+            p,
+            GameRegistries::global()
+                .block_state_id("minecraft:snow")
+                .unwrap(),
+        )
+        .await;
+    level.set_entity_transform(id, Vec3::new(12.5, 80., 8.5), None, Some(45.), true);
+    tick_until_goal(&mut level, id, MobGoal::Faceplant).await;
+    level.remove_entity(prey);
+    for _ in 0..46 {
+        level.tick().await;
+    }
+    assert!(!level.mob_is_goal_running(id, MobGoal::Faceplant));
+    let (mut level, _rx) = a4_scene().await;
+    level.day_time = 6000;
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    for x in 4..12 {
+        for z in 4..12 {
+            level.set_world_block(BlockPos::new(x, 82, z), stone).await;
+        }
+    }
+    let id = level.spawn_mob(fox(), Vec3::new(12.5, 80., 8.5)).unwrap();
+    level.remove_mob_goal(id, MobGoal::RandomStroll);
+    level.remove_mob_goal(id, MobGoal::Perch);
+    for _ in 0..120 {
+        level.tick().await;
+        if level.mob_is_goal_running(id, MobGoal::FleeSun) {
+            return;
+        }
+    }
+    panic!("never sought shelter");
+}
+
+#[tokio::test]
+async fn a6_equine_retaliation_and_sterility() {
+    use zcraft::nbt::NbtTag;
+    for k in ["llama", "trader_llama"] {
+        let (mut level, _rx) = a4_scene().await;
+        let id = level.spawn_mob(a6_kind(k), Vec3::new(8., 80., 8.)).unwrap();
+        let spider = level
+            .spawn_mob(MobKind::Spider, Vec3::new(11., 80., 8.))
+            .unwrap();
+        level.set_mob_no_ai(spider, true);
+        assert!(level.hurt(id, Some(spider), DamageKind::Melee, 1.));
+        tick_until_target(&mut level, id, spider).await;
+    }
+    for k in ["mule", "skeleton_horse", "zombie_horse"] {
+        let (mut level, _rx) = a4_scene().await;
+        let kind = a6_kind(k);
+        for x in [8., 9.] {
+            let id = level.spawn_mob(kind, Vec3::new(x, 80., 8.)).unwrap();
+            let mut tag = level.entity_to_nbt(id).unwrap();
+            tag.insert("Tame", NbtTag::Byte(1));
+            tag.insert("InLove", NbtTag::Int(600));
+            level.remove_entity(id);
+            assert!(level.spawn_entity_from_nbt(id, &tag));
+        }
+        for _ in 0..100 {
+            level.tick().await;
+            for id in level.find_mobs_by_kind(kind) {
+                assert!(!level.mob_is_goal_running(id, MobGoal::Breed));
+            }
+        }
+        assert_eq!(level.find_mobs_by_kind(kind).len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn a6_bee_full_and_broken_hive() {
+    use zcraft::nbt::NbtTag;
+    let (mut level, _rx) = a4_scene().await;
+    level.day_time = 18000;
+    let kind = a6_kind("bee");
+    let p = BlockPos::new(8, 80, 8);
+    level
+        .set_world_block(
+            p,
+            GameRegistries::global()
+                .block_state_id("minecraft:bee_nest")
+                .unwrap(),
+        )
+        .await;
+    for _ in 0..4 {
+        let id = level.spawn_mob(kind, Vec3::new(8.5, 80., 9.5)).unwrap();
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        tag.insert("hive_pos", NbtTag::IntArray(vec![8, 80, 8]));
+        tag.insert("HasNectar", NbtTag::Byte(1));
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+    }
+    for _ in 0..12 {
+        level.tick().await;
+    }
+    assert_eq!(level.find_mobs_by_kind(kind).len(), 1);
+    level.set_world_block(p, 0).await;
+    let bees = level.find_mobs_by_kind(kind);
+    assert_eq!(bees.len(), 4);
+    assert_eq!(
+        bees.iter()
+            .filter(|&&id| level
+                .entity_to_nbt(id)
+                .unwrap()
+                .get_int("CannotEnterHiveTicks")
+                == Some(400))
+            .count(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn a6_equine_mixed_llama_breeding() {
+    use zcraft::nbt::NbtTag;
+    let (mut level, _rx) = a4_scene().await;
+    let kinds = [a6_kind("trader_llama"), a6_kind("llama")];
+    for (kind, x) in kinds.into_iter().zip([8.5, 10.5]) {
+        let id = level.spawn_mob(kind, Vec3::new(x, 80., 8.5)).unwrap();
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        tag.insert("Tame", NbtTag::Byte(1));
+        tag.insert("InLove", NbtTag::Int(600));
+        tag.insert("Strength", NbtTag::Int(2));
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+    }
+    for _ in 0..100 {
+        level.tick().await;
+    }
+    let young: Vec<_> = kinds
+        .into_iter()
+        .flat_map(|k| level.find_mobs_by_kind(k))
+        .filter(|&id| level.mob_is_baby(id) == Some(true))
+        .collect();
+    assert_eq!(young.len(), 1);
+    let saved = level.entity_to_nbt(young[0]).unwrap();
+    assert!(matches!(saved.get_int("Strength"), Some(1..=3)));
+    assert!(level.find_mobs_by_kind(a6_kind("mule")).is_empty());
+}

@@ -93,7 +93,7 @@
 
 ### A0 进度与复现
 
-- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：798 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 345 通过、111 近似、338 待办、3 无目标注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
+- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：795 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 475 通过、98 近似、213 待办、9 无目标或未调用的父类注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
 - [x] 控制位。生成列 `flags` 记录每个注册目标的 `Goal.Flag` 集合：把注册表达式解析到 Paper 目标类，沿 `extends` 取最近一个在构造器中调用 `setFlags` 的类，并应用同一方法内后续对同一接收者的 `setFlags`，即 Guardian 对闲逛目标的改写。共解析 189 个目标类，41 个不占控制位。类名无法解析、重名或继承链不以 `Goal` 结尾时失败。
 - [x] Rust 侧对照。运行 `cargo test --lib goal_manifest_tracks_rust_registrations`（[测试](../src/entity/ai.rs#L3384)）：每个已建模的 Rust 注册必须有清单行认领，每个认领必须真实存在，`pass` 必须给出测试名，近似和通过行的控制位必须等于该物种在 Rust 中的声明。[mob_goal_flags](../src/entity/ai.rs#L848) 和 [target_goal_flags](../src/entity/ai.rs#L1119) 按物种取值，此项查出 14 行控制位与 Paper 不一致并已按 Paper 修正。
 - [ ] 清单仍缺触发与停止条件、其余构造参数、记忆读写和物种实际绑定测试。静态解析不处理字符串和注释中的括号。
@@ -322,6 +322,13 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 - 对齐女巫减伤：`getDamageAfterMagicAbsorb` 对 `#minecraft:witch_resistant_to`（`magic` 等）减伤至 `15%`，且自身来源伤害归零；`WitchState` 记录最近火焰伤害来源供抗火判定，并暴露 `raid_active`/治疗冷却 A9 接入钩子。
 - [专服快照](../tests/fixtures/ai/a5_witch.json)核验封闭水柱中 `NoAI` 女巫的第 32、33 刻持药状态，饮用时移动速度从 0.25 降至 0，水肺生效后 5 刻恢复 20 点空气，以及 10 点魔法伤害只扣 1.5 点生命（[专服回归](../tests/phase6_smoke.rs#L8662)）。Rust 场景另覆盖空闲目标、喝药状态包、[抗火效果与移除](../tests/phase6_smoke.rs#L13164)、投掷互斥与近距离毒药选择、袭击状态治疗受伤灾厄村民、治疗冷却禁用玩家索敌、`HurtBy` 忽略灾厄村民、魔抗与自伤免疫。运行 `cargo test --locked --test phase6_smoke a5_witch`（含 `a5_witch_goals_potions_drinking_and_raider_heal`、`a5_witch_heal_raider_cooldown_and_magic_resistance`、`a5_witch_matches_dedicated_paper`）、`cargo test --locked --test phase6_smoke witch_throws_potion_instead_of_arrow` 与 `python3 tools/check_ai_parity.py --source-only`。
 
+### A6 目标清单验收
+
+[逐种表](AI_MOB_MATRIX.md#a6)的 18 种都已接入 Rust 回归及 Paper 固定场景。共 235 行，其中 228 行关联目标测试，另有 7 行负例。蝙蝠没有注册目标，羊驼和行商羊驼各有 3 行父类辅助方法未被调用。狐狸的两套变种优先级分别计行。清单统计的是注册行，不能据此推断全部运行分支已逐刻一致。
+
+- 运行 `python3 tools/check_ai_parity.py` 校验继承链、注册表和公共轨迹。运行 `cargo test --locked --lib goal_manifest` 核对注册参数，运行 `cargo test --locked --test phase6_smoke a6_` 重放固定场景。设置 `ZCRAFT_PAPER_SERVER_JAR` 后可重新采样十组 Paper 对照。
+- 真实客户端动作、随机行为分布、多维度重启和整批逐刻差分列入 A11。商人离场时序与袭击交互在 A9 复验。
+
 ### A6 第一批　蝙蝠
 
 - [Bat.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ambient/Bat.java) 没有注册目标。移除通用 `RandomStroll`，由[独立 AI](../src/server/level/bat_ai.rs)检查倒挂、四格内的可见玩家和飞行目标。保留 `BatFlags` 的其他位，目标位置只在内存中维护。受伤时直接惊醒，失去支撑或发现附近玩家时播放起飞事件 1025，静音时跳过事件。
@@ -355,12 +362,12 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 ### A6 第六批　兔子
 
 - [Rabbit.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/rabbit/Rabbit.java) 的 12 条目标和 3 条索敌注册已接入。[目标测试](../tests/phase6_smoke.rs#L14601)覆盖浮水、粉雪攀行、恐慌、繁殖、胡萝卜引诱、注视观察、randomStroll 与 `RabbitType`/`MoreCarrotTicks` 保存。[避敌与偷菜测试](../tests/phase6_smoke.rs#L14674)检查避开玩家 8 格、狼 10 格、怪物 4 格，以及在 `mobGriefing` 开启时啃食成熟胡萝卜、年龄减一、`MoreCarrotTicks=40` 并关闭时阻止。
-- [杀手兔测试](../tests/phase6_smoke.rs#L14774)用 `RabbitType=99` 读取后启用近战、受击反击和对玩家、狼的索敌；未覆盖生物群系变种分布、跳跃动画细节与胡萝卜掉落随机。未做专服采样。
+- [杀手兔测试](../tests/phase6_smoke.rs#L14774)用 `RabbitType=99` 读取后启用近战、受击反击和对玩家、狼的索敌；未覆盖生物群系变种分布、跳跃动画细节与胡萝卜掉落随机。[专服样本](../tests/fixtures/ai/a6_equines.json)另核验兔子繁殖。
 
 ### A6 第七批　北极熊
 
 - [PolarBear.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/polarbear/PolarBear.java) 的 7 条目标与 5 条索敌注册已接入。[空闲与幼熊跟随](../tests/phase6_smoke.rs#L14812)覆盖浮水、近战、恐慌、跟亲、漫游、注视与随机张望；[目标与近战](../tests/phase6_smoke.rs#L14852)检查成年熊索敌狐狸并造成近战伤害、幼熊不索敌狐狸、成年熊护幼时索敌玩家、受击反击和幼熊受击不索敌；原有[中立愤怒与通用愤怒](../tests/phase6_smoke.rs#L3428)用例继续覆盖愤怒索敌与重置。
-- 未覆盖警告站立动画与元数据、幼熊受伤后通知成年熊的完整链路、北极熊生成群系规则和专服对照。
+- [护幼回归](../tests/phase6_smoke.rs#L16820)验证幼熊被蜘蛛攻击后成年熊接管目标并同步站立标志。[专服对照](../tests/phase6_smoke.rs#L16027)验证成年熊捕猎狐狸。生成群系与客户端警告动画未核验。
 
 ### A6 第八批　熊猫
 
@@ -369,16 +376,27 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 
 ### A6 第九批　炽足兽
 
-- A6 已有 9/18 种接入[目标清单](../tests/fixtures/ai/goal_manifest.txt)回归，覆盖 106 条注册和蝙蝠的 1 条无目标负例。兔子、北极熊仍缺专服样本。剩余物种为狐狸、蜜蜂、马、驴、骡、羊驼、行商羊驼、骷髅马和僵尸马。
 - [Strider.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Strider.java) 的 9 条注册包括[寻熔岩](../tests/phase6_smoke.rs#L15456)及[恐慌、繁殖、引诱、跟亲、漫步、注视玩家、随机环顾和注视同类](../tests/phase6_smoke.rs#L15489)。[骑乘测试](../tests/phase6_smoke.rs#L15574)检查幼体拒绝鞍具、成年装备与重载、上鞍后骑乘和诡异菌钓竿连续使用只扣一次耐久。[加速曲线测试](../src/server/level/strider_ai.rs#L141)检查峰值倍率和结束刻。
 - [专服对照](../tests/phase6_smoke.rs#L15406)使用[快照](../tests/fixtures/ai/a6_strider.json)核对温暖和寒冷时的移动速度属性 0.175 和 0.1155、单层熔岩上的脚部高度 79.5、从岸上向熔岩移动时第 40 至 80 刻的位移 1.1754 格，以及第 240 刻的浮起与回暖状态。运行 `cargo test --locked --lib --test phase6_smoke strider`。尚未核对首次入熔岩的精确刻数、流动熔岩中的轨迹、自然生成的骑手组合与真实客户端骑乘同步。
 
-### A6 第十批　狐狸（部分接入）
+### A6 第十批　狐狸
 
-- [Fox.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fox/Fox.java) 的 28 行清单中有 11 行通过固定场景回归。A6 仍有 9/18 种完成整份目标清单回归。狐狸是第 10 种开始接入的物种，另有 8 种待接入。
+- [Fox.java](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fox/Fox.java) 的 28 行注册已关联回归。[捕猎](../tests/phase6_smoke.rs#L16350)覆盖追踪、潜行、扑击和近战，[幼龟与跳跃](../tests/phase6_smoke.rs#L16992)覆盖两种变种。移除目标的位图扩为 32 位，支持狐狸的 21 条行为注册。
 - [繁殖与信任](../tests/phase6_smoke.rs#L15777)覆盖甜浆果、发光浆果、喂食者 UUID 在存档重载后的保留、幼狐跟亲和信任元数据。双亲由同一人喂食时幼狐只信任一人，两名喂食者各占一个槽位。[避敌](../tests/phase6_smoke.rs#L15869)覆盖站立与潜行玩家、野狼与驯服的狼、北极熊。[移动](../tests/phase6_smoke.rs#L15985)覆盖浮水、爬出细雪、受击恐慌、注视玩家和漫步。
 - [睡眠](../tests/phase6_smoke.rs#L15929)覆盖受惊醒来、移除目标时清理姿态、夜晚不入睡。[专服对照](../tests/phase6_smoke.rs#L15678)使用[快照](../tests/fixtures/ai/a6_fox.json)核对雪狐繁殖与冷却、读入三个信任 UUID 时保留首尾两项，以及白天封闭泥土屋中狐狸保持清醒、换成荧石顶后入睡、附近出现鸡后醒来。运行 `cargo test --locked --test phase6_smoke a6_fox`。
-- 剩余 17 行包括扑雪、潜行追猎与扑击、避雨遮阳、近战、村庄漫步、采食浆果、跳跃、寻找物品、坐姿观察、保护信任对象及两种变种的猎物索敌。嘴部物品、自然生成变种、完整受惊条件和真实客户端同步仍待核验。
+- [采食](../tests/phase6_smoke.rs#L16386)验证采摘成熟浆果和拾取物品。[村庄与观察](../tests/phase6_smoke.rs#L16777)、[扑雪与避晒](../tests/phase6_smoke.rs#L17025)和[保护信任对象](../tests/phase6_smoke.rs#L16653)覆盖独立分支。扑雪测试固定落点，未比较随机弹道分布。
+
+### A6 第十一批　马类与羊驼
+
+- [坐骑行为](../src/server/level/mob_ai/equine.rs)接入马、驴、骡、骷髅马、僵尸马、羊驼及行商羊驼。[驯服与骑乘](../tests/phase6_smoke.rs#L16104)验证喂食增加驯服度、保存主人和鞍具、方向与蓄力跳跃、下马及陷阱生成四组骑手。[生存期](../tests/phase6_smoke.rs#L16709)验证负箱标志、上下马和到期清理。箱子物品菜单、随机属性遗传和陷阱骑手附魔未比对。
+- [商队与投射物](../tests/phase6_smoke.rs#L16298)验证加入和断链、野狼、僵尸及灾厄村民索敌、唾沫命中扣 1 点生命。[保护商人](../tests/phase6_smoke.rs#L16653)用拴绳 UUID 恢复关联。[反击与繁殖限制](../tests/phase6_smoke.rs#L17080)验证羊驼反击和骡、亡灵马不繁殖。[混合繁殖](../tests/phase6_smoke.rs#L17156)验证普通羊驼和行商羊驼只产一只幼崽及其力量范围。
+- [专服场景](../tests/phase6_smoke.rs#L16027)按[快照](../tests/fixtures/ai/a6_equines.json)核对 100 刻后马驴杂交、亲代冷却、羊驼及兔子繁殖、驯服度、骷髅马计时与北极熊捕猎。骑手输入和商队在 Rust 场景验证。
+
+### A6 第十二批　蜜蜂
+
+- [蜜蜂行为](../src/server/level/mob_ai/bee.rs)接入花源、授粉、巢址、返巢和作物生长。[授粉到入巢](../tests/phase6_smoke.rs#L16585)及[满巢与拆巢](../tests/phase6_smoke.rs#L17114)检查巢内容量与释放。区块 NBT 保留蜜蜂和停留计时，已加载蜂巢每刻更新。出口受阻时按 Paper 默认设置将重试计数重置为最短停留时间的一半，实际停留时间继续累计。
+- [专服对照](../tests/phase6_smoke.rs#L16460)使用[快照](../tests/fixtures/ai/a6_bee.json)检查入巢、等待时保留花蜜、冷却及繁殖。自由飞行的等待蜜蜂曾在 100 世界刻后分别余 109 和 100 刻，固定在独立蜂巢入口后按 100 刻精确断言。Rust 另验存档恢复、阻塞出口、疏通后离巢和蜂蜜等级。
+- [蜇刺](../tests/phase6_smoke.rs#L16619)检查普通难度中毒、清除愤怒、已蜇刺状态重载和死亡。[其余目标](../tests/phase6_smoke.rs#L16858)覆盖被移除的巢与花、回访、引诱、跟亲、游荡、浮水及作物催熟。
 
 ### A4–A10　逐族接入
 

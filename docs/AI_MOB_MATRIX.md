@@ -46,6 +46,8 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 
 ## A6
 
+18 种共 228 行目标和 7 行负例，见[固定场景范围与差异](AI_PARITY_PLAN.md#a6-目标清单验收)。马类、羊驼、兔子和北极熊共用[九种动物专服对照](../tests/phase6_smoke.rs#L16027)。
+
 | 注册名 | Paper 类 | Rust | 重点验收场景 | 进度 |
 |---|---|---|---|---|
 | `wolf` | [Wolf](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/wolf/Wolf.java) | 枚举 | 驯服、护主、群体反击、避让羊驼与捕猎 | [护主](../tests/phase6_smoke.rs#L2538)、[狼群](../tests/phase6_smoke.rs#L2629)、[驯服与跟随](../tests/phase6_smoke.rs#L14063)、[避让](../tests/phase6_smoke.rs#L14129)、[繁殖](../tests/phase6_smoke.rs#L14165)、[猎物筛选](../tests/phase6_smoke.rs#L14293)、[专服对照](../tests/phase6_smoke.rs#L14006) |
@@ -53,18 +55,18 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 | `ocelot` | [Ocelot](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/feline/Ocelot.java) | 通用 | 信任、避人、捕猎鸡与陆上幼龟、繁殖 | [信任](../tests/phase6_smoke.rs#L13449)、[扑击](../tests/phase6_smoke.rs#L13520)、[空闲](../tests/phase6_smoke.rs#L13550)、[水陆与姿态](../tests/phase6_smoke.rs#L13575)、[移除](../tests/phase6_smoke.rs#L13629)、[专服对照](../tests/phase6_smoke.rs#L13377) |
 | `parrot` | [Parrot](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/parrot/Parrot.java) | 通用 | 跟随、模仿、落肩与离肩 | [驯服与跟随](../tests/phase6_smoke.rs#L14400)、[落肩与离肩](../tests/phase6_smoke.rs#L14334)、[跟随其他物种](../tests/phase6_smoke.rs#L14455)、[空闲与恐慌](../tests/phase6_smoke.rs#L14477)、[模仿](../tests/phase6_smoke.rs#L14565)、[专服对照](../tests/phase6_smoke.rs#L14515) |
 | `rabbit` | [Rabbit](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/rabbit/Rabbit.java) | 通用 | 跳跃控制、偷吃作物、特殊变种敌意 | [目标与繁殖](../tests/phase6_smoke.rs#L14601)、[避敌与偷菜](../tests/phase6_smoke.rs#L14674)、[杀手兔](../tests/phase6_smoke.rs#L14774) |
-| `fox` | [Fox](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fox/Fox.java) | 通用 | 睡眠、信任、扑雪和嘴部物品 | 部分（11/28）[专服对照](../tests/phase6_smoke.rs#L15678)、[繁殖与信任](../tests/phase6_smoke.rs#L15777)、[避敌](../tests/phase6_smoke.rs#L15869)、[睡眠](../tests/phase6_smoke.rs#L15929)、[移动](../tests/phase6_smoke.rs#L15985) |
+| `fox` | [Fox](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fox/Fox.java) | 通用 | 睡眠、信任、扑雪和嘴部物品 | [专服对照](../tests/phase6_smoke.rs#L15678)、[繁殖与信任](../tests/phase6_smoke.rs#L15777)、[避敌](../tests/phase6_smoke.rs#L15869)、[睡眠](../tests/phase6_smoke.rs#L15929)、[移动](../tests/phase6_smoke.rs#L15985)、[捕猎](../tests/phase6_smoke.rs#L16350)、[采食](../tests/phase6_smoke.rs#L16386)、[扑雪](../tests/phase6_smoke.rs#L17025) |
 | `panda` | [Panda](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/panda/Panda.java) | 通用 | 性格、竹子条件、翻滚与喷嚏 | [基础目标](../tests/phase6_smoke.rs#L14939)、[性格动作](../tests/phase6_smoke.rs#L15055)、[补充行为](../tests/phase6_smoke.rs#L15166)、[专服对照](../tests/phase6_smoke.rs#L15344) |
-| `polar_bear` | [PolarBear](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/polarbear/PolarBear.java) | 通用 | 护幼、警告站立与攻击距离 | [空闲与跟随](../tests/phase6_smoke.rs#L14812)、[目标与近战](../tests/phase6_smoke.rs#L14852) |
-| `bee` | [Bee](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/bee/Bee.java) | 通用 | 花源、授粉、返巢受阻、蜇刺后状态 | 待核 |
+| `polar_bear` | [PolarBear](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/polarbear/PolarBear.java) | 通用 | 护幼、警告站立与攻击距离 | [空闲与跟随](../tests/phase6_smoke.rs#L14812)、[目标与近战](../tests/phase6_smoke.rs#L14852)、[护幼与站立](../tests/phase6_smoke.rs#L16820) |
+| `bee` | [Bee](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/bee/Bee.java) | 通用 | 花源、授粉、返巢受阻、蜇刺后状态 | [专服对照](../tests/phase6_smoke.rs#L16460)、[授粉返巢](../tests/phase6_smoke.rs#L16585)、[蜇刺](../tests/phase6_smoke.rs#L16619)、[拆巢](../tests/phase6_smoke.rs#L17114) |
 | `bat` | [Bat](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/ambient/Bat.java) | 枚举 | 倒挂、惊醒与飞行避障 | [专服对照](../tests/phase6_smoke.rs#L13201)、[视线与读档](../tests/phase6_smoke.rs#L13250)、[碰撞与压力板](../tests/phase6_smoke.rs#L13291)、[重新倒挂与迟加入](../tests/phase6_smoke.rs#L13329) |
-| `horse` | [Horse](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/Horse.java) | 通用 | 驯服、甩下骑手与亲子跟随 | 待核 |
-| `donkey` | [Donkey](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/Donkey.java) | 通用 | 驯服、负箱后移动与杂交 | 待核 |
-| `mule` | [Mule](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/Mule.java) | 通用 | 骑乘、跟随与繁殖限制 | 待核 |
-| `llama` | [Llama](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/Llama.java) | 通用 | 商队断链、吐唾沫和反击 | 待核 |
-| `trader_llama` | [TraderLlama](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/TraderLlama.java) | 通用 | 拴绳、保护商人和离场条件 | 待核 |
-| `skeleton_horse` | [SkeletonHorse](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/SkeletonHorse.java) | 通用 | 陷阱触发、骑手生成与控制 | 待核 |
-| `zombie_horse` | [ZombieHorse](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/ZombieHorse.java) | 通用 | 骑手上下马与亡灵坐骑行为 | 待核 |
+| `horse` | [Horse](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/Horse.java) | 通用 | 驯服、甩下骑手与亲子跟随 | [驯服及骑乘](../tests/phase6_smoke.rs#L16104)、[空闲](../tests/phase6_smoke.rs#L16950) |
+| `donkey` | [Donkey](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/Donkey.java) | 通用 | 驯服、负箱后移动与杂交 | [杂交](../tests/phase6_smoke.rs#L16027)、[负箱骑乘](../tests/phase6_smoke.rs#L16709) |
+| `mule` | [Mule](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/Mule.java) | 通用 | 骑乘、跟随与繁殖限制 | [骑乘](../tests/phase6_smoke.rs#L16709)、[繁殖限制](../tests/phase6_smoke.rs#L17080) |
+| `llama` | [Llama](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/Llama.java) | 通用 | 商队断链、吐唾沫和反击 | [商队与唾沫](../tests/phase6_smoke.rs#L16298)、[反击](../tests/phase6_smoke.rs#L17080) |
+| `trader_llama` | [TraderLlama](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/TraderLlama.java) | 通用 | 拴绳、保护商人和离场条件 | [保护商人](../tests/phase6_smoke.rs#L16653)、[离场](../tests/phase6_smoke.rs#L16709)、[混合繁殖](../tests/phase6_smoke.rs#L17156) |
+| `skeleton_horse` | [SkeletonHorse](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/SkeletonHorse.java) | 通用 | 陷阱触发、骑手生成与控制 | [陷阱与骑手](../tests/phase6_smoke.rs#L16104)、[到期与骑乘](../tests/phase6_smoke.rs#L16709) |
+| `zombie_horse` | [ZombieHorse](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/equine/ZombieHorse.java) | 通用 | 骑手上下马与亡灵坐骑行为 | [骑乘](../tests/phase6_smoke.rs#L16709)、[引诱和跟亲](../tests/phase6_smoke.rs#L16211) |
 | `strider` | [Strider](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Strider.java) | 通用 | 寻熔岩、寒冷减速与骑乘 | [专服对照](../tests/phase6_smoke.rs#L15406)、[寻熔岩与遇水伤害](../tests/phase6_smoke.rs#L15456)、[目标](../tests/phase6_smoke.rs#L15489)、[鞍具与骑乘](../tests/phase6_smoke.rs#L15574) |
 
 ## A7

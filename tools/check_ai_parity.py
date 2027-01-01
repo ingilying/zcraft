@@ -541,17 +541,15 @@ def check_goal_manifest(write):
     # Include the custom sulfur cube target and the giant's explicit no-goal row.
     actual = Counter(c[0] for c in rows if c[0] in a5_counts)
     check(actual == a5_counts, f"A5 manifest counts changed: {actual}")
-    a6_counts = {"bat": 1, "ocelot": 10, "cat": 16, "wolf": 20, "parrot": 8, "rabbit": 15, "polar_bear": 12, "panda": 16, "strider": 9}
+    a6_counts = {"bat": 1, "ocelot": 10, "cat": 16, "wolf": 20, "parrot": 8, "rabbit": 15, "polar_bear": 12, "panda": 16, "strider": 9,
+                 "fox": 28, "bee": 17, "horse": 10, "donkey": 10, "mule": 10,
+                 "skeleton_horse": 8, "zombie_horse": 9, "llama": 16, "trader_llama": 20}
     actual = Counter(c[0] for c in rows if c[0] in a6_counts)
     check(actual == a6_counts, f"A6 manifest counts changed: {actual}")
     smoke_tests = set(re.findall(
         r"#\[(?:tokio::)?test(?:\([^\]]*\))?\]\s+(?:async )?fn (\w+)\(",
         (ROOT / "tests/phase6_smoke.rs").read_text(),
     ))
-    fox_rows = [row for row in rows if row[0] == "fox"]
-    check(len(fox_rows) == 28, "Fox registration count changed")
-    check(sum(row[8].startswith("pass:") for row in fox_rows) >= 11,
-          "Fox regression coverage dropped")
     a9_inherited = {
         "ObtainRaidLeaderBannerGoal", "PathfindToRaidGoal", "RaiderMoveThroughVillageGoal",
         "RaiderCelebration", "LongDistancePatrolGoal",
@@ -563,10 +561,14 @@ def check_goal_manifest(write):
         evidence = cols[9]
         if cols[0] in a4_counts:
             check(cols[8].startswith("pass:") and evidence != "-", f"A4 goal lacks regression coverage {cols}")
-        if cols[0] in a6_counts or (cols[0] == "fox" and cols[8].startswith("pass:")):
+        if cols[0] in a6_counts:
             check(evidence.startswith("test:") and evidence[5:] in smoke_tests,
                   f"A6 evidence must name a smoke test {cols}")
-            if cols[0] == "bat":
+            # Llama.registerGoals replaces AbstractHorse.registerGoals. The
+            # source scanner still finds its uncalled addBehaviourGoals helper.
+            if cols[0] in ("llama", "trader_llama") and cols[4].startswith("AbstractHorse.addBehaviourGoals:"):
+                check(cols[8:] == ["absent", "test:a6_equine_goals"], f"Unexpected inherited llama goal {cols}")
+            elif cols[0] == "bat":
                 check(cols[1] == "none" and cols[8] == "absent", f"Unexpected bat goal {cols}")
             else:
                 check(cols[8].startswith("pass:"), f"A6 goal lacks regression coverage {cols}")

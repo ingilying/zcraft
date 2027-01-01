@@ -1,0 +1,13 @@
+[
+  {
+    "horse": 65,
+    "trader_llama": 18,
+    "zombie_horse": 25,
+    "rabbit": true,
+    "llama": true,
+    "mule": true,
+    "donkey": true,
+    "skeleton_horse": 223,
+    "polar_bear": true
+  }
+]
