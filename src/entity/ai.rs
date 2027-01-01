@@ -315,6 +315,10 @@ impl MobKind {
         }
     }
 
+    pub(crate) fn is_pufferfish(self) -> bool {
+        self.entity_type_name() == "minecraft:pufferfish"
+    }
+
     pub(crate) fn is_equine(self) -> bool {
         matches!(self, HORSE | DONKEY | MULE | SKELETON_HORSE | ZOMBIE_HORSE) || self.is_llama()
     }
@@ -957,6 +961,8 @@ pub enum MobGoal {
     GoToHive,
     GoToFlower,
     GrowCrop,
+    FishSwim,
+    PufferfishPuff,
     BeeWander,
     FoxSleep,
     GoToLava,
@@ -1087,6 +1093,8 @@ pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
         MobGoal::GoToHive => GOAL_MOVE,
         MobGoal::GoToFlower => GOAL_MOVE,
         MobGoal::GrowCrop => 0,
+        MobGoal::FishSwim => GOAL_MOVE,
+        MobGoal::PufferfishPuff => 0,
         MobGoal::BeeWander => GOAL_MOVE,
         MobGoal::FoxSleep => GOAL_MOVE | GOAL_LOOK | GOAL_JUMP,
         MobGoal::GoToLava | MobGoal::RaidGarden => GOAL_MOVE | GOAL_JUMP,
@@ -1203,6 +1211,8 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
         MobGoal::GoToHive => 5,
         MobGoal::GoToFlower => 6,
         MobGoal::GrowCrop => 7,
+        MobGoal::FishSwim => 4,
+        MobGoal::PufferfishPuff => 1,
         MobGoal::BeeWander => 8,
         MobGoal::FoxSleep => 7,
         MobGoal::GoToLava => 4,
@@ -1243,6 +1253,13 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
 /// manifest rows that the Rust goal stands in for. Species without a Paper priority keep
 /// `default_mob_goal_priority`.
 pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
+    if kind.is_pufferfish() {
+        match goal {
+            MobGoal::Panic => return 0,
+            MobGoal::AvoidEntity(AvoidSpecies::Player) => return 2,
+            _ => {}
+        }
+    }
     if kind.is_equine() {
         match goal {
             MobGoal::Float => return 0,
@@ -2135,6 +2152,12 @@ fn control_indices(mut flags: u8) -> impl Iterator<Item = usize> {
 pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
     match kind {
         MobKind::Giant => &[],
+        k if k.is_pufferfish() => &[
+            MobGoal::Panic,
+            MobGoal::AvoidEntity(AvoidSpecies::Player),
+            MobGoal::FishSwim,
+            MobGoal::PufferfishPuff,
+        ],
         MobKind::Generic(_) if kind.entity_type_name() == "minecraft:ender_dragon" => &[],
         PARROT => &[
             MobGoal::Panic,
@@ -4128,6 +4151,8 @@ mod tests {
             MobGoal::GoToHive => "GoToHive",
             MobGoal::GoToFlower => "GoToFlower",
             MobGoal::GrowCrop => "GrowCrop",
+            MobGoal::FishSwim => "FishSwim",
+            MobGoal::PufferfishPuff => "PufferfishPuff",
             MobGoal::BeeWander => "BeeWander",
             MobGoal::FoxSleep => "FoxSleep",
             MobGoal::GoToLava => "GoToLava",
@@ -4228,6 +4253,8 @@ mod tests {
             MobGoal::GoToFlower,
             MobGoal::GrowCrop,
             MobGoal::BeeWander,
+            MobGoal::FishSwim,
+            MobGoal::PufferfishPuff,
             MobGoal::FoxSleep,
             MobGoal::GoToLava,
             MobGoal::LookAtStrider,

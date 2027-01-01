@@ -1127,7 +1127,10 @@ async fn pufferfish_ignore_creative_and_inflate_near_survival_players() {
     let id = level.spawn_mob(kind, Vec3::new(1.5, 70., 0.5)).unwrap();
     for (mode, expected) in [(GameMode::Creative, 0), (GameMode::Survival, 1)] {
         level.with_player_mut(1, |p| p.game_mode = mode);
-        level.tick().await;
+        // Allow one selector update and the next Pufferfish.tick.
+        for _ in 0..3 {
+            level.tick().await;
+        }
         assert_eq!(
             level.entity_to_nbt(id).unwrap().get_int("PuffState"),
             Some(expected)
@@ -1182,6 +1185,7 @@ async fn pufferfish_sting_applies_poison_only_after_successful_damage() {
     let kind = MobKind::from_spawn_egg("minecraft:pufferfish_spawn_egg").unwrap();
     level.spawn_mob(kind, Vec3::new(1.5, 70., 0.5)).unwrap();
     level.with_living_mut(1, |l| l.invulnerable_ticks = 5);
+    level.tick().await;
     level.tick().await;
     assert!(level.with_player(1, |p| p.effects.is_empty()).unwrap());
     level.with_living_mut(1, |l| l.invulnerable_ticks = 0);

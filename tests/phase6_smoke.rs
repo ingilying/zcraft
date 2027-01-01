@@ -17181,3 +17181,159 @@ async fn a6_equine_mixed_llama_breeding() {
     assert!(matches!(saved.get_int("Strength"), Some(1..=3)));
     assert!(level.find_mobs_by_kind(a6_kind("mule")).is_empty());
 }
+
+#[tokio::test]
+async fn a7_pufferfish_matches_dedicated_paper() {
+    let frames = paper_ai_frames(
+        include_str!("fixtures/ai/a7_pufferfish.json"),
+        &["--puffers"],
+    );
+    let (mut level, _rx) = a4_scene().await;
+    let center = BlockPos::new(8, 80, 8);
+    let regs = GameRegistries::global();
+    for x in -1..=1 {
+        for y in -1..=1 {
+            for z in -1..=1 {
+                let block = if (x, y, z) == (0, 0, 0) {
+                    "minecraft:water"
+                } else {
+                    "minecraft:stone"
+                };
+                level
+                    .set_world_block(center.offset(x, y, z), regs.block_state_id(block).unwrap())
+                    .await;
+            }
+        }
+    }
+    let fish = level
+        .spawn_mob(
+            MobKind::by_name("pufferfish").unwrap(),
+            Vec3::new(8.5, 80., 8.5),
+        )
+        .unwrap();
+    let pig = level
+        .spawn_mob(MobKind::Pig, Vec3::new(10.5, 80., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(pig, true);
+    let mut last = 0;
+    for frame in frames {
+        let tick = frame["tick"].as_u64().unwrap();
+        for _ in last..tick {
+            level.tick().await;
+        }
+        last = tick;
+        assert_eq!(
+            level
+                .entity_to_nbt(fish)
+                .unwrap()
+                .get_int("PuffState")
+                .unwrap(),
+            frame["puff"],
+            "tick {tick}"
+        );
+        assert_eq!(
+            level.mob_is_goal_running(fish, MobGoal::PufferfishPuff),
+            tick <= 44
+        );
+        if tick == 44 {
+            level.set_entity_position(pig, Vec3::new(20.5, 80., 8.5));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a7_pufferfish_movement() {
+    use zcraft::entity::ai::AvoidSpecies;
+    let (mut level, _rx) = a4_scene().await;
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    for cx in 0..=2 {
+        for cz in -1..=1 {
+            let chunk = level.chunks.get_loaded_sync(ChunkPos::new(cx, cz)).unwrap();
+            let mut c = chunk.write().unwrap();
+            for x in 0..16 {
+                for z in 0..16 {
+                    for y in 80..=96 {
+                        c.set_block(x, y, z, water);
+                    }
+                }
+            }
+        }
+    }
+    let fish = level
+        .spawn_mob(
+            MobKind::by_name("pufferfish").unwrap(),
+            Vec3::new(24.5, 89., 8.5),
+        )
+        .unwrap();
+    for _ in 0..400 {
+        level.tick().await;
+        if level.mob_is_goal_running(fish, MobGoal::FishSwim)
+            && !level.mob_path(fish).unwrap().is_empty()
+        {
+            break;
+        }
+    }
+    assert!(level.mob_is_goal_running(fish, MobGoal::FishSwim));
+    let path = level.mob_path(fish).unwrap();
+    assert!(!path.is_empty());
+    for p in path {
+        assert_eq!(level.get_world_block(p).await, water);
+    }
+    let pos = level.entity_position(fish).unwrap();
+    level.set_entity_position(1, Vec3::new(pos.x + 1.8, pos.y, pos.z));
+    level.with_player_mut(1, |p| p.game_mode = GameMode::Survival);
+    let avoid = MobGoal::AvoidEntity(AvoidSpecies::Player);
+    tick_until_goal(&mut level, fish, avoid).await;
+    assert!(level.mob_is_goal_running(fish, MobGoal::PufferfishPuff));
+    assert!(!level.mob_is_goal_running(fish, MobGoal::FishSwim));
+    assert!(level.hurt(fish, Some(1), DamageKind::Melee, 1.));
+    tick_until_goal(&mut level, fish, MobGoal::Panic).await;
+    assert!(!level.mob_is_goal_running(fish, avoid));
+}
+
+#[tokio::test]
+async fn a7_pufferfish_threats_and_sting() {
+    use zcraft::nbt::NbtTag;
+    let (mut level, _rx) = a4_scene().await;
+    let pos = Vec3::new(8.5, 80., 8.5);
+    let fish = level
+        .spawn_mob(MobKind::by_name("pufferfish").unwrap(), pos)
+        .unwrap();
+    let cod = level
+        .spawn_mob(MobKind::by_name("cod").unwrap(), pos)
+        .unwrap();
+    level.set_mob_no_ai(cod, true);
+    let pig = level
+        .spawn_mob(MobKind::Pig, Vec3::new(11.5, 80., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(pig, true);
+    for _ in 0..3 {
+        level.tick().await;
+    }
+    assert!(!level.mob_is_goal_running(fish, MobGoal::PufferfishPuff));
+    assert!(level.remove_mob_goal(fish, MobGoal::PufferfishPuff));
+    level.set_entity_position(pig, pos);
+    for _ in 0..3 {
+        level.tick().await;
+    }
+    let mut tag = level.entity_to_nbt(fish).unwrap();
+    assert_eq!(tag.get_int("PuffState"), Some(0));
+    level.remove_entity(fish);
+    tag.insert("PuffState", NbtTag::Int(2));
+    tag.insert("NoAI", NbtTag::Byte(1));
+    assert!(level.spawn_entity_from_nbt(fish, &tag));
+    for id in [fish, cod, pig] {
+        level.set_entity_position(id, pos);
+    }
+    let hp = level.entity_health(pig).unwrap();
+    level.tick().await;
+    assert_eq!(level.entity_health(pig), Some(hp - 3.));
+    assert!(level.has_effect(pig, "minecraft:poison"));
+    assert!(!level.has_effect(cod, "minecraft:poison"));
+    assert_eq!(
+        level.entity_to_nbt(fish).unwrap().get_int("PuffState"),
+        Some(2)
+    );
+}

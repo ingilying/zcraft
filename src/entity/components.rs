@@ -1719,7 +1719,9 @@ pub fn build_mob_entity(
     if mob_kind == MobKind::ZombieVillager {
         builder.add(ZombieVillagerCuring::default());
     }
-    if super::ai::goals_for_mob(mob_kind).contains(&super::ai::MobGoal::LookAtPlayer) {
+    if mob_kind.is_pufferfish()
+        || super::ai::goals_for_mob(mob_kind).contains(&super::ai::MobGoal::LookAtPlayer)
+    {
         builder.add(IdleLook::default());
     }
     builder.add(MoveIntent::default());

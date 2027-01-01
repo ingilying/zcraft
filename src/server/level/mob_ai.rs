@@ -366,6 +366,7 @@ fn leap_velocity(pos: Vec3, target: Vec3, old: Vec3) -> Vec3 {
 }
 
 struct ActionGoalInputs<'a> {
+    puffer_threat: bool,
     zombie: super::zombie_ai::ZombieInputs,
     eye: Vec3,
     mob_id: EntityId,
@@ -480,6 +481,7 @@ fn swell_in_reach(
 
 fn panic_speed(kind: MobKind) -> f64 {
     match kind {
+        k if k.is_pufferfish() => 1.25,
         k if k.is_equine() => 1.2,
         FOX => 2.2,
         STRIDER => 1.65,
@@ -1837,6 +1839,58 @@ impl ServerLevel {
         !self.has_fixed_time(dim) && monsters_burn_at(self.day_time)
     }
 
+    // Pufferfish.TARGETING_CONDITIONS ignores walls and invisibility.
+    fn puffer_threats(
+        &self,
+        id: EntityId,
+        dim: &str,
+        bb: crate::core::Aabb,
+    ) -> Vec<(EntityId, crate::core::Aabb, bool)> {
+        let area = crate::core::Aabb::new(
+            bb.min_x - 2.,
+            bb.min_y - 2.,
+            bb.min_z - 2.,
+            bb.max_x + 2.,
+            bb.max_y + 2.,
+            bb.max_z + 2.,
+        );
+        let mut nearby = Vec::new();
+        for (ident, tf, col, living, player, mob) in self
+            .entities
+            .query::<(
+                &EntityIdentity,
+                &Transform,
+                &Collider,
+                &LivingStats,
+                Option<&PlayerState>,
+                Option<&MobCore>,
+            )>()
+            .iter()
+        {
+            if ident.id == id
+                || ident.dimension != dim
+                || living.dead
+                || player.is_some_and(|p| {
+                    matches!(p.game_mode, GameMode::Creative | GameMode::Spectator)
+                })
+            {
+                continue;
+            }
+            let target = col.bounding_box(tf.position);
+            if area.intersects(&target)
+                && !mob.is_some_and(|m| {
+                    crate::core::TagRegistry::global().has_entity_tag(
+                        "minecraft:not_scary_for_pufferfish",
+                        m.mob_kind.entity_type_name(),
+                    )
+                })
+            {
+                nearby.push((ident.id, target, player.is_some()));
+            }
+        }
+        nearby
+    }
+
     fn active_block_goal(&self, id: EntityId) -> Option<BlockPos> {
         self.entities.get_comp::<MobNavigation>(id).and_then(|nav| {
             nav.target_pos
@@ -2465,10 +2519,13 @@ impl ServerLevel {
                                         24.
                                     } else if species == AvoidSpecies::Monster {
                                         4.
-                                    } else if matches!(
-                                        kind,
-                                        crate::entity::ai::RABBIT | crate::entity::ai::PANDADATA
-                                    ) {
+                                    } else if kind.is_pufferfish()
+                                        || matches!(
+                                            kind,
+                                            crate::entity::ai::RABBIT
+                                                | crate::entity::ai::PANDADATA
+                                        )
+                                    {
                                         8.
                                     } else {
                                         16.
@@ -2503,6 +2560,18 @@ impl ServerLevel {
                             .dimensions
                             .get(inputs.dim)
                             .map_or(0.0, |d| d.dimension_type.ambient_light);
+                        if kind.is_pufferfish() {
+                            let goal = swim_destination(
+                                &mut cache,
+                                inputs.pos,
+                                &mut rng.borrow_mut(),
+                                16,
+                                7,
+                                Some(threat),
+                            );
+                            escape.set(goal.map(|p| (target, p)));
+                            return goal.is_some();
+                        }
                         let Some(goal) = escape_ground(
                             &mut cache,
                             GroundQuery {
@@ -2956,6 +3025,29 @@ impl ServerLevel {
                         if running {
                             return self.active_block_goal(id).is_some();
                         }
+                        if kind.is_pufferfish() {
+                            if !self
+                                .entities
+                                .get_comp::<crate::entity::aquatic::AquaticMob>(id)
+                                .is_some_and(|fish| {
+                                    panic_recent(fish.panic_damage_tick, self.current_tick)
+                                })
+                            {
+                                return false;
+                            }
+                            let mut cache =
+                                OwnedChunkReadCache::new(self.chunks_for_dimension(inputs.dim));
+                            let goal = swim_destination(
+                                &mut cache,
+                                inputs.pos,
+                                &mut rng.borrow_mut(),
+                                5,
+                                4,
+                                None,
+                            );
+                            panic_start.set(goal);
+                            return goal.is_some();
+                        }
                         if !wild
                             && !age.as_ref().is_some_and(|age| {
                                 age.panic_ticks > 0
@@ -3147,6 +3239,30 @@ impl ServerLevel {
                                     d >= if kind == PARROT { 25. } else { 100.0 }
                                 }
                             })
+                    }
+                    MobGoal::PufferfishPuff => inputs.puffer_threat,
+                    MobGoal::FishSwim => {
+                        if running {
+                            return look.stroll.is_some()
+                                && (!look.admitted || self.active_block_goal(id).is_some());
+                        }
+                        if no_action >= 100
+                            || rng.borrow_mut().next_u32_bounded(reduced_tick_delay(40)) != 0
+                        {
+                            return false;
+                        }
+                        let mut cache =
+                            OwnedChunkReadCache::new(self.chunks_for_dimension(inputs.dim));
+                        let goal = swim_destination(
+                            &mut cache,
+                            inputs.pos,
+                            &mut rng.borrow_mut(),
+                            10,
+                            7,
+                            None,
+                        );
+                        stroll.set(goal);
+                        goal.is_some()
                     }
                     MobGoal::RandomStroll if farm_or_hostile => {
                         // Controlling passengers already disable MOVE in
@@ -3717,7 +3833,7 @@ impl ServerLevel {
                     MobGoal::AvoidEntity(_) if started => {
                         look.escape = escape.get().map(|(target, goal)| (target, goal, false));
                     }
-                    MobGoal::RandomStroll if farm_or_hostile => {
+                    MobGoal::FishSwim | MobGoal::RandomStroll if farm_or_hostile => {
                         look.stroll = if started { stroll.get() } else { None };
                         look.admitted = false;
                     }
@@ -4259,6 +4375,7 @@ impl ServerLevel {
                 | MobGoal::SulfurCubeSearchForItems
                 | MobGoal::FollowOwner
                 | MobGoal::FollowMob
+                | MobGoal::FishSwim
                 | MobGoal::RandomStroll
                     if state.idle_goal.is_none() =>
                 {
@@ -5075,7 +5192,7 @@ impl ServerLevel {
                 )) = self.entities.query_handle_mut::<(
                     &EntityIdentity,
                     &Transform,
-                    &Collider,
+                    &mut Collider,
                     &mut MobCore,
                     &mut MoveIntent,
                     &mut MobNavigation,
@@ -5109,11 +5226,20 @@ impl ServerLevel {
                 }
                 combat.age_attacker_memory();
                 if let Some(fish) = aquatic {
-                    if core.mob_kind.entity_type_name() == "minecraft:pufferfish" {
-                        puffers.push((
-                            mob_id,
+                    // Paper advances the counters before this tick's selector update.
+                    if core.mob_kind.is_pufferfish()
+                        && core.aware
+                        && !core.no_ai
+                        && fish.tick_puff(core.goal_selector.is_running_in(
+                            mob_goal_definitions(core.mob_kind),
+                            MobGoal::PufferfishPuff,
+                        ))
+                    {
+                        *collider = fish.collider(core.mob_kind, false);
+                        metadata_broadcasts.push((
                             ident.dimension.clone(),
-                            collider.bounding_box(tf.position),
+                            mob_id,
+                            vec![(17, EntityDataValue::VarInt(fish.puff.into()))],
                         ));
                     }
                     if fish.hunting_cooldown > 0 {
@@ -5180,6 +5306,22 @@ impl ServerLevel {
                     core.no_ai,
                 )
             };
+            let mut puffer_threat = false;
+            if mob_kind.is_pufferfish() {
+                let puff = self
+                    .entities
+                    .get_comp::<crate::entity::aquatic::AquaticMob>(mob_id)
+                    .map_or(0, |fish| fish.puff);
+                // Already inflated fish still sting on contact without AI.
+                if puff > 0 || (full_ai && aware && !no_ai) {
+                    let body = collider.bounding_box(mob_pos);
+                    let nearby = self.puffer_threats(mob_id, &dim_id, body);
+                    puffer_threat = !nearby.is_empty();
+                    if puff > 0 && puffer_threat {
+                        puffers.push((mob_id, puff, body, nearby));
+                    }
+                }
+            }
             let mut can_climb_snow = false;
             if mob_kind == MobKind::Endermite
                 && let Some((mite, core)) = self
@@ -6261,6 +6403,7 @@ impl ServerLevel {
                 };
                 action_state = self.update_mob_action_goals(
                     &ActionGoalInputs {
+                        puffer_threat,
                         zombie,
                         eye,
                         mob_id,
@@ -6603,7 +6746,7 @@ impl ServerLevel {
                         );
                     }
                 } else if let Some((_, goal, sprinting)) = action_state.escape {
-                    nav_speed_modifier = if mob_kind == FOX {
+                    nav_speed_modifier = if mob_kind == FOX || mob_kind.is_pufferfish() {
                         avoid_speed(sprinting, 1.6, 1.4)
                     } else if mob_kind.is_feline() {
                         avoid_speed(sprinting, 0.8, 1.33)
@@ -7319,7 +7462,11 @@ impl ServerLevel {
                     }
                     let stroll_goal = matches!(
                         active_goal,
-                        Some(MobGoal::RandomStroll | MobGoal::SilverfishMergeWithStone)
+                        Some(
+                            MobGoal::FishSwim
+                                | MobGoal::RandomStroll
+                                | MobGoal::SilverfishMergeWithStone
+                        )
                     )
                     .then_some(action_state.stroll)
                     .flatten();
@@ -8585,71 +8732,7 @@ impl ServerLevel {
         for id in tadpoles {
             self.grow_tadpole(id);
         }
-        for (id, dim, bb) in puffers {
-            let area = crate::core::Aabb::new(
-                bb.min_x - 2.,
-                bb.min_y - 2.,
-                bb.min_z - 2.,
-                bb.max_x + 2.,
-                bb.max_y + 2.,
-                bb.max_z + 2.,
-            );
-            let mut nearby = Vec::new();
-            for (ident, tf, col, living, player, mob) in self
-                .entities
-                .query::<(
-                    &EntityIdentity,
-                    &Transform,
-                    &Collider,
-                    &LivingStats,
-                    Option<&PlayerState>,
-                    Option<&MobCore>,
-                )>()
-                .iter()
-            {
-                if ident.id == id
-                    || ident.dimension != dim
-                    || living.dead
-                    || player.is_some_and(|p| {
-                        matches!(p.game_mode, GameMode::Creative | GameMode::Spectator)
-                    })
-                {
-                    continue;
-                }
-                let target = col.bounding_box(tf.position);
-                if area.intersects(&target)
-                    && !mob.is_some_and(|m| {
-                        crate::core::TagRegistry::global().has_entity_tag(
-                            "minecraft:not_scary_for_pufferfish",
-                            m.mob_kind.entity_type_name(),
-                        )
-                    })
-                {
-                    nearby.push((ident.id, target, player.is_some()));
-                }
-            }
-            let Some((fish, core, collider, tf)) = self.entities.query_one_mut::<(
-                &mut crate::entity::aquatic::AquaticMob,
-                &MobCore,
-                &mut Collider,
-                &Transform,
-            )>(id) else {
-                continue;
-            };
-            // Already inflated fish still sting on contact without AI.
-            if core.aware && !core.no_ai && fish.tick_puff(!nearby.is_empty()) {
-                *collider = fish.collider(core.mob_kind, false);
-                metadata_broadcasts.push((
-                    dim,
-                    id,
-                    vec![(17, EntityDataValue::VarInt(fish.puff.into()))],
-                ));
-            }
-            let puff = fish.puff;
-            if puff == 0 {
-                continue;
-            }
-            let body = collider.bounding_box(tf.position);
+        for (id, puff, body, nearby) in puffers {
             for (target, bb, player) in nearby {
                 let (x, y) = if player { (1., 0.5) } else { (0.3, 0.3) };
                 let contact = crate::core::Aabb::new(
@@ -10782,6 +10865,7 @@ impl ServerLevel {
                 let mut inactive_nav = NavEvalScratch::default();
                 let state = self.update_mob_action_goals(
                     &ActionGoalInputs {
+                        puffer_threat: false,
                         zombie: Default::default(),
                         eye,
                         mob_id,
@@ -13967,6 +14051,46 @@ pub(super) fn escape_direction(
         rng.next_u32_bounded(15) as i32 - 7,
         z.floor() as i32,
     ))
+}
+
+fn swim_destination(
+    cache: &mut OwnedChunkReadCache,
+    pos: Vec3,
+    rng: &mut LegacyRandomSource,
+    horizontal: i32,
+    vertical: i32,
+    threat: Option<Vec3>,
+) -> Option<BlockPos> {
+    let origin = pos.block_pos();
+    for _ in 0..10 {
+        let (x, y, z) = if let Some(t) = threat {
+            let Some(offset) =
+                escape_direction(rng, pos.x - t.x, pos.z - t.z, (0., f64::from(horizontal)))
+            else {
+                continue;
+            };
+            offset
+        } else {
+            let mut draw =
+                |radius: i32| rng.next_u32_bounded((2 * radius + 1) as u32) as i32 - radius;
+            (draw(horizontal), draw(vertical), draw(horizontal))
+        };
+        let p = origin.offset(x, y, z);
+        if p != origin
+            && cache.is_loaded(p.chunk_pos())
+            && crate::entity::physics::is_water(cache.get_block(p))
+            && BlockCollisionTable::global()
+                .boxes(cache.get_block(p))
+                .is_empty()
+            && threat.is_none_or(|t| {
+                Vec3::new(p.x as f64 + 0.5, p.y as f64 + 0.5, p.z as f64 + 0.5).distance_squared(t)
+                    >= pos.distance_squared(t)
+            })
+        {
+            return Some(p);
+        }
+    }
+    None
 }
 
 fn escape_ground(

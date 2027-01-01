@@ -1121,9 +1121,11 @@ impl ServerLevel {
         // PanicGoal reads the last applied damage, including environmental
         // sources without an attacker. A later non-trigger replaces that memory.
         if !died
-            && let Some((core, age)) = self
-                .entities
-                .query_one_mut::<(&MobCore, &mut Ageable)>(victim_id)
+            && let Some((core, age, aquatic)) = self.entities.query_one_mut::<(
+                &MobCore,
+                Option<&mut Ageable>,
+                Option<&mut crate::entity::aquatic::AquaticMob>,
+            )>(victim_id)
             && crate::entity::ai::goals_for_mob(core.mob_kind)
                 .contains(&crate::entity::ai::MobGoal::Panic)
         {
@@ -1132,7 +1134,7 @@ impl ServerLevel {
             } else {
                 &self.gameplay_data.tags
             };
-            age.panic_damage_tick = tags
+            let panic_tick = tags
                 .has_damage_tag(
                     if matches!(core.mob_kind, MobKind::Wolf | crate::entity::ai::PANDADATA) {
                         "minecraft:panic_environmental_causes"
@@ -1142,7 +1144,12 @@ impl ServerLevel {
                     damage_type_id,
                 )
                 .then_some(self.current_tick);
-            age.love_ticks = 0;
+            if let Some(age) = age {
+                age.panic_damage_tick = panic_tick;
+                age.love_ticks = 0;
+            } else if let Some(fish) = aquatic {
+                fish.panic_damage_tick = panic_tick;
+            }
         }
 
         if !died

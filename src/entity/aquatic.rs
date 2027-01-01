@@ -101,6 +101,7 @@ pub(crate) struct AquaticMob {
     pub tongue_target: Option<i32>,
     pub pose: u8,
     pub puff: u8,
+    pub(crate) panic_damage_tick: Option<u64>,
     inflate: u8,
     deflate: u8,
 }

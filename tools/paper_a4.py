@@ -1,4 +1,4 @@
-"""Sample A4–A6 lifecycle transitions from a frozen, disposable Paper world."""
+"""Sample A4–A7 lifecycle transitions from a frozen, disposable Paper world."""
 from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -24,6 +24,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
     console.command("fill 0 79 -16 47 79 31 dirt")
     if parrot:
         return parrot_scene(console)
+    if puffers:
+        return puffer_scene(console)
     if bees:
         return bee_scene(console)
     if equines:
@@ -566,6 +568,23 @@ def parrot_scene(console):
                    "variant": int(re.search(r"entity data: (\d+)", console.command(pet + "Variant")).group(1)),
                    "owner": "[I; 1, 2, 3, 4]" in console.command(pet + "Owner"),
                    "sitting": "entity data: 1b" in console.command(pet + "Sitting")})
+    return frames
+
+
+def puffer_scene(console):
+    # An opaque wall separates the threat from the fish. Puffing ignores sight.
+    console.command("fill 7 79 7 9 81 9 stone", "setblock 8 80 8 water",
+                    'summon pufferfish 8.5 80 8.5 {Tags:["probe"],PersistenceRequired:1b}',
+                    'summon pig 10.5 80 8.5 {NoAI:1b,Tags:["threat"]}')
+    frames = []
+    last = 0
+    for tick in (1, 3, 40, 41, 42, 44, 104, 106, 108, 144, 146, 148):
+        console.step(tick - last)
+        last = tick
+        out = console.command("data get entity @e[tag=probe,limit=1] PuffState")
+        frames.append({"tick": tick, "puff": int(re.search(r"entity data: (\d+)", out).group(1))})
+        if tick == 44:
+            console.command("tp @e[tag=threat] 20.5 80 8.5")
     return frames
 
 
@@ -1229,4 +1248,5 @@ if __name__ == "__main__":
                 "--fox" in sys.argv[2:],
                 "--equines" in sys.argv[2:],
                 "--bees" in sys.argv[2:],
+                "--puffers" in sys.argv[2:],
             ), indent=2))
