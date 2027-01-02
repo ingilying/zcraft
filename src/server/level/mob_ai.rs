@@ -29,7 +29,7 @@ use crate::entity::{
     build_mob_entity, mob_uses_brain,
 };
 use crate::entity::{
-    ai::{BEE, DOLPHIN, FOX, SQUID, STRIDER},
+    ai::{BEE, DOLPHIN, FOX, SQUID, STRIDER, TURTLE},
     components::{BeeState, EquineState, FoxState, StriderState},
 };
 use crate::protocol::entity_data::{
@@ -483,6 +483,7 @@ fn swell_in_reach(
 fn panic_speed(kind: MobKind) -> f64 {
     match kind {
         k if k.is_abstract_fish() => 1.25,
+        TURTLE => 1.2,
         k if k.is_equine() => 1.2,
         FOX => 2.2,
         STRIDER => 1.65,
@@ -500,15 +501,22 @@ fn panic_recent(last: Option<u64>, now: u64) -> bool {
 }
 
 // BlockPos.withinBoxByManhattanDistance(pos, 5, 1, 5) visits positive Z first.
-fn panic_water(origin: BlockPos, mut water: impl FnMut(BlockPos) -> bool) -> Option<BlockPos> {
-    for depth in 0i32..=11 {
-        let x = depth.min(5);
+fn panic_water(origin: BlockPos, water: impl FnMut(BlockPos) -> bool) -> Option<BlockPos> {
+    panic_water_range(origin, 5, water)
+}
+fn panic_water_range(
+    origin: BlockPos,
+    radius: i32,
+    mut water: impl FnMut(BlockPos) -> bool,
+) -> Option<BlockPos> {
+    for depth in 0i32..=2 * radius + 1 {
+        let x = depth.min(radius);
         for dx in -x..=x {
             let left = depth - dx.abs();
             let y = left.min(1);
             for dy in -y..=y {
                 let z = left - dy.abs();
-                if z > 5 {
+                if z > radius {
                     continue;
                 }
                 let p = origin.offset(dx, dy, z);
@@ -534,7 +542,7 @@ fn tempt_speed(kind: MobKind) -> f64 {
         MobKind::Cat | crate::entity::ai::OCELOT => 0.6,
         MobKind::Pig => 1.2,
         MobKind::Cow | crate::entity::ai::MOOSHROOM => 1.25,
-        MobKind::Sheep => 1.1,
+        MobKind::Sheep | TURTLE => 1.1,
         _ => 1.,
     }
 }
@@ -3099,7 +3107,12 @@ impl ServerLevel {
                         let mut cache =
                             OwnedChunkReadCache::new(self.chunks_for_dimension(inputs.dim));
                         let origin = inputs.pos.block_pos();
-                        let water = if self
+                        let water = if kind == TURTLE {
+                            panic_water_range(origin, 7, |p| {
+                                cache.is_loaded(p.chunk_pos())
+                                    && crate::entity::physics::is_water(cache.get_block(p))
+                            })
+                        } else if self
                             .entities
                             .get_comp::<LivingStats>(id)
                             .is_some_and(|s| s.fire_ticks > 0)
@@ -3298,6 +3311,17 @@ impl ServerLevel {
                     }
                     MobGoal::PufferfishPuff => inputs.puffer_threat,
                     MobGoal::FollowFlockLeader => leader.is_some(),
+                    MobGoal::TurtleWater
+                    | MobGoal::TurtleLayEgg
+                    | MobGoal::TurtleHome
+                    | MobGoal::TurtleTravel => self.turtle_goal(
+                        inputs,
+                        goal,
+                        running,
+                        baby,
+                        age.as_ref().is_some_and(|a| a.love_ticks > 0),
+                        &mut rng.borrow_mut(),
+                    ),
                     MobGoal::GuardianBeam => inputs.has_target,
                     MobGoal::GuardianHome => {
                         if running {
@@ -3395,7 +3419,18 @@ impl ServerLevel {
                                         |nav| !nav.is_done() || nav.delayed_recompute,
                                     ));
                         }
-                        if kind == STRIDER {
+                        if kind == TURTLE {
+                            if inputs.in_water
+                                || no_action >= 100
+                                || self
+                                    .entities
+                                    .get_comp::<crate::entity::aquatic::TurtleState>(id)
+                                    .is_some_and(|t| t.egg || t.home_ticks > 0)
+                                || rng.borrow_mut().next_u32_bounded(50) != 0
+                            {
+                                return false;
+                            }
+                        } else if kind == STRIDER {
                             if no_action >= 100
                                 || rng.borrow_mut().next_u32_bounded(reduced_tick_delay(60)) != 0
                             {
@@ -5308,6 +5343,7 @@ impl ServerLevel {
         self.stroll_queue.begin(self.ai_budget.max_stroll_starts);
         let mut grown_babies = Vec::new();
         let mut equine_events = equine::EquineEvents::default();
+        let mut turtle_eggs = Vec::new();
         let mut births = Vec::new();
         let mut tadpoles = Vec::new();
         let mut squids = Vec::new();
@@ -6736,7 +6772,10 @@ impl ServerLevel {
                         &mut metadata_broadcasts,
                     );
                 }
-                let species_destination = if mob_kind == DOLPHIN {
+                let species_destination = if mob_kind == TURTLE {
+                    self.turtle_step(mob_id, &dim_id, mob_pos, fluid.water(), &mut target_random)
+                        .await
+                } else if mob_kind == DOLPHIN {
                     self.dolphin_step(mob_id, &dim_id, mob_pos, full_ai, &mut target_random)
                 } else if mob_kind == BEE {
                     let result = self
@@ -7995,20 +8034,24 @@ impl ServerLevel {
                                                 parent.age_ticks = 6000;
                                                 parent.love_ticks = 0;
                                             }
-                                            births.push((
-                                                dim_id.clone(),
-                                                offspring,
-                                                mob_pos,
-                                                owner_uuid,
-                                                mob_kind.is_llama().then_some((mob_id, target)),
-                                                (mob_kind == FOX).then(|| {
-                                                    (
-                                                        mob_id,
-                                                        target,
-                                                        target_random.next_u32_bounded(2) == 0,
-                                                    )
-                                                }),
-                                            ));
+                                            if mob_kind == TURTLE {
+                                                turtle_eggs.push((mob_id, dim_id.clone(), mob_pos));
+                                            } else {
+                                                births.push((
+                                                    dim_id.clone(),
+                                                    offspring,
+                                                    mob_pos,
+                                                    owner_uuid,
+                                                    mob_kind.is_llama().then_some((mob_id, target)),
+                                                    (mob_kind == FOX).then(|| {
+                                                        (
+                                                            mob_id,
+                                                            target,
+                                                            target_random.next_u32_bounded(2) == 0,
+                                                        )
+                                                    }),
+                                                ));
+                                            }
                                         }
                                     }
                                 }
@@ -8608,6 +8651,7 @@ impl ServerLevel {
                 phantom_opt,
                 aquatic,
                 guardian,
+                turtle,
             )) = self.entities.query_handle_mut::<(
                 &mut Transform,
                 &MobNavigation,
@@ -8620,6 +8664,7 @@ impl ServerLevel {
                 Option<&mut PhantomState>,
                 Option<&mut crate::entity::aquatic::AquaticMob>,
                 Option<&mut GuardianState>,
+                Option<&mut crate::entity::aquatic::TurtleState>,
             )>(mob_handle)
             {
                 let old_yaw = tf.yaw;
@@ -8628,7 +8673,47 @@ impl ServerLevel {
                 let old_body_yaw = controls.body_yaw;
                 let bb_width = collider.half_width * 2.0;
                 let cube_size = size_opt.map(|s| s.0);
-                let velocity = if let Some(g) = guardian {
+                let velocity = if let Some(t) = turtle
+                    && in_water
+                {
+                    ent_vel.0.y += 0.005;
+                    let m = &controls.move_control;
+                    let delta = Vec3::new(
+                        m.wanted.x - mob_pos.x,
+                        m.wanted.y - mob_pos.y,
+                        m.wanted.z - mob_pos.z,
+                    );
+                    let len = delta.length_squared().sqrt();
+                    if nav.is_done()
+                        || m.operation != crate::entity::ai::MoveOperation::MoveTo
+                        || len < 1e-5
+                    {
+                        t.speed = 0.;
+                        Vec3::ZERO
+                    } else {
+                        let home = Vec3::new(
+                            t.home.x as f64 + 0.5,
+                            t.home.y as f64 + 0.5,
+                            t.home.z as f64 + 0.5,
+                        );
+                        if mob_pos.distance_squared(home) >= 256. {
+                            t.speed = (t.speed / 2.).max(0.08);
+                        }
+                        if collider.height < 0.2 {
+                            t.speed = (t.speed / 3.).max(0.06);
+                        }
+                        tf.yaw = crate::entity::ai::rotlerp(
+                            tf.yaw,
+                            delta.z.atan2(delta.x).to_degrees() as f32 - 90.,
+                            90.,
+                        );
+                        controls.body_yaw = tf.yaw;
+                        t.speed += (move_speed * m.speed_modifier - t.speed) * 0.125;
+                        ent_vel.0.y += t.speed * delta.y / len * 0.1;
+                        let (sin, cos) = f64::from(tf.yaw).to_radians().sin_cos();
+                        Vec3::new(-sin * t.speed, 0., cos * t.speed)
+                    }
+                } else if let Some(g) = guardian {
                     let old = g.moving;
                     let v = g.steer(mob_id, tf, controls, nav.is_done(), ent_vel, move_speed);
                     if g.moving != old {
@@ -8903,6 +8988,16 @@ impl ServerLevel {
         ) = self.stroll_queue.finish();
         self.navigation_scratch = scratch;
         self.apply_equine_events(equine_events);
+        for (id, dim, pos) in turtle_eggs {
+            if let Some(t) = self
+                .entities
+                .query_one_mut::<&mut crate::entity::aquatic::TurtleState>(id)
+            {
+                t.egg = true;
+            }
+            self.marine_sync(id, (17, EntityDataValue::Boolean(true)));
+            self.spawn_experience_orbs(&dim, pos, 3);
+        }
         for (dim, kind, pos, owner, llama_parents, fox_parents) in births {
             if let Some(child) = self.spawn_baby_mob(&dim, kind, pos) {
                 if let Some(h) = self.entities.query_one_mut::<&mut EquineState>(child) {
@@ -8963,6 +9058,12 @@ impl ServerLevel {
             self.spawn_experience_orbs(&dim, pos, 3);
         }
         for id in grown_babies {
+            if self.mob_kind(id) == Some(TURTLE)
+                && let Some(pos) = self.entity_position(id)
+                && let Some(scute) = ItemStack::from_name("minecraft:turtle_scute", 1)
+            {
+                self.spawn_item_entity_in(&self.entity_dimension(id), scute, pos, 10);
+            }
             let sulfur = self.mob_kind(id).is_some_and(MobKind::is_sulfur_cube);
             self.set_mob_baby(id, false);
             if sulfur {
@@ -14475,3 +14576,4 @@ mod fox;
 mod guardian;
 mod marine;
 mod school;
+mod turtle;

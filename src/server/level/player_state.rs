@@ -2530,7 +2530,7 @@ impl ServerLevel {
         let bee_food = mob_kind == crate::entity::ai::BEE
             && crate::core::TagRegistry::global().has_item_tag("minecraft:bee_food", item_name);
         if bee_food
-            || (mob_kind == crate::entity::ai::FOX
+            || (matches!(mob_kind, crate::entity::ai::FOX | crate::entity::ai::TURTLE)
                 && mob_kind.tempt_item_names().contains(&item_name))
         {
             if !matches!(hand, 0 | 1)
@@ -2552,9 +2552,17 @@ impl ServerLevel {
         if !is_baby
             && (bee_food || axolotl_food || mob_kind.tempt_item_names().contains(&item_name))
         {
+            if self
+                .entities
+                .get_comp::<crate::entity::aquatic::TurtleState>(target_id)
+                .is_some_and(|t| t.egg)
+            {
+                return;
+            }
             let breed_goal = matches!(
                 mob_kind,
-                MobKind::Cow
+                crate::entity::ai::TURTLE
+                    | MobKind::Cow
                     | crate::entity::ai::MOOSHROOM
                     | crate::entity::ai::FOX
                     | crate::entity::ai::BEE

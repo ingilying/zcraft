@@ -230,6 +230,13 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
         equipment.insert("saddle", NbtTag::Compound(saddle.to_nbt()));
         tag.insert("equipment", NbtTag::Compound(equipment));
     }
+    if let Some(t) = entity.get::<&super::aquatic::TurtleState>() {
+        tag.insert(
+            "home_pos",
+            NbtTag::IntArray(vec![t.home.x, t.home.y, t.home.z]),
+        );
+        tag.insert("has_egg", NbtTag::Byte(i8::from(t.egg)));
+    }
     if let Some(d) = entity.get::<&super::aquatic::DolphinState>() {
         tag.insert("GotFish", NbtTag::Byte(d.fed.into()));
         tag.insert("Moistness", NbtTag::Int(d.moisture));
@@ -771,6 +778,14 @@ pub fn entity_from_nbt_at(
             .filter(|v| v.get_string("id") == Some("minecraft:saddle"))
             .and_then(ItemStack::from_nbt)
             .filter(|i| !i.is_empty());
+    }
+    if let Some(t) = out.get_mut::<&mut super::aquatic::TurtleState>() {
+        t.egg = tag.get_byte("has_egg") == Some(1);
+        if let Some(NbtTag::IntArray(v)) = tag.get("home_pos")
+            && v.len() == 3
+        {
+            t.home = BlockPos::new(v[0], v[1], v[2]);
+        }
     }
     if let Some(d) = out.get_mut::<&mut super::aquatic::DolphinState>() {
         d.moisture = tag.get_int("Moistness").unwrap_or(2400);

@@ -378,3 +378,34 @@ fn pufferfish_thresholds_match_paper() {
     assert!(fish.tick_puff(false));
     assert_eq!(fish.puff, 0);
 }
+
+/// Only the nesting beach and pregnancy persist across a reload.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TurtleState {
+    pub home: crate::core::BlockPos,
+    pub egg: bool,
+    pub digging: u16,
+    pub nest: Option<crate::core::BlockPos>,
+    pub water: Option<crate::core::BlockPos>,
+    pub travel: Option<crate::core::BlockPos>,
+    pub search: [u16; 2],
+    pub tries: [u16; 2],
+    pub home_ticks: u16,
+    pub speed: f64,
+}
+impl TurtleState {
+    pub fn new(home: crate::core::BlockPos) -> Self {
+        Self {
+            home,
+            egg: false,
+            digging: 0,
+            nest: None,
+            water: None,
+            travel: None,
+            search: [0; 2],
+            tries: [0; 2],
+            home_ticks: 0,
+            speed: 0.,
+        }
+    }
+}

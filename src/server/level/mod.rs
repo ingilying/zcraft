@@ -2026,6 +2026,19 @@ impl ServerLevel {
                 crate::protocol::entity_data::EntityDataValue::Boolean(b.standing),
             ));
         }
+        if let Some(t) = self
+            .entities
+            .get_comp::<crate::entity::aquatic::TurtleState>(target_id)
+        {
+            mob_metadata.push((
+                17,
+                crate::protocol::entity_data::EntityDataValue::Boolean(t.egg),
+            ));
+            mob_metadata.push((
+                18,
+                crate::protocol::entity_data::EntityDataValue::Boolean(t.digging > 0),
+            ));
+        }
         if let Some(g) = self
             .entities
             .get_comp::<crate::entity::GuardianState>(target_id)

@@ -558,6 +558,7 @@ impl MobKind {
             SKELETON_HORSE | ZOMBIE_HORSE => 0.2,
             BEE | FOX => 0.3,
             STRIDER => 0.175,
+            TURTLE => 0.25,
             DOLPHIN => 1.2,
             Self::Guardian => 0.5,
             ELDER => 0.3,
@@ -749,6 +750,7 @@ impl MobKind {
         }
         match self {
             Self::GlowSquid => (0.25, 0.5),
+            TURTLE => (0.18, 0.12),
             DOLPHIN => (0.45 * 0.65, 0.6 * 0.65),
             Self::Chicken => (0.15, 0.4),
             Self::Villager
@@ -869,6 +871,7 @@ impl MobKind {
             ],
             LLAMA | TRADER_LLAMA => &["minecraft:hay_block"],
             ZOMBIE_HORSE => &["minecraft:red_mushroom"],
+            TURTLE => &["minecraft:seagrass"],
             FOX => &["minecraft:sweet_berries", "minecraft:glow_berries"],
             STRIDER => &["minecraft:warped_fungus"],
             Self::Cow | MOOSHROOM | Self::Sheep => &["minecraft:wheat"],
@@ -997,6 +1000,10 @@ pub enum MobGoal {
     BeeWander,
     FoxSleep,
     GoToLava,
+    TurtleLayEgg,
+    TurtleWater,
+    TurtleHome,
+    TurtleTravel,
     GuardianBeam,
     GuardianHome,
     LookAtGuardian,
@@ -1046,7 +1053,9 @@ impl MobGoal {
     pub const fn requires_update_every_tick(self) -> bool {
         matches!(
             self,
-            Self::GuardianBeam
+            Self::TurtleLayEgg
+                | Self::TurtleWater
+                | Self::GuardianBeam
                 | Self::SquidFlee
                 | Self::RandomStand
                 | Self::CatLieOnBlock
@@ -1105,6 +1114,8 @@ pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
         MobGoal::MoveThroughVillage => GOAL_MOVE,
         MobGoal::RestrictSun => 0,
         MobGoal::FleeSun => GOAL_MOVE,
+        MobGoal::TurtleTravel | MobGoal::TurtleHome => 0,
+        MobGoal::TurtleWater | MobGoal::TurtleLayEgg => GOAL_MOVE | GOAL_JUMP,
         MobGoal::GuardianBeam | MobGoal::GuardianHome => GOAL_MOVE | GOAL_LOOK,
         MobGoal::LookAtGuardian | MobGoal::LookAtStrider | MobGoal::Beg | MobGoal::LookAtPlayer => {
             GOAL_LOOK
@@ -1279,6 +1290,10 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
         MobGoal::BeeWander => 8,
         MobGoal::FoxSleep => 7,
         MobGoal::GoToLava => 4,
+        MobGoal::TurtleTravel => 7,
+        MobGoal::TurtleHome => 4,
+        MobGoal::TurtleWater => 3,
+        MobGoal::TurtleLayEgg => 1,
         MobGoal::GuardianBeam => 4,
         MobGoal::GuardianHome => 5,
         MobGoal::LookAtGuardian => 8,
@@ -1374,6 +1389,11 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
         ("minecraft:fox", MobGoal::Float | MobGoal::ClimbPowderSnow) => 0,
         ("minecraft:bee", MobGoal::MeleeChase) => 0,
         ("minecraft:bee", MobGoal::Float) => 9,
+        ("minecraft:turtle", MobGoal::Panic) => 0,
+        ("minecraft:turtle", MobGoal::Breed) => 1,
+        ("minecraft:turtle", MobGoal::TemptFood) => 2,
+        ("minecraft:turtle", MobGoal::LookAtPlayer) => 8,
+        ("minecraft:turtle", MobGoal::RandomStroll) => 9,
         ("minecraft:bee", MobGoal::Breed) => 2,
         ("minecraft:bee", MobGoal::FollowParent) => 5,
         ("minecraft:fox", MobGoal::FleeSun) => 6,
@@ -1592,6 +1612,7 @@ pub(crate) const ZOMBIE_HORSE: MobKind = generic_kind("minecraft:zombie_horse");
 pub(crate) const SKELETON_HORSE: MobKind = generic_kind("minecraft:skeleton_horse");
 pub(crate) const LLAMA: MobKind = generic_kind("minecraft:llama");
 pub(crate) const TRADER_LLAMA: MobKind = generic_kind("minecraft:trader_llama");
+pub(crate) const TURTLE: MobKind = generic_kind("minecraft:turtle");
 pub(crate) const ELDER: MobKind = generic_kind("minecraft:elder_guardian");
 impl MobKind {
     pub(crate) fn is_guardian(self) -> bool {
@@ -2475,6 +2496,17 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
         {
             &[MobGoal::MeleeChase, MobGoal::RandomStroll]
         }
+        TURTLE => &[
+            MobGoal::Panic,
+            MobGoal::Breed,
+            MobGoal::TurtleLayEgg,
+            MobGoal::TemptFood,
+            MobGoal::TurtleWater,
+            MobGoal::TurtleHome,
+            MobGoal::TurtleTravel,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomStroll,
+        ],
         SQUID | MobKind::GlowSquid => &[MobGoal::SquidRandom, MobGoal::SquidFlee],
         DOLPHIN => &[
             MobGoal::BreathAir,
@@ -4324,6 +4356,10 @@ mod tests {
             MobGoal::BeeWander => "BeeWander",
             MobGoal::FoxSleep => "FoxSleep",
             MobGoal::GoToLava => "GoToLava",
+            MobGoal::TurtleLayEgg => "TurtleLayEgg",
+            MobGoal::TurtleWater => "TurtleWater",
+            MobGoal::TurtleHome => "TurtleHome",
+            MobGoal::TurtleTravel => "TurtleTravel",
             MobGoal::GuardianBeam => "GuardianBeam",
             MobGoal::GuardianHome => "GuardianHome",
             MobGoal::LookAtGuardian => "LookAtGuardian",
@@ -4441,6 +4477,10 @@ mod tests {
             MobGoal::PufferfishPuff,
             MobGoal::FoxSleep,
             MobGoal::GoToLava,
+            MobGoal::TurtleLayEgg,
+            MobGoal::TurtleWater,
+            MobGoal::TurtleHome,
+            MobGoal::TurtleTravel,
             MobGoal::GuardianBeam,
             MobGoal::GuardianHome,
             MobGoal::LookAtGuardian,

@@ -1736,6 +1736,9 @@ pub fn build_mob_entity(
     if matches!(mob_kind, super::ai::SQUID | MobKind::GlowSquid) {
         builder.add(super::aquatic::SquidState::default());
     }
+    if mob_kind == super::ai::TURTLE {
+        builder.add(super::aquatic::TurtleState::new(pos.block_pos()));
+    }
     if mob_kind == super::ai::DOLPHIN {
         builder.add(super::aquatic::DolphinState {
             moisture: 2400,

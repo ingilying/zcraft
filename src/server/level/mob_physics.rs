@@ -458,6 +458,11 @@ fn step_mob_inner(
     };
     let jump_threshold = if collider.height < 0.4 { 0. } else { 0.4 };
     let post_mode = match nav {
+        NavigationKind::Amphibious if kind == crate::entity::ai::TURTLE && fluid.water() => {
+            vel.x += intent.x * 0.098;
+            vel.z += intent.z * 0.098;
+            PostMoveMode::Fish
+        }
         NavigationKind::Ground | NavigationKind::Amphibious | NavigationKind::Climber => {
             if let Fluid::Lava(depth) | Fluid::Water(depth) = fluid {
                 let shallow = depth <= jump_threshold;
