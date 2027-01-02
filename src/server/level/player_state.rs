@@ -1784,6 +1784,14 @@ impl ServerLevel {
                 (!stack.is_empty()).then_some((slot, stack.item_id))
             })
             .flatten();
+        if self.mob_kind(target_id) == Some(crate::entity::ai::ALLAY)
+            && matches!(hand, 0 | 1)
+            && self.can_act(entity_id)
+            && self.in_interaction_range(entity_id, target_id)
+        {
+            self.interact_allay(entity_id, target_id, hand, held_info);
+            return;
+        }
         if let Some(kind) = self.mob_kind(target_id)
             && kind.is_nautilus()
         {
@@ -2838,7 +2846,7 @@ impl ServerLevel {
         }
     }
 
-    fn consume_held_item(&mut self, entity_id: EntityId, slot: usize) {
+    pub(super) fn consume_held_item(&mut self, entity_id: EntityId, slot: usize) {
         if let Some(player) = self.entities.player_mut(entity_id)
             && player.game_mode != crate::entity::GameMode::Creative
         {

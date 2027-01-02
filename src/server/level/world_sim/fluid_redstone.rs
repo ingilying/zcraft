@@ -1086,6 +1086,7 @@ impl ServerLevel {
     }
 
     pub(super) fn play_note_block_sound(&self, dim: &str, pos: BlockPos, note: u32) {
+        self.hear_note(dim, pos);
         if let Some(sound_id) =
             crate::core::GameplayTables::global().sound_event_id("minecraft:block.note_block.harp")
         {

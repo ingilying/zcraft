@@ -611,6 +611,13 @@ impl ServerLevel {
             }
         };
 
+        if self.mob_kind(victim_id) == Some(crate::entity::ai::ALLAY)
+            && let Some(uuid) = attacker_id.and_then(|a| self.entity_uuid(a))
+            && self.mob_brain_memory(victim_id, crate::entity::MemoryModuleType::LikedPlayer)
+                == Some(crate::entity::MemoryValue::Uuid(uuid))
+        {
+            return DamageOutcome::Ignored;
+        }
         if !can_hurt || amount <= 0.0 {
             return DamageOutcome::Ignored;
         }
@@ -1283,6 +1290,7 @@ impl ServerLevel {
                     mob_kind,
                     crate::entity::ai::FROG
                         | crate::entity::ai::GOAT
+                        | crate::entity::ai::ALLAY
                         | crate::entity::ai::SNIFFER
                         | crate::entity::ai::ARMADILLO
                         | crate::entity::ai::TADPOLE
@@ -1482,6 +1490,9 @@ impl ServerLevel {
                                     .get_comp::<SulfurCubeState>(victim_id)
                                     .is_some_and(|s| s.is_primed()))
                     });
+                if self.mob_kind(victim_id) == Some(crate::entity::ai::ALLAY) {
+                    self.drop_helper_items(victim_id, &victim_dim, victim_pos);
+                }
                 let sulfur_body = self
                     .entities
                     .get_comp::<SulfurCubeState>(victim_id)

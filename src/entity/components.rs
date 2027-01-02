@@ -548,6 +548,13 @@ pub(crate) struct SnifferState {
     pub drop_tick: i32,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct AllayState {
+    pub cargo: ItemStack,
+    pub jukebox: Option<(BlockPos, u64)>,
+    pub cooldown: i64,
+    pub give_ticks: u8,
+}
 /// Armadillo.state from Paper NBT. Only idle armadillos repel spiders.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ArmadilloState {
@@ -1628,7 +1635,11 @@ pub const fn mob_has_default_hand_equipment(kind: MobKind) -> bool {
     kind.is_abstract_skeleton()
         || matches!(
             kind,
-            super::ai::FOX | super::ai::DOLPHIN | MobKind::Illusioner | MobKind::Witch
+            super::ai::ALLAY
+                | super::ai::FOX
+                | super::ai::DOLPHIN
+                | MobKind::Illusioner
+                | MobKind::Witch
         )
 }
 
@@ -1857,6 +1868,14 @@ pub fn build_mob_entity(
         }
         super::ai::SILVERFISH => {
             builder.add(SilverfishState::default());
+        }
+        super::ai::ALLAY => {
+            builder.add(AllayState {
+                cargo: ItemStack::empty(),
+                jukebox: None,
+                cooldown: 0,
+                give_ticks: 0,
+            });
         }
         super::ai::SNIFFER => {
             builder.add(SnifferState::default());

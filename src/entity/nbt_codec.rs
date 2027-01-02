@@ -153,6 +153,17 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
         equipment.insert("head", NbtTag::Compound(head.0.to_nbt()));
         tag.insert("equipment", NbtTag::Compound(equipment));
     }
+    if let Some(a) = entity.get::<&super::components::AllayState>() {
+        tag.insert("DuplicationCooldown", NbtTag::Long(a.cooldown));
+        tag.insert(
+            "Inventory",
+            NbtTag::List(if a.cargo.is_empty() {
+                vec![]
+            } else {
+                vec![NbtTag::Compound(a.cargo.to_nbt())]
+            }),
+        );
+    }
     if let Some(hand) = entity.get::<&HandEquipment>() {
         tag.insert(
             "HandItems",
@@ -547,6 +558,14 @@ pub fn entity_from_nbt_at(
         g.horns = ["HasLeftHorn", "HasRightHorn"].map(|k| {
             tag.get_int("Age").unwrap_or_default() < 0 || tag.get_byte(k).unwrap_or(1) != 0
         });
+    }
+    if let Some(a) = out.get_mut::<&mut super::components::AllayState>() {
+        a.cooldown = tag.get_long("DuplicationCooldown").unwrap_or(0).max(0);
+        if let Some(NbtTag::Compound(item)) = tag.get_list("Inventory").and_then(|l| l.first())
+            && let Some(stack) = ItemStack::from_nbt(item)
+        {
+            a.cargo = stack;
+        }
     }
     if let Some(t) = out.get_mut::<&mut ArmadilloTimers>() {
         t.scute = tag.get_int("scute_time").unwrap_or(t.scute);

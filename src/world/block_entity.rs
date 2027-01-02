@@ -11,6 +11,10 @@ use crate::nbt::{NbtCompound, NbtTag};
 /// Core block entity variants persisted in Anvil `block_entities` lists.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BlockEntity {
+    Jukebox {
+        record: ItemStack,
+        end_tick: u64,
+    },
     Chest {
         /// Sparse slot map (`0..27`) -> `ItemStack`.
         items: BTreeMap<u8, ItemStack>,
@@ -51,6 +55,7 @@ pub enum BlockEntity {
 impl BlockEntity {
     pub fn into_item_contents(self) -> Vec<ItemStack> {
         match self {
+            Self::Jukebox { record, .. } => vec![record],
             Self::Chest { items } => items.into_values().collect(),
             Self::Furnace { items, .. } => items.to_vec(),
             Self::Hopper { items } | Self::BrewingStand { items, .. } => items.to_vec(),
@@ -105,6 +110,7 @@ impl BlockEntity {
 
     pub fn id(&self) -> &'static str {
         match self {
+            Self::Jukebox { .. } => "minecraft:jukebox",
             Self::Chest { .. } => "minecraft:chest",
             Self::Sign { .. } => "minecraft:sign",
             Self::Furnace { id, .. } => id,
@@ -124,6 +130,12 @@ impl BlockEntity {
         tag.insert("z", NbtTag::Int(pos.z));
 
         match self {
+            Self::Jukebox { record, end_tick } => {
+                if !record.is_empty() {
+                    tag.insert("RecordItem", NbtTag::Compound(record.to_nbt()));
+                }
+                tag.insert("ZCraftSongEnd", NbtTag::Long(*end_tick as i64));
+            }
             Self::Chest { items } => {
                 let list = items
                     .iter()
@@ -222,6 +234,13 @@ impl BlockEntity {
         let pos = BlockPos::new(tag.get_int("x")?, tag.get_int("y")?, tag.get_int("z")?);
 
         let entity = match id {
+            "minecraft:jukebox" => Self::Jukebox {
+                record: tag
+                    .get_compound("RecordItem")
+                    .and_then(ItemStack::from_nbt)
+                    .unwrap_or_default(),
+                end_tick: tag.get_long("ZCraftSongEnd").unwrap_or_default().max(0) as u64,
+            },
             "minecraft:chest" => {
                 let mut items = BTreeMap::new();
                 if let Some(list) = tag.get_list("Items") {

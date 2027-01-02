@@ -1,6 +1,7 @@
 //! Server-side Paper 26.3 `Brain` runtime (`BrainExecutor`): sensors, shared behaviors,
 //! Frog AI (`TONGUE > LAY_SPAWN > LONG_JUMP > SWIM > IDLE`), and Villager schedules/POIs.
 
+mod allay;
 mod armadillo;
 mod goat;
 mod sniffer;
@@ -1119,6 +1120,9 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                 } else {
                     brain.erase_memory(MemoryModuleType::NearestBed);
                 }
+            }
+            SensorType::NearestItems if self.mob_kind == crate::entity::ai::ALLAY => {
+                self.sense_allay_item(brain)
             }
             SensorType::NearestItems => {
                 let mut nearest: Option<(f64, EntityId)> = None;
@@ -2319,7 +2323,9 @@ impl ServerLevel {
             };
             brain.tick_with(game_time, rng, &mut ctx);
 
-            if mob_kind == crate::entity::ai::SNIFFER {
+            if mob_kind == crate::entity::ai::ALLAY {
+                ctx.update_allay(&mut brain, rng);
+            } else if mob_kind == crate::entity::ai::SNIFFER {
                 ctx.update_sniffer(&mut brain, rng);
             } else if mob_kind == crate::entity::ai::GOAT {
                 ctx.update_goat(&mut brain, rng);

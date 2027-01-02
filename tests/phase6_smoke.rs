@@ -19350,3 +19350,143 @@ async fn a8_sniffer_dig() {
         }
     }
 }
+
+fn a8_click(pos: BlockPos) -> LevelAction {
+    LevelAction::PlayerPlaceBlock {
+        entity_id: 1,
+        hand: 0,
+        pos,
+        direction: zcraft::core::Direction::Up,
+        click_x: 0.5,
+        click_y: 1.,
+        click_z: 0.5,
+        inside: false,
+        sequence: 1,
+    }
+}
+
+#[tokio::test]
+async fn a8_allay_delivery() {
+    use MemoryModuleType as Mem;
+    let (mut level, h, mut rx) = a4_scene_handle().await;
+    level.level_data.mob_griefing = true;
+    let pos = Vec3::new(11.5, 80.5, 10.5);
+    let id = level
+        .spawn_mob(MobKind::by_name("minecraft:allay").unwrap(), pos)
+        .unwrap();
+    let apple = ItemStack::from_name("minecraft:apple", 1).unwrap();
+    level.with_player_mut(1, |p| {
+        p.game_mode = GameMode::Survival;
+        p.inventory.set(36, apple.clone());
+    });
+    let interact = || LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: id,
+        hand: 0,
+    };
+    h.send(interact());
+    level.tick().await;
+    assert_eq!(
+        level.mob_brain_memory(id, Mem::LikedPlayer),
+        level.entity_uuid(1).map(MemoryValue::Uuid)
+    );
+    assert!(!level.hurt(id, Some(1), DamageKind::Melee, 1.));
+    let note = BlockPos::new(12, 80, 11);
+    level
+        .set_world_block(
+            note,
+            GameRegistries::global()
+                .block_state_id("minecraft:note_block")
+                .unwrap(),
+        )
+        .await;
+    h.send(a8_click(note));
+    level.tick().await;
+    drain(&mut rx);
+    assert_eq!(
+        level.mob_brain_memory(id, Mem::LikedNoteblockPosition),
+        Some(MemoryValue::GlobalPos(GlobalPos::new(
+            "minecraft:overworld",
+            note
+        )))
+    );
+    let other = level
+        .spawn_item_entity(ItemStack::from_name("minecraft:stone", 1).unwrap(), pos, 0)
+        .unwrap();
+    let source = level.spawn_item_entity(apple.clone(), pos, 0).unwrap();
+    for _ in 0..60 {
+        level.tick().await;
+        drain(&mut rx);
+        if level.mob_brain_has_memory(id, Mem::ItemPickupCooldownTicks) {
+            break;
+        }
+    }
+    assert!(level.entity_position(other).is_some());
+    assert!(level.entity_position(source).is_none());
+    assert!(level.mob_brain_has_memory(id, Mem::ItemPickupCooldownTicks));
+    assert_eq!(level.count_item_entities(|e| e.stack == apple), 1);
+    level.set_world_block(note, 0).await;
+    level.tick().await;
+    assert!(!level.mob_brain_has_memory(id, Mem::LikedNoteblockPosition));
+    h.send(interact());
+    level.tick().await;
+    assert!(!level.mob_brain_has_memory(id, Mem::LikedPlayer));
+}
+
+#[tokio::test]
+async fn a8_allay_dance() {
+    let (mut level, h, _rx) = a4_scene_handle().await;
+    let kind = MobKind::by_name("minecraft:allay").unwrap();
+    let id = level.spawn_mob(kind, Vec3::new(12., 80.5, 10.5)).unwrap();
+    let jukebox = BlockPos::new(13, 80, 11);
+    level
+        .set_world_block(
+            jukebox,
+            GameRegistries::global()
+                .block_state_id("minecraft:jukebox")
+                .unwrap(),
+        )
+        .await;
+    level.with_player_mut(1, |p| {
+        p.game_mode = GameMode::Survival;
+        p.inventory.set(
+            36,
+            ItemStack::from_name("minecraft:music_disc_13", 1).unwrap(),
+        );
+    });
+    h.send(a8_click(jukebox));
+    level.tick().await;
+    level.with_player_mut(1, |p| {
+        p.inventory.set(
+            36,
+            ItemStack::from_name("minecraft:amethyst_shard", 2).unwrap(),
+        )
+    });
+    for _ in 0..2 {
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: id,
+            hand: 0,
+        });
+        level.tick().await;
+    }
+    let allays = level.find_mobs_by_kind(kind);
+    assert_eq!(allays.len(), 2);
+    for a in allays {
+        assert!(matches!(
+            level
+                .entity_to_nbt(a)
+                .unwrap()
+                .get_long("DuplicationCooldown"),
+            Some(5997..=6000)
+        ));
+    }
+    h.send(a8_click(jukebox));
+    level.tick().await;
+    assert_eq!(
+        level.count_item_entities(
+            |e| e.stack == ItemStack::from_name("minecraft:music_disc_13", 1).unwrap()
+        ),
+        1
+    );
+}

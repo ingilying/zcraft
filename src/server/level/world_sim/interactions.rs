@@ -89,6 +89,75 @@ impl ServerLevel {
 
     /// Attempts to handle a non-sneaking block interaction (doors, trapdoors, fence gates,
     /// buttons). Returns `true` if the click was consumed.
+    pub(super) async fn use_jukebox(
+        &mut self,
+        player: EntityId,
+        hand: i32,
+        dim: &str,
+        pos: BlockPos,
+        state: u32,
+    ) -> bool {
+        use crate::entity::ItemStack;
+        use crate::world::{BlockEntity, VanillaRegistries};
+        let Some(BlockEntity::Jukebox { record, .. }) = self.read_block_entity(dim, pos).await
+        else {
+            return false;
+        };
+        let (record, end_tick) = if record.is_empty() {
+            let Some((slot, mut stack, survival)) = self.with_player(player, |p| {
+                let slot = if hand == 1 {
+                    OFFHAND_SLOT
+                } else {
+                    p.inventory.selected_slot_index()
+                };
+                (
+                    slot,
+                    p.inventory.get(slot).clone(),
+                    p.game_mode != GameMode::Creative,
+                )
+            }) else {
+                return false;
+            };
+            let Some(key) = GameRegistries::global().items.get_key_by_id(stack.item_id) else {
+                return false;
+            };
+            let key = key.to_string();
+            let Some(song) = key
+                .strip_prefix("minecraft:music_disc_")
+                .and_then(|name| VanillaRegistries::global().jukebox_song(name))
+            else {
+                return false;
+            };
+            self.consume_one_in_slot(player, slot, survival);
+            (
+                stack.split(1),
+                self.current_tick + (song.length_seconds * 20.) as u64,
+            )
+        } else {
+            self.spawn_item_entity_in(
+                dim,
+                record,
+                crate::core::Vec3::new(pos.x as f64 + 0.5, pos.y as f64 + 1.1, pos.z as f64 + 0.5),
+                10,
+            );
+            (ItemStack::empty(), 0)
+        };
+        self.set_world_block_in(
+            dim,
+            pos,
+            BlockStateTable::global().with_property(
+                state,
+                "has_record",
+                if record.is_empty() { "false" } else { "true" },
+            ),
+        )
+        .await;
+        self.write_block_entity(dim, pos, BlockEntity::Jukebox { record, end_tick })
+            .await;
+        self.allay_music(dim, pos, (end_tick > 0).then_some(end_tick));
+        true
+    }
+
     pub(super) async fn try_interact_block(
         &mut self,
         dim: &str,

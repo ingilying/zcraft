@@ -954,6 +954,7 @@ impl Chunk {
             w.write_u8(packed);
             w.write_i16(be_pos.y as i16);
             let type_name = match be {
+                BlockEntity::Jukebox { .. } => "minecraft:jukebox",
                 BlockEntity::Chest { .. } => "minecraft:chest",
                 BlockEntity::Sign { .. } => "minecraft:sign",
                 BlockEntity::Furnace { .. } => "minecraft:furnace",

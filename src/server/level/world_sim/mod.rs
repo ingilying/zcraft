@@ -776,6 +776,17 @@ fn sync_block_entity_for_block(
         name.ends_with("_sign")
     };
     match name.as_str() {
+        "minecraft:jukebox" => {
+            if !matches!(chunk.block_entity(pos), Some(BlockEntity::Jukebox { .. })) {
+                chunk.set_block_entity(
+                    pos,
+                    BlockEntity::Jukebox {
+                        record: crate::entity::ItemStack::empty(),
+                        end_tick: 0,
+                    },
+                );
+            }
+        }
         "minecraft:chest"
         | "minecraft:trapped_chest"
         | "minecraft:barrel"

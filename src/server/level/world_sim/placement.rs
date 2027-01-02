@@ -96,6 +96,19 @@ impl ServerLevel {
         if !sneaking {
             let clicked = self.get_world_block_in(&dim, pos).await;
             if let Some(name) = GameRegistries::global().block_name_from_state(clicked) {
+                if name == "minecraft:jukebox"
+                    && game_mode != GameMode::Spectator
+                    && self.use_jukebox(entity_id, hand, &dim, pos, clicked).await
+                {
+                    self.send_to(
+                        entity_id,
+                        OutboundPacket::new(
+                            ids::PLAY_CB_BLOCK_CHANGED_ACK,
+                            encode_block_changed_ack(sequence),
+                        ),
+                    );
+                    return;
+                }
                 if name == "minecraft:dragon_egg" {
                     self.teleport_dragon_egg(&dim, pos, clicked).await;
                     self.send_to(

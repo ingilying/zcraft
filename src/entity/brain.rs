@@ -2400,6 +2400,7 @@ impl MobBrain {
             }
             super::ai::FROG
             | super::ai::TADPOLE
+            | super::ai::ALLAY
             | super::ai::SNIFFER
             | super::ai::GOAT
             | super::ai::ARMADILLO
@@ -2413,7 +2414,14 @@ impl MobBrain {
                 let goat = kind == super::ai::GOAT;
                 let sniffer = kind == super::ai::SNIFFER;
                 let land = goat || sniffer || kind == super::ai::ARMADILLO;
-                let sensors: &[_] = if goat || sniffer {
+                let allay = kind == super::ai::ALLAY;
+                let sensors: &[_] = if allay {
+                    &[
+                        SensorType::NearestLivingEntities,
+                        SensorType::NearestItems,
+                        SensorType::HurtBy,
+                    ]
+                } else if goat || sniffer {
                     &[
                         SensorType::NearestLivingEntities,
                         SensorType::NearestAdult,
@@ -2481,7 +2489,13 @@ impl MobBrain {
                             100,
                             120,
                             BehaviorKind::AnimalPanic {
-                                speed_multiplier: if shell { 1.6 } else { 2.0 },
+                                speed_multiplier: if allay {
+                                    2.5
+                                } else if shell {
+                                    1.6
+                                } else {
+                                    2.0
+                                },
                             },
                         ),
                     ),
@@ -2529,6 +2543,29 @@ impl MobBrain {
                         ),
                     ),
                 ];
+                if allay {
+                    use MemoryModuleType as Mem;
+                    brain.register_memory(Mem::LikedPlayer);
+                    brain.register_memory(Mem::LikedNoteblockPosition);
+                    for memory in [
+                        Mem::LikedNoteblockCooldownTicks,
+                        Mem::ItemPickupCooldownTicks,
+                    ] {
+                        core.push((
+                            0,
+                            BehaviorNode::timed(
+                                vec![(memory, MemoryStatus::ValuePresent)],
+                                60,
+                                60,
+                                BehaviorKind::CountDownCooldownTicks { memory },
+                            ),
+                        ));
+                    }
+                    brain.add_activity_behaviors(Activity::Core, core, vec![], vec![]);
+                    brain.register_activity(Activity::Idle, vec![], vec![]);
+                    brain.use_default_activity();
+                    return Some(brain);
+                }
                 if axolotl || kind == super::ai::ZOMBIE_NAUTILUS {
                     core.remove(0);
                 }
@@ -3322,6 +3359,7 @@ pub fn mob_uses_brain(kind: MobKind) -> bool {
         MobKind::Villager
             | super::ai::FROG
             | super::ai::TADPOLE
+            | super::ai::ALLAY
             | super::ai::SNIFFER
             | super::ai::GOAT
             | super::ai::ARMADILLO

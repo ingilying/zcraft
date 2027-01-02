@@ -2049,6 +2049,16 @@ impl ServerLevel {
                 (18, Data::VarInt(s.drop_tick)),
             ]);
         }
+        if let Some(a) = self
+            .entities
+            .get_comp::<crate::entity::components::AllayState>(target_id)
+        {
+            use crate::protocol::entity_data::EntityDataValue as Data;
+            mob_metadata.extend([
+                (16, Data::Boolean(a.jukebox.is_some())),
+                (17, Data::Boolean(a.cooldown == 0)),
+            ]);
+        }
         if let Some(g) = self
             .entities
             .get_comp::<crate::entity::components::GoatState>(target_id)

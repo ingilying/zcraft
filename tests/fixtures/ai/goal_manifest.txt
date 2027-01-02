@@ -1,6 +1,5 @@
 # mob	selector	priority	goal	source	flags	interval	unseen	status	evidence
-allay	brain	-	-	Allay.makeBrain	-	-	-	pending	-
-allay	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
+allay	brain	-	-	Allay.makeBrain	-	-	-	pass:MobBrain	test:a8_allay_delivery
 armadillo	brain	-	-	Armadillo.makeBrain	-	-	-	pass:MobBrain	test:a8_armadillo_danger
 axolotl	brain	-	-	Axolotl.makeBrain	-	-	-	pass:MobBrain	test:a7_hunters_match_dedicated_paper
 bat	none	-	-	Bat	-	-	-	absent	test:a6_bat_matches_dedicated_paper
