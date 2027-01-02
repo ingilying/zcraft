@@ -21051,3 +21051,28 @@ async fn a8_hoglins_match_dedicated_paper() {
         assert_eq!(actual, frame);
     }
 }
+
+#[tokio::test]
+async fn a8_baby_piglin_waits_for_pickup_delay_and_keeps_gold() {
+    let (mut level, mut rx) = a4_scene().await;
+    level.level_data.mob_griefing = true;
+    let pos = Vec3::new(22.5, 80., 8.5);
+    let pig = level.spawn_mob(MobKind::Piglin, pos).unwrap();
+    assert!(level.set_mob_baby(pig, true));
+    let gold = ItemStack::from_name("minecraft:gold_ingot", 1).unwrap();
+    let item = level.spawn_item_entity(gold.clone(), pos, 60).unwrap();
+    assert!(level.set_entity_velocity(item, Vec3::ZERO));
+    for tick in 1..=210 {
+        level.set_entity_position(pig, pos);
+        level.tick().await;
+        drain(&mut rx);
+        if tick == 50 {
+            assert!(level.entity_position(item).is_some());
+        }
+        if tick == 90 {
+            assert!(level.entity_position(item).is_none());
+        }
+    }
+    assert_eq!(a8_hand(&level, pig), gold);
+    assert_eq!(level.count_item_entities(|e| e.stack == gold), 0);
+}

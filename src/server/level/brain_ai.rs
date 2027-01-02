@@ -1160,7 +1160,8 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
             }
             SensorType::NearestItems => {
                 let mut nearest: Option<(f64, EntityId)> = None;
-                for (ident, tf, _) in self
+                let eye = self.mob_eye();
+                for (ident, tf, item) in self
                     .level
                     .entities
                     .query::<(&EntityIdentity, &Transform, &ItemEntityData)>()
@@ -1170,7 +1171,12 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                         continue;
                     }
                     let d2 = mob_pos.distance_squared(tf.position);
-                    if d2 <= 256.0 && nearest.is_none_or(|(bd, _)| d2 < bd) {
+                    if d2 <= 256.0
+                        && nearest.is_none_or(|(bd, _)| d2 < bd)
+                        && (self.mob_kind != MobKind::Piglin
+                            || (piglin::is_loved_item(&item.stack)
+                                && mob_has_line_of_sight_cached(self.cache, eye, tf.position)))
+                    {
                         nearest = Some((d2, ident.id));
                     }
                 }

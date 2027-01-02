@@ -7,39 +7,70 @@ use crate::protocol::packets::ids;
 use crate::server::level::OutboundPacket;
 use MemoryModuleType as Mem;
 
-const BARTER_ENTRIES: &[(&str, u32, u8, u8)] = &[
-    ("minecraft:book", 5, 1, 1),
-    ("minecraft:iron_boots", 8, 1, 1),
-    ("minecraft:potion", 8, 1, 1),
-    ("minecraft:splash_potion", 8, 1, 1),
-    ("minecraft:potion", 10, 1, 1),
-    ("minecraft:iron_nugget", 10, 10, 36),
-    ("minecraft:ender_pearl", 10, 2, 4),
-    ("minecraft:dried_ghast", 10, 1, 1),
-    ("minecraft:string", 20, 3, 9),
-    ("minecraft:quartz", 20, 5, 12),
-    ("minecraft:obsidian", 40, 1, 1),
-    ("minecraft:crying_obsidian", 40, 1, 3),
-    ("minecraft:fire_charge", 40, 1, 1),
-    ("minecraft:leather", 40, 2, 4),
-    ("minecraft:soul_sand", 40, 2, 8),
-    ("minecraft:nether_brick", 40, 2, 8),
-    ("minecraft:spectral_arrow", 40, 6, 12),
-    ("minecraft:gravel", 40, 8, 16),
-    ("minecraft:blackstone", 40, 8, 16),
+const BARTER_ENTRIES: &[(&str, u32, u8, u8, Option<&str>)] = &[
+    ("minecraft:enchanted_book", 5, 1, 1, None),
+    ("minecraft:iron_boots", 8, 1, 1, None),
+    (
+        "minecraft:potion",
+        8,
+        1,
+        1,
+        Some("minecraft:fire_resistance"),
+    ),
+    (
+        "minecraft:splash_potion",
+        8,
+        1,
+        1,
+        Some("minecraft:fire_resistance"),
+    ),
+    ("minecraft:potion", 10, 1, 1, Some("minecraft:water")),
+    ("minecraft:iron_nugget", 10, 10, 36, None),
+    ("minecraft:ender_pearl", 10, 2, 4, None),
+    ("minecraft:dried_ghast", 10, 1, 1, None),
+    ("minecraft:string", 20, 3, 9, None),
+    ("minecraft:quartz", 20, 5, 12, None),
+    ("minecraft:obsidian", 40, 1, 1, None),
+    ("minecraft:crying_obsidian", 40, 1, 3, None),
+    ("minecraft:fire_charge", 40, 1, 1, None),
+    ("minecraft:leather", 40, 2, 4, None),
+    ("minecraft:soul_sand", 40, 2, 8, None),
+    ("minecraft:nether_brick", 40, 2, 8, None),
+    ("minecraft:spectral_arrow", 40, 6, 12, None),
+    ("minecraft:gravel", 40, 8, 16, None),
+    ("minecraft:blackstone", 40, 8, 16, None),
 ];
 
 pub(in crate::server::level) fn roll_piglin_barter(rng: &mut LegacyRandomSource) -> ItemStack {
     let total: u32 = BARTER_ENTRIES.iter().map(|e| e.1).sum();
     let mut pick = rng.next_u32_bounded(total);
-    for &(name, weight, min_c, max_c) in BARTER_ENTRIES {
+    for &(name, weight, min_c, max_c, potion) in BARTER_ENTRIES {
         if pick < weight {
             let count = if max_c > min_c {
                 min_c + rng.next_u32_bounded(u32::from(max_c - min_c + 1)) as u8
             } else {
                 min_c
             };
-            return ItemStack::from_name(name, count).unwrap_or_default();
+            let mut reward = ItemStack::from_name(name, count).unwrap_or_default();
+            match name {
+                "minecraft:enchanted_book" | "minecraft:iron_boots" => {
+                    let soul = crate::core::GameplayTables::global()
+                        .enchantment_id("minecraft:soul_speed")
+                        .expect("registered enchantment") as u16;
+                    let level = 1 + rng.next_u32_bounded(3) as u8;
+                    let components = reward.components_mut();
+                    if name == "minecraft:enchanted_book" {
+                        components.stored_enchantments.push((soul, level));
+                    } else {
+                        components.enchantments.push((soul, level));
+                    }
+                }
+                "minecraft:potion" | "minecraft:splash_potion" => {
+                    reward.components_mut().potion_id = potion.map(str::to_owned);
+                }
+                _ => {}
+            }
+            return reward;
         }
         pick -= weight;
     }
@@ -54,7 +85,7 @@ fn is_nemesis_kind(kind: MobKind) -> bool {
     kind == MobKind::WitherSkeleton || kind.entity_type_name() == "minecraft:wither"
 }
 
-fn is_loved_item(stack: &ItemStack) -> bool {
+pub(super) fn is_loved_item(stack: &ItemStack) -> bool {
     !stack.is_empty()
         && GameRegistries::global()
             .items
@@ -571,7 +602,17 @@ impl ServerLevel {
         let Some(pos) = self.entity_position(id) else {
             return;
         };
-        if is_adult && is_barter_currency(&stack) {
+        if !is_adult {
+            let previous = self.helper_hand(id);
+            self.set_mob_main_hand(id, stack);
+            if !previous.is_empty() {
+                if is_loved_item(&previous) {
+                    self.store_piglin_item(id, dim, pos, previous);
+                } else {
+                    self.spawn_item_entity_in(dim, previous, pos, 10);
+                }
+            }
+        } else if is_barter_currency(&stack) {
             let mut rng = self
                 .target_random
                 .take()
@@ -591,21 +632,25 @@ impl ServerLevel {
                     );
                 }
             }
-        } else if !is_barter_currency(&stack) {
-            let stored = self
-                .entities
-                .get_comp_mut::<PiglinState>(id)
-                .is_some_and(|mut p| {
-                    if p.inventory.len() < 8 {
-                        p.inventory.push(stack.clone());
-                        true
-                    } else {
-                        false
-                    }
-                });
-            if !stored {
-                self.spawn_item_entity_in(dim, stack, pos, 10);
-            }
+        } else {
+            self.store_piglin_item(id, dim, pos, stack);
+        }
+    }
+
+    fn store_piglin_item(&mut self, id: EntityId, dim: &str, pos: Vec3, stack: ItemStack) {
+        let stored = self
+            .entities
+            .get_comp_mut::<PiglinState>(id)
+            .is_some_and(|mut p| {
+                if p.inventory.len() < 8 {
+                    p.inventory.push(stack.clone());
+                    true
+                } else {
+                    false
+                }
+            });
+        if !stored {
+            self.spawn_item_entity_in(dim, stack, pos, 10);
         }
     }
 
@@ -620,7 +665,8 @@ impl ServerLevel {
             let Some(item) = self.entities.query_one_mut::<&mut ItemEntityData>(item_eid) else {
                 return;
             };
-            if item.stack.is_empty() || !is_loved_item(&item.stack) {
+            if item.pickup_delay_ticks != 0 || item.stack.is_empty() || !is_loved_item(&item.stack)
+            {
                 return;
             }
             if Some(item.stack.item_id) == nugget_id {
@@ -636,6 +682,14 @@ impl ServerLevel {
         if empty_now {
             self.entities.despawn(item_eid);
             self.untrack_and_notify_removed(&dim, &[item_eid]);
+        } else if let Some(data) = self.entities.get_comp::<ItemEntityData>(item_eid) {
+            self.marine_sync(
+                item_eid,
+                (
+                    crate::protocol::entity_data::DATA_ITEM,
+                    EntityDataValue::ItemStack(data.stack.clone()),
+                ),
+            );
         }
         let prev = self.piglin_offhand(id);
         if !prev.is_empty()
@@ -1283,5 +1337,43 @@ impl BrainTickContext<'_> {
                     .push((self.dim_id.clone(), id, entries));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a8_piglin_barter_components() {
+        let mut rng = LegacyRandomSource::new(42);
+        let tables = crate::core::GameplayTables::global();
+        let soul = tables.enchantment_id("minecraft:soul_speed").unwrap() as u16;
+        let mut seen = [false; 5];
+        for _ in 0..2048 {
+            let stack = roll_piglin_barter(&mut rng);
+            let c = stack.components();
+            let is = |name| GameRegistries::global().item_id(name) == Some(stack.item_id);
+            assert!(!is("minecraft:book"));
+            if is("minecraft:enchanted_book") || is("minecraft:iron_boots") {
+                let boots = is("minecraft:iron_boots");
+                let ench = if boots {
+                    &c.enchantments
+                } else {
+                    &c.stored_enchantments
+                };
+                assert!(matches!(ench.as_slice(),[(id,1..=3)] if *id==soul));
+                seen[usize::from(boots)] = true;
+            } else if is("minecraft:potion") || is("minecraft:splash_potion") {
+                let idx = match (is("minecraft:splash_potion"), c.potion_id.as_deref()) {
+                    (true, Some("minecraft:fire_resistance")) => 2,
+                    (false, Some("minecraft:fire_resistance")) => 3,
+                    (false, Some("minecraft:water")) => 4,
+                    other => panic!("{other:?}"),
+                };
+                seen[idx] = true;
+            }
+        }
+        assert_eq!(seen, [true; 5]);
     }
 }
