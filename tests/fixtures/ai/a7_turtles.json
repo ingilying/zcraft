@@ -1,0 +1,32 @@
+[
+  {
+    "tick": 1,
+    "carrying": 1,
+    "age": -1,
+    "nest": false
+  },
+  {
+    "tick": 2,
+    "carrying": 1,
+    "age": 0,
+    "nest": false
+  },
+  {
+    "tick": 200,
+    "carrying": 1,
+    "age": 0,
+    "nest": false
+  },
+  {
+    "tick": 201,
+    "carrying": 0,
+    "age": 0,
+    "nest": true
+  },
+  {
+    "tick": 205,
+    "carrying": 0,
+    "age": 0,
+    "nest": true
+  }
+]

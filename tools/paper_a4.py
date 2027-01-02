@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -24,6 +24,10 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
     console.command("fill 0 79 -16 47 79 31 dirt")
     if parrot:
         return parrot_scene(console)
+    if turtles:
+        return turtle_scene(console)
+    if guardians:
+        return guardian_scene(console)
     if marine:
         return marine_scene(console)
     if schools:
@@ -572,6 +576,41 @@ def parrot_scene(console):
                    "variant": int(re.search(r"entity data: (\d+)", console.command(pet + "Variant")).group(1)),
                    "owner": "[I; 1, 2, 3, 4]" in console.command(pet + "Owner"),
                    "sitting": "entity data: 1b" in console.command(pet + "Sitting")})
+    return frames
+
+
+def turtle_scene(console):
+    console.command("setblock 8 78 8 stone", "setblock 8 79 8 sand",
+                    'summon turtle 8.5 80 8.5 {Tags:["nest"],has_egg:1b,home_pos:[I;8,80,8],Age:6000}',
+                    'attribute @e[tag=nest,limit=1] minecraft:movement_speed base set 0',
+                    'summon turtle 20.5 80 8.5 {Tags:["young"],Age:-2}')
+    frames = []
+    last = 0
+    for tick in (1, 2, 200, 201, 205):
+        console.step(tick - last)
+        last = tick
+        def number(tag, key):
+            return int(re.search(r"entity data: (-?\d+)", console.command(
+                f"data get entity @e[tag={tag},limit=1] {key}")).group(1))
+        frames.append(dict(tick=tick, carrying=number("nest", "has_egg"),
+                           age=number("young", "Age"), nest="[Server] NEST" in console.command(
+                               "execute if block 8 80 8 turtle_egg run say NEST")))
+    return frames
+
+
+def guardian_scene(console):
+    for x, kind in [(7, "guardian"), (32, "elder_guardian")]:
+        console.command(f"fill {x-2} 79 6 {x+2} 83 18 stone",
+                        f"fill {x-1} 80 7 {x+1} 82 17 water",
+                        f'summon squid {x}.5 80 16.5 {{Tags:["prey{x}"],NoAI:1b}}',
+                        f'summon {kind} {x}.5 80 8.5 {{PersistenceRequired:1b}}')
+    def health(x):
+        out = console.command(f"data get entity @e[tag=prey{x},limit=1] Health")
+        return int(re.search(r"entity data: (\d+)", out).group(1))
+    frames = []
+    for tick in (65, 130):
+        console.step(65)
+        frames.append(dict(tick=tick, normal=health(7), elder=health(32)))
     return frames
 
 
@@ -1272,7 +1311,7 @@ def family_scene(console, animals):
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="zcraft-a4-") as temp:
         work = Path(temp)
-        water = "      water: 0\n" if {"--schools", "--marine"}.intersection(sys.argv[2:]) else ""
+        water = "      water: 0\n" if {"--schools", "--marine", "--guardians"}.intersection(sys.argv[2:]) else ""
         (work / "spigot.yml").write_text(
             "world-settings:\n  default:\n    entity-activation-range:\n      animals: 0\n      monsters: 0\n" + water)
         if "--schools" in sys.argv[2:]:
@@ -1306,4 +1345,6 @@ if __name__ == "__main__":
                 "--puffers" in sys.argv[2:],
                 "--schools" in sys.argv[2:],
                 "--marine" in sys.argv[2:],
+                "--guardians" in sys.argv[2:],
+                "--turtles" in sys.argv[2:],
             ), indent=2))

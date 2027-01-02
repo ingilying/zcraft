@@ -17989,3 +17989,413 @@ async fn a7_dolphin_rides() {
         assert!(!level.mob_is_goal_running(id, goal));
     }
 }
+
+#[tokio::test]
+async fn a7_guardian_beam() {
+    for (name, prey, duration) in [
+        ("guardian", "squid", 80),
+        ("elder_guardian", "glow_squid", 60),
+        ("guardian", "axolotl", 80),
+    ] {
+        let (mut level, mut rx) = a4_scene().await;
+        marine_pool(&level, 90);
+        let g = level
+            .spawn_mob(MobKind::by_name(name).unwrap(), Vec3::new(8.5, 83., 8.5))
+            .unwrap();
+        level.remove_mob_goal(g, MobGoal::RandomStroll);
+        let victim = level
+            .spawn_mob(MobKind::by_name(prey).unwrap(), Vec3::new(14.5, 83., 8.5))
+            .unwrap();
+        level.set_mob_no_ai(victim, true);
+        let hp = level.entity_health(victim).unwrap();
+        level.set_entity_position(1, Vec3::new(20., 83., 8.5));
+        level.with_player_mut(1, |p| p.game_mode = GameMode::Survival);
+        tick_until_target(&mut level, g, victim).await;
+        tick_until_goal(&mut level, g, MobGoal::GuardianBeam).await;
+        drain(&mut rx);
+        for _ in 0..8 {
+            level.tick().await;
+        }
+        assert_eq!(level.mob_guardian_beam_ticks(g), Some(0));
+        assert!(
+            !drain(&mut rx)
+                .iter()
+                .any(|p| p.id == ids::PLAY_CB_ENTITY_EVENT && p.body.last() == Some(&21))
+        );
+        level.tick().await;
+        assert!(
+            drain(&mut rx)
+                .iter()
+                .any(|p| p.id == ids::PLAY_CB_ENTITY_EVENT && p.body.last() == Some(&21))
+        );
+        for _ in 1..duration {
+            level.tick().await;
+        }
+        assert_eq!(level.mob_guardian_beam_ticks(g), Some(duration - 1));
+        assert_eq!(level.entity_health(victim), Some(hp));
+        level.tick().await;
+        assert_eq!(
+            level.entity_health(victim),
+            Some(hp - if duration == 60 { 8. } else { 6. })
+        );
+        assert_eq!(level.mob_target(g), Some(None));
+    }
+}
+
+#[tokio::test]
+async fn a7_guardian_interrupt() {
+    for name in ["guardian", "elder_guardian"] {
+        let (mut level, _rx) = a4_scene().await;
+        marine_pool(&level, 91);
+        let g = level
+            .spawn_mob(MobKind::by_name(name).unwrap(), Vec3::new(8.5, 83., 8.5))
+            .unwrap();
+        level.remove_mob_goal(g, MobGoal::RandomStroll);
+        let v = level
+            .spawn_mob(MobKind::GlowSquid, Vec3::new(10.5, 83., 8.5))
+            .unwrap();
+        level.set_mob_no_ai(v, true);
+        for _ in 0..20 {
+            level.tick().await;
+        }
+        assert_eq!(level.mob_target(g), Some(None));
+        level.set_entity_position(v, Vec3::new(15.5, 83., 8.5));
+        tick_until_goal(&mut level, g, MobGoal::GuardianBeam).await;
+        for _ in 0..14 {
+            level.tick().await;
+        }
+        assert!(level.mob_guardian_beam_ticks(g).unwrap() > 0);
+        let p = level.entity_position(g).unwrap();
+        level.set_entity_position(v, Vec3::new(p.x + 2.5, p.y, p.z));
+        level.tick().await;
+        if name == "elder_guardian" {
+            assert!(level.mob_guardian_beam_ticks(g).unwrap() > 0);
+            level
+                .set_world_block(
+                    BlockPos::new(10, (p.y + 0.6).floor() as i32, 8),
+                    GameRegistries::global()
+                        .block_state_id("minecraft:stone")
+                        .unwrap(),
+                )
+                .await;
+            level.tick().await;
+        }
+        assert_eq!(level.mob_guardian_beam_ticks(g), Some(0));
+        assert_eq!(level.mob_target(g), Some(None));
+    }
+}
+
+#[tokio::test]
+async fn a7_guardian_idle() {
+    let (mut level, _rx) = a4_scene().await;
+    marine_pool(&level, 94);
+    let pos = Vec3::new(10.5, 84., 8.5);
+    let g = level
+        .spawn_mob(MobKind::by_name("elder_guardian").unwrap(), pos)
+        .unwrap();
+    let other = level
+        .spawn_mob(MobKind::Guardian, Vec3::new(14.5, 84., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(other, true);
+    level.set_entity_position(1, Vec3::new(11.5, 84., 12.5));
+    level.tick().await;
+    level.set_entity_position(g, Vec3::new(29.5, 84., 8.5));
+    tick_until_goal(&mut level, g, MobGoal::GuardianHome).await;
+    assert!(!level.mob_path(g).unwrap().is_empty());
+    level.remove_mob_goal(g, MobGoal::GuardianHome);
+    level.set_entity_position(g, pos);
+    level.set_entity_velocity(g, Vec3::ZERO);
+    assert!(level.hurt(g, Some(other), DamageKind::Melee, 1.));
+    tick_until_goal(&mut level, g, MobGoal::RandomStroll).await;
+    level.remove_mob_goal(g, MobGoal::RandomStroll);
+    let mut seen = [false; 3];
+    for _ in 0..2000 {
+        level.set_entity_position(g, pos);
+        level.set_entity_velocity(g, Vec3::ZERO);
+        level.set_entity_position(other, Vec3::new(14.5, 84., 8.5));
+        level.tick().await;
+        for (i, goal) in [
+            MobGoal::LookAtGuardian,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if !seen[i] && level.mob_is_goal_running(g, goal) {
+                seen[i] = true;
+                level.remove_mob_goal(g, goal);
+            }
+        }
+        if seen.iter().all(|s| *s) {
+            break;
+        }
+    }
+    assert_eq!(seen, [true; 3]);
+}
+
+#[tokio::test]
+async fn a7_guardians_match_dedicated_paper() {
+    let frames = paper_ai_frames(
+        include_str!("fixtures/ai/a7_guardians.json"),
+        &["--guardians"],
+    );
+    let (mut level, _rx) = a4_scene().await;
+    marine_pool(&level, 86);
+    let mut victims = vec![];
+    for (x, kind) in [(7.5, "guardian"), (32.5, "elder_guardian")] {
+        let v = level
+            .spawn_mob(MobKind::by_name("squid").unwrap(), Vec3::new(x, 80., 16.5))
+            .unwrap();
+        level.set_mob_no_ai(v, true);
+        victims.push(v);
+        level
+            .spawn_mob(MobKind::by_name(kind).unwrap(), Vec3::new(x, 80., 8.5))
+            .unwrap();
+    }
+    let mut last = 0;
+    for f in frames {
+        let tick = f["tick"].as_u64().unwrap();
+        for _ in last..tick {
+            level.tick().await;
+        }
+        for (i, key) in ["normal", "elder"].into_iter().enumerate() {
+            assert_eq!(
+                level.entity_health(victims[i]),
+                Some(f[key].as_f64().unwrap() as f32),
+                "{key} tick {tick}"
+            );
+        }
+        last = tick;
+    }
+}
+
+#[tokio::test]
+async fn a7_guardian_thorns_and_fatigue() {
+    for (mode, old, expected) in [
+        (GameMode::Survival, 0, true),
+        (GameMode::Creative, 0, false),
+        (GameMode::Survival, 1500, false),
+        (GameMode::Adventure, 100, true),
+    ] {
+        let (mut level, mut rx) = a4_scene().await;
+        let elder = level
+            .spawn_mob(
+                MobKind::by_name("elder_guardian").unwrap(),
+                Vec3::new(9.5, 80., 9.5),
+            )
+            .unwrap();
+        let tag = level.entity_to_nbt(elder).unwrap();
+        level.remove_entity(elder);
+        let g = 1199;
+        assert!(level.spawn_entity_from_nbt(g, &tag));
+        level.with_player_mut(1, |p| p.game_mode = mode);
+        if old > 0 {
+            level.apply_effect(1, "minecraft:mining_fatigue", old, 2);
+        }
+        drain(&mut rx);
+        level.tick().await;
+        assert_eq!(
+            drain(&mut rx)
+                .iter()
+                .any(|p| p.id == ids::PLAY_CB_GAME_EVENT && p.body.first() == Some(&10)),
+            expected
+        );
+        if expected {
+            assert_eq!(
+                level.with_player(1, |p| p
+                    .effects
+                    .iter()
+                    .any(|e| e.amplifier == 2 && e.duration >= 5999)),
+                Some(true)
+            );
+        }
+        if mode == GameMode::Survival {
+            assert!(level.hurt(g, Some(1), DamageKind::Melee, 1.));
+            assert_eq!(level.entity_health(1), Some(18.));
+        }
+    }
+}
+
+fn turtle(level: &mut ServerLevel, x: f64, age: i32, egg: bool) -> i32 {
+    use zcraft::nbt::NbtTag;
+    let id = level
+        .spawn_mob(MobKind::by_name("turtle").unwrap(), Vec3::new(x, 80., 8.5))
+        .unwrap();
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    assert!(matches!(tag.get("home_pos"),Some(NbtTag::IntArray(p)) if p==&[x as i32,80,8]));
+    tag.insert("Age", NbtTag::Int(age));
+    tag.insert("has_egg", NbtTag::Byte(i8::from(egg)));
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    id
+}
+
+#[tokio::test]
+async fn a7_turtle_nest() {
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a7_turtles.json"), &["--turtles"]);
+    let (mut level, _rx) = a4_scene().await;
+    let p = BlockPos::new(8, 80, 8);
+    let regs = GameRegistries::global();
+    level
+        .set_world_block(
+            p.offset(0, -2, 0),
+            regs.block_state_id("minecraft:stone").unwrap(),
+        )
+        .await;
+    level
+        .set_world_block(
+            p.offset(0, -1, 0),
+            regs.block_state_id("minecraft:sand").unwrap(),
+        )
+        .await;
+    let nest = turtle(&mut level, 8.5, 6000, true);
+    let young = turtle(&mut level, 20.5, -2, false);
+    let mut last = 0;
+    for f in frames {
+        let tick = f["tick"].as_u64().unwrap();
+        for _ in last..tick {
+            level.tick().await;
+        }
+        let tag = level.entity_to_nbt(nest).unwrap();
+        assert_eq!(
+            tag.get_byte("has_egg"),
+            Some(f["carrying"].as_i64().unwrap() as i8),
+            "tick {tick}"
+        );
+        let age = level
+            .entity_to_nbt(young)
+            .unwrap()
+            .get_int("Age")
+            .unwrap_or(0);
+        assert_eq!(age, f["age"].as_i64().unwrap() as i32);
+        let state = level.get_world_block(p).await;
+        assert_eq!(
+            regs.block_name_static_from_state(state) == Some("minecraft:turtle_egg"),
+            f["nest"].as_bool().unwrap()
+        );
+        if tick == 200 {
+            assert!(level.mob_is_goal_running(nest, MobGoal::TurtleLayEgg));
+        }
+        if tick >= 201 {
+            assert!(matches!(
+                BlockStateTable::global().get_property(state, "eggs"),
+                Some("1" | "2" | "3" | "4")
+            ));
+        }
+        last = tick;
+    }
+    let scute = ItemStack::from_name("minecraft:turtle_scute", 1).unwrap();
+    assert_eq!(level.count_item_entities(|e| e.stack == scute), 1);
+}
+
+#[tokio::test]
+async fn a7_turtle_breed() {
+    let (mut level, h, _rx) = a4_scene_handle().await;
+    let a = turtle(&mut level, 10.5, 0, false);
+    let b = turtle(&mut level, 12., 0, false);
+    level.set_entity_position(1, Vec3::new(11.5, 80., 10.5));
+    level.with_player_mut(1, |p| {
+        p.game_mode = GameMode::Survival;
+        p.inventory
+            .set(36, ItemStack::from_name("minecraft:seagrass", 2).unwrap());
+    });
+    tick_until_goal(&mut level, a, MobGoal::TemptFood).await;
+    for target_id in [a, b] {
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id,
+            hand: 0,
+        });
+    }
+    tick_until_goal(&mut level, a, MobGoal::Breed).await;
+    for _ in 0..70 {
+        level.tick().await;
+    }
+    let tags = [a, b].map(|id| level.entity_to_nbt(id).unwrap());
+    assert_eq!(
+        tags.iter()
+            .filter(|t| t.get_byte("has_egg") == Some(1))
+            .count(),
+        1
+    );
+    assert!(tags.iter().all(|t| t.get_int("Age").unwrap_or(0) > 5900));
+    assert_eq!(
+        level.with_player(1, |p| p.inventory.get(36).is_empty()),
+        Some(true)
+    );
+}
+
+#[tokio::test]
+async fn a7_turtle_movement() {
+    let (mut level, mut rx) = a4_scene().await;
+    let id = turtle(&mut level, 10.5, 0, false);
+    level.set_entity_position(1, Vec3::new(11.5, 80., 12.5));
+    let mut seen = [false; 2];
+    for _ in 0..1200 {
+        drain(&mut rx);
+        level.tick().await;
+        for (i, goal) in [MobGoal::RandomStroll, MobGoal::LookAtPlayer]
+            .into_iter()
+            .enumerate()
+        {
+            if !seen[i] && level.mob_is_goal_running(id, goal) {
+                seen[i] = true;
+                level.remove_mob_goal(id, goal);
+            }
+        }
+        if seen == [true; 2] {
+            break;
+        }
+    }
+    assert_eq!(seen, [true; 2]);
+    level.remove_entity(id);
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    for x in 15..=30 {
+        for z in 6..=12 {
+            for y in 78..=80 {
+                level
+                    .chunks
+                    .get_loaded_sync(ChunkPos::new(x / 16, 0))
+                    .unwrap()
+                    .write()
+                    .unwrap()
+                    .set_block((x % 16) as usize, y, z, water);
+            }
+        }
+    }
+    let baby = turtle(&mut level, 10.5, -1000, false);
+    tick_until_goal(&mut level, baby, MobGoal::TurtleWater).await;
+    for _ in 0..120 {
+        drain(&mut rx);
+        level.tick().await;
+        if level.mob_is_goal_running(baby, MobGoal::TurtleTravel) {
+            break;
+        }
+    }
+    assert!(
+        level.mob_is_goal_running(baby, MobGoal::TurtleTravel),
+        "{:?}",
+        level.entity_position(baby)
+    );
+    let id = turtle(&mut level, 9.5, 0, false);
+    assert!(level.hurt(id, Some(1), DamageKind::Melee, 1.));
+    tick_until_goal(&mut level, id, MobGoal::Panic).await;
+    let home = turtle(&mut level, 6.5, 6000, true);
+    level.set_entity_position(home, Vec3::new(19.5, 80., 8.5));
+    tick_until_goal(&mut level, home, MobGoal::TurtleHome).await;
+    for _ in 0..120 {
+        drain(&mut rx);
+        level.tick().await;
+        if level.entity_position(home).unwrap().x < 13.5 {
+            break;
+        }
+    }
+    assert!(
+        level.entity_position(home).unwrap().x < 13.5,
+        "{:?}",
+        level.entity_position(home)
+    );
+}

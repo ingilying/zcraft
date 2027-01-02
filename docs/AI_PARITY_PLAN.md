@@ -93,7 +93,7 @@
 
 ### A0 进度与复现
 
-- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：791 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 510 通过、91 近似、181 待办、9 无目标或未调用的父类注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
+- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：788 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 533 通过、84 近似、162 待办、9 无目标或未调用的父类注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
 - [x] 控制位。生成列 `flags` 记录每个注册目标的 `Goal.Flag` 集合：把注册表达式解析到 Paper 目标类，沿 `extends` 取最近一个在构造器中调用 `setFlags` 的类，并应用同一方法内后续对同一接收者的 `setFlags`，即 Guardian 对闲逛目标的改写。共解析 189 个目标类，41 个不占控制位。类名无法解析、重名或继承链不以 `Goal` 结尾时失败。
 - [x] Rust 侧对照。运行 `cargo test --lib goal_manifest_tracks_rust_registrations`（[测试](../src/entity/ai.rs#L3384)）：每个已建模的 Rust 注册必须有清单行认领，每个认领必须真实存在，`pass` 必须给出测试名，近似和通过行的控制位必须等于该物种在 Rust 中的声明。[mob_goal_flags](../src/entity/ai.rs#L848) 和 [target_goal_flags](../src/entity/ai.rs#L1119) 按物种取值，此项查出 14 行控制位与 Paper 不一致并已按 Paper 修正。
 - [ ] 清单仍缺触发与停止条件、其余构造参数、记忆读写和物种实际绑定测试。静态解析不处理字符串和注释中的括号。
@@ -417,6 +417,13 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 - [专服对照](../tests/phase6_smoke.rs#L17594)在第 1、50、99、100 刻检查鱿鱼生命值、发光鱿鱼暗淡倒计时、海豚水下空气和水中、离水湿度。[快照](../tests/fixtures/ai/a7_marine.json)由 `tools/paper_a4.py --marine` 采集。设置 `ZCRAFT_PAPER_SERVER_JAR` 后运行 `cargo test --locked --test phase6_smoke a7_marine_matches_dedicated_paper` 可重采。
 - [鱿鱼回归](../tests/phase6_smoke.rs#L17671)检查逃逸位移、脱离范围、喷墨次数和暗淡计时读档。[海豚回归](../tests/phase6_smoke.rs#L17729)检查上浮换气、干燥伤害、喂鱼后游向沉船、海豚的恩惠、物品数量与拾取延迟、跃水、避让守卫者、反击和跟随骑手。运行 `cargo test --locked --test phase6_smoke -- a7_squid a7_dolphin a7_marine`。
 - 寻宝只检索周围 50 区块范围内已加载的结构起点。跟随船和鹦鹉螺使用模拟骑手输入。随机动作、逐刻移动轨迹和真实客户端表现尚未做专服对照。
+
+### A7 第四批　守卫者、远古守卫者和海龟
+
+- A7 已覆盖 10/15 种。本批核对 23 条 Paper 注册，移除 3 条通用占位注册。两种[守卫者](../src/server/level/mob_ai/guardian.rs)在 3 格外的玩家、鱿鱼、发光鱿鱼和美西螈中选敌。光束预热 10 刻，普通种再充能 80 刻，远古种再充能 60 刻。两者都会因遮挡中断，只有远古种能对贴近的目标继续充能。
+- [光束专服对照](../tests/phase6_smoke.rs#L18138)检查普通难度下两只鱿鱼在第 65 刻均有 10 点生命，第 130 刻分别剩 4 和 2 点。[其他回归](../tests/phase6_smoke.rs#L17994)覆盖目标选择、事件、充能中断、闲游与返家、反伤和远古守卫者的挖掘疲劳。
+- [海龟](../src/server/level/mob_ai/turtle.rs)由海草引诱和繁殖。配对后其中一只携卵，保存出生地和携卵状态。回到出生地附近后寻找沙地，产下 1–4 枚蛋。幼龟成年掉落海龟鳞甲。[产卵专服场景](../tests/phase6_smoke.rs#L18235)将 Paper 母龟的基础移动速度设为零，检查第 200 刻仍携卵、第 201 刻出现龟蛋，同时验证年龄 −2 的幼龟在第 2 刻成年。[自由移动测试](../tests/phase6_smoke.rs#L18330)另测返乡、找水、恐慌和游动。
+- 运行 `cargo test --locked --test phase6_smoke -- guardian turtle`。设置 `ZCRAFT_PAPER_SERVER_JAR` 可重采[守卫者](../tests/fixtures/ai/a7_guardians.json)与[海龟](../tests/fixtures/ai/a7_turtles.json)快照。专服未对照随机路线、逐刻转向、带护甲目标的伤害或真实客户端显示。海龟远行使用分段水路导航，未验证跨未加载区块的长距离迁徙。
 
 ### A4–A10　逐族接入
 

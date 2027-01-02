@@ -546,7 +546,7 @@ def check_goal_manifest(write):
                  "skeleton_horse": 8, "zombie_horse": 9, "llama": 16, "trader_llama": 20}
     actual = Counter(c[0] for c in rows if c[0] in a6_counts)
     check(actual == a6_counts, f"A6 manifest counts changed: {actual}")
-    a7_counts = {"squid": 2, "glow_squid": 2, "dolphin": 15, "pufferfish": 4, "cod": 4, "salmon": 4, "tropical_fish": 4}
+    a7_counts = {"turtle": 9, "guardian": 7, "elder_guardian": 7, "squid": 2, "glow_squid": 2, "dolphin": 15, "pufferfish": 4, "cod": 4, "salmon": 4, "tropical_fish": 4}
     actual = Counter(c[0] for c in rows if c[0] in a7_counts)
     check(actual == a7_counts, f"A7 manifest counts changed: {actual}")
     smoke_tests = set(re.findall(
