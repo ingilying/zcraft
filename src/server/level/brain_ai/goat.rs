@@ -85,15 +85,23 @@ impl BrainTickContext<'_> {
         } else if let Some(MemoryValue::Vec3(to)) = brain.get_memory(Mem::RamTarget).cloned() {
             if let Some(mut run) = previous {
                 run.elapsed += 1;
-                if self.charge_goat(&mut goat, run, to, rng)
-                    // Navigation may finish before the next physics step carries the
-                    // goat into contact. Only abort a lost path once it stops moving.
-                    || (!brain.has_memory_value(Mem::WalkTarget) && self.level.entity_velocity(id).is_none_or(|v|v.x.hypot(v.z)<0.01))
-                {
+                if self.charge_goat(&mut goat, run, to, rng) {
                     let cooldown =
                         fail + rng.next_u32_bounded(if goat.screaming { 201 } else { 5401 }) as i32;
                     self.end_ram(brain, cooldown);
                 } else {
+                    // A stale path can finish after the victim has changed lanes.
+                    // Keep the committed charge alive until contact, overshoot or timeout.
+                    if !brain.has_memory_value(Mem::WalkTarget) {
+                        brain.set_memory(
+                            Mem::WalkTarget,
+                            MemoryValue::WalkTarget(BrainWalkTarget {
+                                target: BrainPositionTarget::Pos(to),
+                                speed_modifier: 3.,
+                                close_enough_dist: 0,
+                            }),
+                        );
+                    }
                     goat.ram = Some(run);
                 }
             } else {
@@ -268,5 +276,155 @@ impl BrainTickContext<'_> {
             1.,
         ));
         true
+    }
+}
+
+use crate::entity::brain::GoatJump;
+
+impl BrainTickContext<'_> {
+    pub(super) fn begin_goat_jump(&mut self, jump: &mut GoatJump) {
+        jump.origin = self.mob_pos();
+        jump.tries = 20;
+        let base = jump.origin.block_pos();
+        for dx in -5..=5 {
+            for dz in -5..=5 {
+                if dx == 0 && dz == 0 {
+                    continue;
+                }
+                for dy in -5..=5 {
+                    let p = base.offset(dx, dy, dz);
+                    if self.cache.is_loaded(p.chunk_pos())
+                        && BlockPathTypeTable::global().type_id(self.cache.get_block(p)) == pt::OPEN
+                        && !BlockCollisionTable::global()
+                            .boxes(self.cache.get_block(p.offset(0, -1, 0)))
+                            .is_empty()
+                    {
+                        jump.candidates
+                            .push((p, (dx * dx + dy * dy + dz * dz) as u32));
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn tick_goat_jump(
+        &mut self,
+        brain: &mut MobBrain,
+        jump: &mut GoatJump,
+        now: i64,
+        rng: &mut LegacyRandomSource,
+    ) {
+        if let Some((at, velocity)) = jump.launch {
+            if now >= at {
+                self.stop_navigation();
+                self.level.entities.set_velocity(self.mob_id, velocity);
+                brain.set_memory(Mem::LongJumpMidJump, MemoryValue::Bool(true));
+                self.set_pose_and_tongue(Some(POSE_LONG_JUMPING), None);
+                self.side_effects.sounds.push((
+                    self.dim_id.clone(),
+                    jump.origin,
+                    "minecraft:entity.goat.long_jump",
+                    1.,
+                ));
+            }
+            return;
+        }
+        // Retain a deferred destination so path budget pressure cannot reset its queue position.
+        if jump.pending.is_none() {
+            jump.tries -= 1;
+            while !jump.candidates.is_empty() {
+                let mut pick = rng.next_u32_bounded(jump.candidates.iter().map(|(_, w)| w).sum());
+                let index = jump
+                    .candidates
+                    .iter()
+                    .position(|&(_, weight)| {
+                        if pick < weight {
+                            return true;
+                        }
+                        pick -= weight;
+                        false
+                    })
+                    .unwrap();
+                let (p, _) = jump.candidates.swap_remove(index);
+                let mut angles = [65., 70., 75., 80.];
+                for i in (1..angles.len()).rev() {
+                    angles.swap(i, rng.next_u32_bounded((i + 1) as u32) as usize);
+                }
+                if let Some(v) = angles
+                    .into_iter()
+                    .find_map(|angle| self.goat_arc(jump.origin, p, angle))
+                {
+                    jump.pending = Some((p, v));
+                    break;
+                }
+            }
+        }
+        let Some((p, v)) = jump.pending else {
+            return;
+        };
+        let Ok(path) = self.compute_path_to(p, RequestKey::WalkBlock(p)) else {
+            return;
+        };
+        jump.pending = None;
+        if !path.is_some_and(|path| path.reached) {
+            brain.set_memory(
+                Mem::LookTarget,
+                MemoryValue::LookTarget(BrainPositionTarget::Block(p)),
+            );
+            jump.launch = Some((now + 40, v));
+        }
+    }
+
+    fn goat_arc(&mut self, from: Vec3, p: BlockPos, angle: f64) -> Option<Vec3> {
+        let dx = p.x as f64 + 0.5 - from.x;
+        let dz = p.z as f64 + 0.5 - from.z;
+        let distance = dx.hypot(dz);
+        let range = distance - 0.5;
+        let height = p.y as f64 + 0.5 - from.y;
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let gravity = crate::entity::LIVING_GRAVITY;
+        // Solve for launch speed at the near side of the landing block.
+        let speed_sq = gravity * range * range / (2. * cos * (range * sin - height * cos));
+        if range <= 0.
+            || !speed_sq.is_finite()
+            || speed_sq <= 0.
+            || speed_sq.sqrt() > 0.42 * 3.5714288
+        {
+            return None;
+        }
+        let speed = speed_sq.sqrt();
+        let horizontal = speed * cos;
+        let vx = horizontal * dx / distance;
+        let vz = horizontal * dz / distance;
+        let vy = speed * sin;
+        let flight = range / horizontal;
+        let samples = 2 * flight.ceil() as i32;
+        let shape = self.collider.goat_jump();
+        for i in 1..samples {
+            let t = flight * i as f64 / samples as f64;
+            let pos = Vec3::new(
+                from.x + vx * t,
+                from.y + vy * t - 0.5 * gravity * t * t,
+                from.z + vz * t,
+            );
+            let bb = shape.bounding_box(pos);
+            for x in bb.min_x.floor() as i32..=bb.max_x.floor() as i32 {
+                for z in bb.min_z.floor() as i32..=bb.max_z.floor() as i32 {
+                    for y in bb.min_y.floor() as i32 - 1..=bb.max_y.floor() as i32 {
+                        let b = BlockPos::new(x, y, z);
+                        if !self.cache.is_loaded(b.chunk_pos())
+                            || BlockCollisionTable::global().intersects(
+                                self.cache.get_block(b),
+                                b,
+                                &bb,
+                            )
+                        {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+        Some(Vec3::new(vx * 0.95, vy * 0.95, vz * 0.95))
     }
 }

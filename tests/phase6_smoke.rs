@@ -19243,32 +19243,76 @@ async fn a8_goat_ram() {
 #[tokio::test]
 async fn a8_goat_long_jump() {
     use zcraft::entity::{MemoryModuleType as Mem, MemoryValue};
-    let (mut level, _rx) = a4_scene().await;
-    let id = level
-        .spawn_mob(
-            MobKind::by_name("minecraft:goat").unwrap(),
-            Vec3::new(8.5, 80., 8.5),
-        )
-        .unwrap();
-    assert!(matches!(
-        level.mob_brain_memory(id, Mem::LongJumpCooldownTicks),
-        Some(MemoryValue::Int(600..=1200))
-    ));
-    level.erase_mob_brain_memory(id, Mem::LongJumpCooldownTicks);
-    let mut jumped = false;
-    for _ in 0..90 {
-        level.tick().await;
-        jumped |= level.mob_brain_has_memory(id, Mem::LongJumpMidJump)
-            && level.entity_position(id).unwrap().y > 80.;
-        if jumped && !level.mob_brain_has_memory(id, Mem::LongJumpMidJump) {
-            break;
+    for case in ["gap", "flat", "roof"] {
+        let (mut level, _rx) = a4_scene().await;
+        if case != "flat" {
+            let chunk = level
+                .chunks
+                .get_or_load_chunk(ChunkPos::new(0, 0))
+                .await
+                .unwrap();
+            let mut terrain = chunk.write().unwrap();
+            let stone = GameRegistries::global()
+                .block_state_id("minecraft:stone")
+                .unwrap();
+            for x in 6..=10 {
+                for z in 6..=10 {
+                    if (x, z) != (8, 8) {
+                        terrain.set_block(x, 79, z, 0);
+                    }
+                    if case == "roof" {
+                        terrain.set_block(x, 82, z, stone);
+                    }
+                }
+            }
         }
+        let id = level
+            .spawn_mob(
+                MobKind::by_name("minecraft:goat").unwrap(),
+                Vec3::new(8.5, 80., 8.5),
+            )
+            .unwrap();
+        assert!(matches!(
+            level.mob_brain_memory(id, Mem::LongJumpCooldownTicks),
+            Some(MemoryValue::Int(600..=1200))
+        ));
+        level.erase_mob_brain_memory(id, Mem::LongJumpCooldownTicks);
+        let mut jumped = false;
+        for tick in 1..=100 {
+            level.tick().await;
+            if tick <= 40 {
+                assert!(!level.mob_brain_has_memory(id, Mem::LongJumpMidJump));
+            }
+            jumped |= level.mob_brain_has_memory(id, Mem::LongJumpMidJump)
+                && level.entity_position(id).unwrap().y > 80.;
+            if jumped && !level.mob_brain_has_memory(id, Mem::LongJumpMidJump) {
+                break;
+            }
+        }
+        if case != "gap" {
+            assert!(!jumped, "{case}");
+            assert!(matches!(
+                level.mob_brain_memory(id, Mem::LongJumpCooldownTicks),
+                Some(MemoryValue::Int(1..=600))
+            ));
+            continue;
+        }
+        assert!(
+            jumped,
+            "{:?} {:?}",
+            level.entity_position(id),
+            level.mob_brain_memory(id, Mem::LongJumpCooldownTicks)
+        );
+        let end = level.entity_position(id).unwrap();
+        assert!(
+            end.y >= 80. && (end.x - 8.5).abs().max((end.z - 8.5).abs()) > 2.,
+            "{end:?}"
+        );
+        assert!(matches!(
+            level.mob_brain_memory(id, Mem::LongJumpCooldownTicks),
+            Some(MemoryValue::Int(599..=1200))
+        ));
     }
-    assert!(jumped);
-    assert!(matches!(
-        level.mob_brain_memory(id, Mem::LongJumpCooldownTicks),
-        Some(MemoryValue::Int(599..=1200))
-    ));
 }
 
 #[tokio::test]

@@ -63,6 +63,7 @@ impl ServerLevel {
                             sulfur_state,
                             bat,
                             combat,
+                            goat,
                         )) = self.entities.query_one_mut::<(
                             &Collider,
                             &mut Transform,
@@ -77,6 +78,7 @@ impl ServerLevel {
                             Option<&crate::entity::components::SulfurCubeState>,
                             Option<&crate::entity::components::BatState>,
                             Option<&crate::entity::MobCombatTarget>,
+                            Option<&crate::entity::components::GoatState>,
                         )>(id)
                         else {
                             continue;
@@ -148,6 +150,7 @@ impl ServerLevel {
                                 &mut fall_damage,
                                 sulfur_body,
                                 combat.is_some_and(|c| c.target_entity.is_some()),
+                                goat.is_some_and(|g| g.pose == super::brain_ai::POSE_LONG_JUMPING),
                             );
                             if let Some(sulfur) = sulfur_state
                                 && sulfur.has_body_item()
@@ -376,6 +379,7 @@ fn step_mob(
         fall_damage,
         false,
         false,
+        false,
     );
 }
 
@@ -394,7 +398,13 @@ fn step_mob_inner(
     fall_damage: &mut Vec<(EntityId, f32)>,
     no_step_up: bool,
     has_target: bool,
+    goat_jumping: bool,
 ) -> bool {
+    let (collider, move_intent) = if goat_jumping {
+        (collider.goat_jump(), MoveIntent::default())
+    } else {
+        (collider, move_intent)
+    };
     let old_pos = tf.position;
     let feet_bp = old_pos.block_pos();
     // Do not integrate gravity or move mobs in unloaded chunks (`get_block` returns air there).
@@ -773,16 +783,20 @@ fn step_mob_inner(
             } else {
                 post_vy - gravity(remaining.y)
             };
-            Vec3::new(
-                remaining.x * friction,
-                vertical
-                    * f64::from(if kind == crate::entity::ai::PARROT {
-                        0.91_f32
-                    } else {
-                        VERTICAL_DRAG as f32
-                    }),
-                remaining.z * friction,
-            )
+            if goat_jumping {
+                Vec3::new(remaining.x, vertical, remaining.z)
+            } else {
+                Vec3::new(
+                    remaining.x * friction,
+                    vertical
+                        * f64::from(if kind == crate::entity::ai::PARROT {
+                            0.91_f32
+                        } else {
+                            VERTICAL_DRAG as f32
+                        }),
+                    remaining.z * friction,
+                )
+            }
         }
         PostMoveMode::Climb { friction } => Vec3::new(
             remaining.x * friction,

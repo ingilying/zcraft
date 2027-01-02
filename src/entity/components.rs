@@ -62,6 +62,10 @@ pub struct Collider {
 }
 
 impl Collider {
+    pub(crate) fn goat_jump(self) -> Self {
+        Self::new(self.half_width * 0.7, self.height * 0.7)
+    }
+
     pub const fn new(half_width: f64, height: f64) -> Self {
         Self { half_width, height }
     }

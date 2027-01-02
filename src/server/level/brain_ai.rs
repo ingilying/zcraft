@@ -1306,7 +1306,7 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                 self.frog_pose() != POSE_CROAKING
             }
             BehaviorKind::Croak { .. } => !self.is_in_water() && self.mob_on_ground(),
-            BehaviorKind::LongJumpToPreferredBlock { .. } => {
+            BehaviorKind::GoatLongJump(_) | BehaviorKind::LongJumpToPreferredBlock { .. } => {
                 !self.is_in_water()
                     && self.mob_on_ground()
                     && !brain.has_memory_value(MemoryModuleType::LongJumpMidJump)
@@ -1427,6 +1427,7 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     1.0,
                 ));
             }
+            BehaviorKind::GoatLongJump(jump) => self.begin_goat_jump(jump),
             BehaviorKind::LongJumpToPreferredBlock {
                 min_cooldown,
                 max_cooldown,
@@ -1499,11 +1500,7 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     self.side_effects.sounds.push((
                         self.dim_id.clone(),
                         from,
-                        if self.mob_kind == crate::entity::ai::GOAT {
-                            "minecraft:entity.goat.long_jump"
-                        } else {
-                            "minecraft:entity.frog.long_jump"
-                        },
+                        "minecraft:entity.frog.long_jump",
                         1.0,
                     ));
                 } else {
@@ -1612,6 +1609,16 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     && !self.mob_on_ground()
                     && !self.is_in_water()
             }
+            BehaviorKind::GoatLongJump(jump) => {
+                brain.is_active(Activity::LongJump)
+                    && self.mob_pos() == jump.origin
+                    && !self.is_in_water()
+                    && !brain.has_memory_value(MemoryModuleType::LongJumpMidJump)
+                    && !brain.has_memory_value(MemoryModuleType::IsPanicking)
+                    && (jump.launch.is_some()
+                        || jump.pending.is_some()
+                        || (jump.tries > 0 && !jump.candidates.is_empty()))
+            }
             BehaviorKind::LongJumpToPreferredBlock { .. } => false,
             BehaviorKind::AnimalMakeLove { due } => {
                 let Some(MemoryValue::Entity(pid)) =
@@ -1634,10 +1641,11 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
         &mut self,
         brain: &mut MobBrain,
         kind: &mut BehaviorKind,
-        _game_time: i64,
+        game_time: i64,
         rng: &mut LegacyRandomSource,
     ) {
         match kind {
+            BehaviorKind::GoatLongJump(jump) => self.tick_goat_jump(brain, jump, game_time, rng),
             BehaviorKind::Swim { chance } => {
                 if rng.next_f32() < *chance
                     && let Some(controls) = self
@@ -1845,7 +1853,7 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                         .map(|tf| tf.position)
                 {
                     self.face_and_follow_mate(brain, pid);
-                    if _game_time < *due || self.mob_pos().distance_squared(ppos) >= 9. {
+                    if game_time < *due || self.mob_pos().distance_squared(ppos) >= 9. {
                         return;
                     }
                     self.level
@@ -1939,6 +1947,16 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
             }
             BehaviorKind::Croak { .. } => {
                 self.set_pose_and_tongue(Some(POSE_STANDING), None);
+            }
+            BehaviorKind::GoatLongJump(jump) => {
+                **jump = Default::default();
+                if !brain.has_memory_value(MemoryModuleType::LongJumpMidJump) {
+                    brain.erase_memory(MemoryModuleType::LookTarget);
+                    brain.set_memory(
+                        MemoryModuleType::LongJumpCooldownTicks,
+                        MemoryValue::Int((600 + rng.next_u32_bounded(601) as i32) / 2),
+                    );
+                }
             }
             BehaviorKind::LongJumpMidJump {
                 min_cooldown,
@@ -2371,6 +2389,16 @@ impl ServerLevel {
                 metadata_broadcasts,
                 side_effects,
             };
+            if mob_kind == crate::entity::ai::GOAT
+                && !brain.has_memory_value(MemoryModuleType::LongJumpMidJump)
+            {
+                // Reserve the movement activity before idle behaviors can start a stroll.
+                brain.set_active_activity_to_first_valid(&[
+                    Activity::Ram,
+                    Activity::LongJump,
+                    Activity::Idle,
+                ]);
+            }
             brain.tick_with(game_time, rng, &mut ctx);
 
             if mob_kind == crate::entity::ai::COPPER_GOLEM {

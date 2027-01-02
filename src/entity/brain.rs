@@ -1139,6 +1139,16 @@ pub enum TonguePhase {
     Done,
 }
 
+/// Per-attempt state for LongJumpToRandomPos. Dropped on interruption.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GoatJump {
+    pub origin: Vec3,
+    pub candidates: Vec<(BlockPos, u32)>,
+    pub tries: u8,
+    pub pending: Option<(BlockPos, Vec3)>,
+    pub launch: Option<(i64, Vec3)>,
+}
+
 /// Concrete reusable & species-specific Brain behaviors (`BehaviorControl`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum BehaviorKind {
@@ -1207,6 +1217,7 @@ pub enum BehaviorKind {
         next_start_tick: i64,
     },
     TryLaySpawnOnFluidNearLand,
+    GoatLongJump(Box<GoatJump>),
     LongJumpToPreferredBlock {
         min_cooldown: i32,
         max_cooldown: i32,
@@ -3068,13 +3079,7 @@ impl MobBrain {
                                     vec![(Mem::LongJumpCooldownTicks, ValueAbsent)],
                                     200,
                                     200,
-                                    BehaviorKind::LongJumpToPreferredBlock {
-                                        min_cooldown: 600,
-                                        max_cooldown: 1200,
-                                        max_height: 5,
-                                        max_width: 5,
-                                        speed_multiplier: 3.5714288,
-                                    },
+                                    BehaviorKind::GoatLongJump(Box::default()),
                                 ),
                             ),
                         ],
