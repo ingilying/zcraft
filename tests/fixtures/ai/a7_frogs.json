@@ -1,0 +1,26 @@
+[
+  {
+    "tick": 1,
+    "tadpole": true,
+    "converted": false,
+    "paired": false
+  },
+  {
+    "tick": 2,
+    "tadpole": false,
+    "converted": true,
+    "paired": false
+  },
+  {
+    "tick": 50,
+    "tadpole": false,
+    "converted": true,
+    "paired": false
+  },
+  {
+    "tick": 150,
+    "tadpole": false,
+    "converted": true,
+    "paired": true
+  }
+]

@@ -18399,3 +18399,186 @@ async fn a7_turtle_movement() {
         level.entity_position(home)
     );
 }
+
+#[tokio::test]
+async fn a7_tadpole_brain() {
+    check_fish_movement("tadpole").await;
+    let (mut level, mut rx) = a4_scene().await;
+    marine_pool(&level, 92);
+    let id = level
+        .spawn_mob(
+            MobKind::by_name("tadpole").unwrap(),
+            Vec3::new(10.5, 84., 8.5),
+        )
+        .unwrap();
+    level.set_entity_position(1, Vec3::new(17.5, 84., 8.5));
+    level.with_player_mut(1, |p| {
+        p.inventory
+            .set(36, ItemStack::from_name("minecraft:slime_ball", 1).unwrap())
+    });
+    assert_eq!(level.mob_brain_activity(id), Some(Activity::Idle));
+    for _ in 0..40 {
+        level.tick().await;
+        drain(&mut rx);
+        if level.mob_brain_has_memory(id, MemoryModuleType::TemptingPlayer) {
+            break;
+        }
+    }
+    assert_eq!(
+        level.mob_brain_memory(id, MemoryModuleType::TemptingPlayer),
+        Some(MemoryValue::Entity(1))
+    );
+    assert!(level.hurt(id, Some(1), DamageKind::Melee, 1.));
+    for _ in 0..30 {
+        level.tick().await;
+        if level.mob_brain_has_memory(id, MemoryModuleType::IsPanicking) {
+            break;
+        }
+    }
+    assert!(level.mob_brain_has_memory(id, MemoryModuleType::IsPanicking));
+}
+
+#[tokio::test]
+async fn a7_frogs_match_dedicated_paper() {
+    use zcraft::nbt::NbtTag;
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a7_frogs.json"), &["--frogs"]);
+    let (mut level, h, mut rx) = a4_scene_handle().await;
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    level.set_world_block(BlockPos::new(8, 80, 8), water).await;
+    let tadpole = MobKind::by_name("tadpole").unwrap();
+    let frog = MobKind::by_name("frog").unwrap();
+    let t = level.spawn_mob(tadpole, Vec3::new(8.5, 80., 8.5)).unwrap();
+    let mut tag = level.entity_to_nbt(t).unwrap();
+    tag.insert("Age", NbtTag::Int(23998));
+    level.remove_entity(t);
+    assert!(level.spawn_entity_from_nbt(t, &tag));
+    let stone = GameRegistries::global()
+        .block_state_id("minecraft:stone")
+        .unwrap();
+    for x in 21..=25 {
+        for z in 6..=10 {
+            if x == 21 || x == 25 || z == 6 || z == 10 {
+                for y in 80..=82 {
+                    level.set_world_block(BlockPos::new(x, y, z), stone).await;
+                }
+            }
+        }
+    }
+    let parents = [22.5, 23.5].map(|x| level.spawn_mob(frog, Vec3::new(x, 80., 8.5)).unwrap());
+    level.set_entity_position(1, Vec3::new(23., 80., 9.5));
+    level.with_player_mut(1, |p| {
+        p.game_mode = GameMode::Survival;
+        p.inventory
+            .set(36, ItemStack::from_name("minecraft:slime_ball", 2).unwrap());
+    });
+    for target_id in parents {
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id,
+            hand: 0,
+        });
+    }
+    let mut last = 0;
+    for f in frames {
+        let tick = f["tick"].as_u64().unwrap();
+        for _ in last..tick {
+            level.tick().await;
+            drain(&mut rx);
+        }
+        assert_eq!(level.has_entity(t), f["tadpole"].as_bool().unwrap());
+        let converted: Vec<_> = level
+            .find_mobs_by_kind(frog)
+            .into_iter()
+            .filter(|id| !parents.contains(id))
+            .collect();
+        assert_eq!(
+            converted.len(),
+            usize::from(f["converted"].as_bool().unwrap())
+        );
+        if let Some(&id) = converted.first() {
+            assert_eq!(
+                level
+                    .entity_to_nbt(id)
+                    .unwrap()
+                    .get_byte("PersistenceRequired"),
+                Some(1)
+            );
+            assert!(level.mob_brain_activity(id).is_some());
+            if tick == 2 {
+                assert!(matches!(
+                    level.mob_brain_memory(id, MemoryModuleType::LongJumpCooldownTicks),
+                    Some(MemoryValue::Int(100..=140))
+                ));
+            }
+        }
+        for &id in &parents {
+            let nbt = level.entity_to_nbt(id).unwrap();
+            assert_eq!(
+                nbt.get_int("Age").unwrap_or_default() > 0,
+                f["paired"].as_bool().unwrap(),
+                "{tick} {nbt:?}"
+            );
+        }
+        last = tick;
+    }
+    assert_eq!(
+        parents
+            .iter()
+            .filter(|&&id| level.mob_brain_has_memory(id, MemoryModuleType::IsPregnant))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a7_frogspawn_hatches_once() {
+    let (mut level, _rx) = a4_scene().await;
+    let p = BlockPos::new(9, 80, 8);
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    let egg = GameRegistries::global()
+        .block_state_id("minecraft:frogspawn")
+        .unwrap();
+    level.set_world_block(p.offset(0, -1, 0), water).await;
+    let frog = level
+        .spawn_mob(MobKind::by_name("frog").unwrap(), Vec3::new(8.5, 80., 8.5))
+        .unwrap();
+    assert!(level.set_mob_brain_memory(frog, MemoryModuleType::IsPregnant, MemoryValue::Unit));
+    for _ in 0..8 {
+        level.tick().await;
+        if level.get_world_block(p).await == egg {
+            break;
+        }
+    }
+    assert_eq!(level.get_world_block(p).await, egg);
+    assert!(!level.mob_brain_has_memory(frog, MemoryModuleType::IsPregnant));
+    level.remove_entity(frog);
+    let other = p.offset(3, 0, 0);
+    level.set_world_block(other.offset(0, -1, 0), water).await;
+    level.set_world_block(other, egg).await;
+    level.set_world_block(other.offset(0, -1, 0), 0).await;
+    assert_eq!(level.get_world_block(other).await, 0);
+    level.current_tick += 3598;
+    level.tick().await;
+    assert_eq!(level.get_world_block(p).await, egg);
+    level.current_tick += 8401;
+    level.tick().await;
+    assert_eq!(level.get_world_block(p).await, 0);
+    let tadpole = MobKind::by_name("tadpole").unwrap();
+    let ids = level.find_mobs_by_kind(tadpole);
+    assert!((2..=5).contains(&ids.len()));
+    for &id in &ids {
+        assert_eq!(
+            level
+                .entity_to_nbt(id)
+                .unwrap()
+                .get_byte("PersistenceRequired"),
+            Some(1)
+        );
+    }
+    level.tick().await;
+    assert_eq!(level.find_mobs_by_kind(tadpole).len(), ids.len());
+}

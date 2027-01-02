@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False, frogs=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -24,6 +24,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
     console.command("fill 0 79 -16 47 79 31 dirt")
     if parrot:
         return parrot_scene(console)
+    if frogs:
+        return frog_scene(console)
     if turtles:
         return turtle_scene(console)
     if guardians:
@@ -576,6 +578,25 @@ def parrot_scene(console):
                    "variant": int(re.search(r"entity data: (\d+)", console.command(pet + "Variant")).group(1)),
                    "owner": "[I; 1, 2, 3, 4]" in console.command(pet + "Owner"),
                    "sitting": "entity data: 1b" in console.command(pet + "Sitting")})
+    return frames
+
+
+def frog_scene(console):
+    console.command("fill 6 79 6 10 83 10 glass", "fill 7 80 7 9 82 9 water",
+                    'summon tadpole 8.5 80 8.5 {Age:23998}',
+                    "fill 21 79 6 25 82 10 stone", "fill 22 80 7 24 81 9 air",
+                    'summon frog 22.5 80 8.5 {Tags:["mate"],InLove:600}',
+                    'summon frog 23.5 80 8.5 {Tags:["mate"],InLove:600}')
+    def check(selector):
+        return "[Server] MATCH" in console.command(f"execute if entity {selector} run say MATCH")
+    frames = []
+    last = 0
+    for tick in (1, 2, 50, 150):
+        console.step(tick - last)
+        last = tick
+        frames.append(dict(tick=tick, tadpole=check("@e[type=tadpole]"),
+                           converted=check("@e[type=frog,tag=!mate,nbt={PersistenceRequired:1b}]"),
+                           paired=check("@e[tag=mate,nbt={InLove:0}]")))
     return frames
 
 
@@ -1311,7 +1332,7 @@ def family_scene(console, animals):
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="zcraft-a4-") as temp:
         work = Path(temp)
-        water = "      water: 0\n" if {"--schools", "--marine", "--guardians"}.intersection(sys.argv[2:]) else ""
+        water = "      water: 0\n" if {"--schools", "--marine", "--guardians", "--frogs"}.intersection(sys.argv[2:]) else ""
         (work / "spigot.yml").write_text(
             "world-settings:\n  default:\n    entity-activation-range:\n      animals: 0\n      monsters: 0\n" + water)
         if "--schools" in sys.argv[2:]:
@@ -1347,4 +1368,5 @@ if __name__ == "__main__":
                 "--marine" in sys.argv[2:],
                 "--guardians" in sys.argv[2:],
                 "--turtles" in sys.argv[2:],
+                "--frogs" in sys.argv[2:],
             ), indent=2))

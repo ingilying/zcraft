@@ -93,7 +93,7 @@
 
 ### A0 进度与复现
 
-- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：788 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 533 通过、84 近似、162 待办、9 无目标或未调用的父类注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
+- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：786 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 538 通过、82 近似、157 待办、9 无目标或未调用的父类注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
 - [x] 控制位。生成列 `flags` 记录每个注册目标的 `Goal.Flag` 集合：把注册表达式解析到 Paper 目标类，沿 `extends` 取最近一个在构造器中调用 `setFlags` 的类，并应用同一方法内后续对同一接收者的 `setFlags`，即 Guardian 对闲逛目标的改写。共解析 189 个目标类，41 个不占控制位。类名无法解析、重名或继承链不以 `Goal` 结尾时失败。
 - [x] Rust 侧对照。运行 `cargo test --lib goal_manifest_tracks_rust_registrations`（[测试](../src/entity/ai.rs#L3384)）：每个已建模的 Rust 注册必须有清单行认领，每个认领必须真实存在，`pass` 必须给出测试名，近似和通过行的控制位必须等于该物种在 Rust 中的声明。[mob_goal_flags](../src/entity/ai.rs#L848) 和 [target_goal_flags](../src/entity/ai.rs#L1119) 按物种取值，此项查出 14 行控制位与 Paper 不一致并已按 Paper 修正。
 - [ ] 清单仍缺触发与停止条件、其余构造参数、记忆读写和物种实际绑定测试。静态解析不处理字符串和注释中的括号。
@@ -424,6 +424,13 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 - [光束专服对照](../tests/phase6_smoke.rs#L18138)检查普通难度下两只鱿鱼在第 65 刻均有 10 点生命，第 130 刻分别剩 4 和 2 点。[其他回归](../tests/phase6_smoke.rs#L17994)覆盖目标选择、事件、充能中断、闲游与返家、反伤和远古守卫者的挖掘疲劳。
 - [海龟](../src/server/level/mob_ai/turtle.rs)由海草引诱和繁殖。配对后其中一只携卵，保存出生地和携卵状态。回到出生地附近后寻找沙地，产下 1–4 枚蛋。幼龟成年掉落海龟鳞甲。[产卵专服场景](../tests/phase6_smoke.rs#L18235)将 Paper 母龟的基础移动速度设为零，检查第 200 刻仍携卵、第 201 刻出现龟蛋，同时验证年龄 −2 的幼龟在第 2 刻成年。[自由移动测试](../tests/phase6_smoke.rs#L18330)另测返乡、找水、恐慌和游动。
 - 运行 `cargo test --locked --test phase6_smoke -- guardian turtle`。设置 `ZCRAFT_PAPER_SERVER_JAR` 可重采[守卫者](../tests/fixtures/ai/a7_guardians.json)与[海龟](../tests/fixtures/ai/a7_turtles.json)快照。专服未对照随机路线、逐刻转向、带护甲目标的伤害或真实客户端显示。海龟远行使用分段水路导航，未验证跨未加载区块的长距离迁徙。
+
+### A7 第五批　蝌蚪和青蛙
+
+- A7 已覆盖 12/15 种。清单分别验证蝌蚪继承的 3 条鱼类目标和两种生物的 `makeBrain`，删除两条通用闲逛占位。注册测试检查 `MobBrain` 能否实际创建，行为验收由下列场景覆盖。
+- [蝌蚪](../tests/phase6_smoke.rs#L18404)保留恐慌、避开玩家和游动目标，同时运行 CORE 和 IDLE，感知黏液球与攻击者。已有[喂食和锁龄](../tests/physics_fluid_p3.rs#L1358)及[放生后变形](../tests/physics_fluid_p3.rs#L1051)覆盖年龄、名称和持久化。
+- [专服对照](../tests/phase6_smoke.rs#L18442)从年龄 23998 开始，第 1 刻仍为蝌蚪，第 2 刻变为持久化青蛙。另一组成年青蛙在第 50 刻仍未完成配对，第 150 刻已完成。[快照](../tests/fixtures/ai/a7_frogs.json)由 `tools/paper_a4.py --frogs` 采集。Paper 直接设置繁殖状态，ZCraft 通过玩家喂食触发。Rust 另查双亲冷却、单只携卵和新青蛙的长跳冷却。
+- [蛙卵测试](../tests/phase6_smoke.rs#L18536)检查岸边产卵、水源消失后移除、定时孵化 2–5 只持久化蝌蚪和防止重复孵化。通过推进服务器时钟验证时间边界。运行 `cargo test --locked --test phase6_smoke --test physics_fluid_p3 -- frog tadpole`。设置 `ZCRAFT_PAPER_SERVER_JAR` 可重采专服快照。孵化、逐刻游动、配对路线和长跳轨迹未做实时专服对照。
 
 ### A4–A10　逐族接入
 
