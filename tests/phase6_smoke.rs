@@ -19466,7 +19466,13 @@ async fn a8_allay_delivery() {
     let other = level
         .spawn_item_entity(ItemStack::from_name("minecraft:stone", 1).unwrap(), pos, 0)
         .unwrap();
-    let source = level.spawn_item_entity(apple.clone(), pos, 0).unwrap();
+    let source = level
+        .spawn_item_entity(ItemStack::from_name("minecraft:apple", 3).unwrap(), pos, 0)
+        .unwrap();
+    // Keep both drops in place so the player cannot collect the control item.
+    for item in [other, source] {
+        assert!(level.set_entity_velocity(item, Vec3::ZERO));
+    }
     for _ in 0..60 {
         level.tick().await;
         drain(&mut rx);
@@ -19478,6 +19484,19 @@ async fn a8_allay_delivery() {
     assert!(level.entity_position(source).is_none());
     assert!(level.mob_brain_has_memory(id, Mem::ItemPickupCooldownTicks));
     assert_eq!(level.count_item_entities(|e| e.stack == apple), 1);
+    for remaining in [1, 0] {
+        level.tick().await;
+        let tag = level.entity_to_nbt(id).unwrap();
+        let inventory = tag.get_list("Inventory").unwrap();
+        if remaining == 0 {
+            assert!(inventory.is_empty());
+        } else {
+            let zcraft::nbt::NbtTag::Compound(stack) = &inventory[0] else {
+                panic!()
+            };
+            assert_eq!(ItemStack::from_nbt(stack).unwrap().count, remaining);
+        }
+    }
     level.set_world_block(note, 0).await;
     level.tick().await;
     assert!(!level.mob_brain_has_memory(id, Mem::LikedNoteblockPosition));

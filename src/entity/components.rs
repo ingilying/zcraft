@@ -557,7 +557,6 @@ pub(crate) struct AllayState {
     pub cargo: ItemStack,
     pub jukebox: Option<(BlockPos, u64)>,
     pub cooldown: i64,
-    pub give_ticks: u8,
 }
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct CopperState {
@@ -2082,7 +2081,6 @@ pub fn build_mob_entity(
                 cargo: ItemStack::empty(),
                 jukebox: None,
                 cooldown: 0,
-                give_ticks: 0,
             });
         }
         super::ai::SNIFFER => {

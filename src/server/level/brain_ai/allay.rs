@@ -289,7 +289,6 @@ impl BrainTickContext<'_> {
                 .filter(|p| p.distance_squared(pos) < 4096.),
             _ => None,
         };
-        a.give_ticks = a.give_ticks.saturating_sub(1);
         if !panic {
             let item = if a.cargo.is_empty() {
                 self.collect_allay_item(brain, &mut a)
@@ -304,33 +303,31 @@ impl BrainTickContext<'_> {
                 if !a.cargo.is_empty() && d < 9. {
                     brain.erase_memory(Mem::WalkTarget);
                     self.stop_navigation();
-                    if a.give_ticks == 0 {
-                        let mut one = a.cargo.clone();
-                        one.count = 1;
-                        let delta =
-                            Vec3::new(target.x - pos.x, target.y + 1. - pos.y, target.z - pos.z);
-                        let len = delta.length_squared().sqrt().max(0.001);
-                        if self
-                            .level
-                            .spawn_moving_item(
-                                &self.dim_id,
-                                one,
-                                self.mob_eye(),
-                                Vec3::new(
-                                    delta.x * 0.2 / len,
-                                    delta.y * 0.3 / len,
-                                    delta.z * 0.2 / len,
-                                ),
-                                10,
-                            )
-                            .is_some()
-                        {
-                            a.cargo.split(1);
-                            a.give_ticks = 20;
-                            brain.set_memory(Mem::ItemPickupCooldownTicks, MemoryValue::Int(60));
-                            self.level
-                                .marine_sound(id, "minecraft:entity.allay.item_thrown");
-                        }
+                    // The 20-tick behavior timeout does not throttle individual throws.
+                    let mut one = a.cargo.clone();
+                    one.count = 1;
+                    let delta =
+                        Vec3::new(target.x - pos.x, target.y + 1. - pos.y, target.z - pos.z);
+                    let len = delta.length_squared().sqrt().max(0.001);
+                    if self
+                        .level
+                        .spawn_moving_item(
+                            &self.dim_id,
+                            one,
+                            self.mob_eye(),
+                            Vec3::new(
+                                delta.x * 0.2 / len,
+                                delta.y * 0.3 / len,
+                                delta.z * 0.2 / len,
+                            ),
+                            10,
+                        )
+                        .is_some()
+                    {
+                        a.cargo.split(1);
+                        brain.set_memory(Mem::ItemPickupCooldownTicks, MemoryValue::Int(60));
+                        self.level
+                            .marine_sound(id, "minecraft:entity.allay.item_thrown");
                     }
                 } else if !a.cargo.is_empty() || d > 256. {
                     walk = Some((target, 2.25, if a.cargo.is_empty() { 4 } else { 1 }));
