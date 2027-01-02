@@ -606,17 +606,23 @@ def helper_scene(console):
                     'summon sniffer 9.5 80 8.5 {InLove:600}',
                     "setblock 21 80 8 note_block",
                     'summon allay 22.5 80 8.5 {DuplicationCooldown:40L,Inventory:[{id:"minecraft:apple",count:1}],Brain:{memories:{"minecraft:liked_noteblock":{value:{dimension:"minecraft:overworld",pos:[I;21,80,8]}},"minecraft:liked_noteblock_cooldown_ticks":{value:600}}}}',
+                    # Glass keeps the golem in reach during its randomized idle period.
+                    # It does not conduct redstone, so both lids remain usable.
+                    "fill 36 80 7 36 81 7 glass", "fill 36 80 9 36 81 9 glass",
+                    "setblock 35 81 8 glass", "setblock 37 81 8 glass",
                     'setblock 35 80 8 copper_chest{Items:[{Slot:0b,id:"minecraft:apple",count:20}]}',
-                    'setblock 38 80 8 chest',
+                    'setblock 37 80 8 chest',
                     'summon copper_golem 36.5 80 8.5 {next_weather_age:1L}')
     def check(selector):
         return "[Server] MATCH" in console.command(f"execute if entity {selector} run say MATCH")
     frames = []
     last = 0
-    for tick in (1, 50, 260):
+    # After one complete transfer for every spawn cooldown (60..99),
+    # before even the earliest second pickup.
+    for tick in (1, 50, 230):
         console.step(tick - last)
         last = tick
-        out = console.command("data get block 35 80 8 Items", "data get block 38 80 8 Items")
+        out = console.command("data get block 35 80 8 Items", "data get block 37 80 8 Items")
         counts = [int(n) for n in re.findall(r"count: (\d+)", out)]
         if not counts:
             raise RuntimeError(out)

@@ -18,7 +18,7 @@
     "duplicate": true
   },
   {
-    "tick": 260,
+    "tick": 230,
     "source": 4,
     "destination": 16,
     "exposed": true,

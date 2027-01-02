@@ -239,6 +239,36 @@ impl BrainTickContext<'_> {
             self.close_copper(brain, c);
             return;
         }
+        let above = self.cache.get_block(p.offset(0, 1, 0));
+        let lid = crate::core::Aabb::new(
+            p.x as f64,
+            p.y as f64 + 1.,
+            p.z as f64,
+            p.x as f64 + 1.,
+            p.y as f64 + 2.,
+            p.z as f64 + 1.,
+        );
+        if crate::world::BlockLightTable::global().is_redstone_conductor(above)
+            || self
+                .level
+                .entities
+                .query::<(
+                    &EntityIdentity,
+                    &Transform,
+                    &Collider,
+                    &crate::entity::components::CatState,
+                )>()
+                .iter()
+                .any(|(ident, tf, col, cat)| {
+                    ident.dimension == self.dim_id
+                        && cat.flags & 1 != 0
+                        && lid.intersects(&col.bounding_box(tf.position))
+                })
+        {
+            self.remember_chest(brain, p, true);
+            self.close_copper(brain, c);
+            return;
+        }
         let dist = self.mob_pos().distance_squared(center(p));
         if dist > 4. || c.interaction == 0 && dist > 2.56 {
             if c.interaction > 0 {
@@ -263,6 +293,29 @@ impl BrainTickContext<'_> {
                 Mem::LookTarget,
                 MemoryValue::LookTarget(BrainPositionTarget::Block(p)),
             );
+            return;
+        }
+        let from = self.mob_eye();
+        if ![
+            (1, 0, 0),
+            (-1, 0, 0),
+            (0, 1, 0),
+            (0, -1, 0),
+            (0, 0, 1),
+            (0, 0, -1),
+        ]
+        .into_iter()
+        .any(|(x, y, z)| {
+            let mid = center(p);
+            let end = Vec3::new(
+                mid.x + x as f64 * 0.501,
+                mid.y + y as f64 * 0.501,
+                mid.z + z as f64 * 0.501,
+            );
+            mob_has_line_of_sight_cached(self.cache, from, end)
+        }) {
+            self.remember_chest(brain, p, true);
+            self.close_copper(brain, c);
             return;
         }
         if c.interaction == 0 {

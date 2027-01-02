@@ -19791,7 +19791,22 @@ async fn a8_helpers_match_dedicated_paper() {
         MemoryValue::Int(600),
     );
     let src = BlockPos::new(35, 80, 8);
-    let dest = BlockPos::new(38, 80, 8);
+    let dest = BlockPos::new(37, 80, 8);
+    // Match the Paper enclosure. Random strolling during the initial cooldown
+    // must not add travel time to the transfer timing assertion.
+    let glass = GameRegistries::global()
+        .block_state_id("minecraft:glass")
+        .unwrap();
+    for wall in [
+        src.offset(0, 1, 0),
+        dest.offset(0, 1, 0),
+        BlockPos::new(36, 80, 7),
+        BlockPos::new(36, 81, 7),
+        BlockPos::new(36, 80, 9),
+        BlockPos::new(36, 81, 9),
+    ] {
+        level.set_world_block(wall, glass).await;
+    }
     a8_chest(
         &mut level,
         src,
@@ -21075,4 +21090,43 @@ async fn a8_baby_piglin_waits_for_pickup_delay_and_keeps_gold() {
     }
     assert_eq!(a8_hand(&level, pig), gold);
     assert_eq!(level.count_item_entities(|e| e.stack == gold), 0);
+}
+
+#[tokio::test]
+async fn a8_copper_blocked_lid_cancels_transfer() {
+    for block_at in [0, 59] {
+        let (mut level, mut rx) = a4_scene().await;
+        let src = BlockPos::new(8, 80, 8);
+        let apple = "minecraft:apple";
+        a8_chest(
+            &mut level,
+            src,
+            "minecraft:copper_chest",
+            ItemStack::from_name(apple, 20).unwrap(),
+        )
+        .await;
+        let id = level
+            .spawn_mob(
+                MobKind::by_name("minecraft:copper_golem").unwrap(),
+                Vec3::new(9.5, 80., 8.5),
+            )
+            .unwrap();
+        level.erase_mob_brain_memory(id, MemoryModuleType::TransportItemsCooldownTicks);
+        for tick in 0..70 {
+            if tick == block_at {
+                level
+                    .set_world_block(
+                        src.offset(0, 1, 0),
+                        GameRegistries::global()
+                            .block_state_id("minecraft:stone")
+                            .unwrap(),
+                    )
+                    .await;
+            }
+            level.tick().await;
+            drain(&mut rx);
+        }
+        assert_eq!(a8_count(&level, src, apple), 20);
+        assert!(a8_hand(&level, id).is_empty());
+    }
 }
