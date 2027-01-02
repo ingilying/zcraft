@@ -37,6 +37,9 @@ impl ServerLevel {
             return;
         };
         if let Some(kind) = self.mob_kind(entity_id) {
+            if kind.is_nautilus() && effect_name == "minecraft:poison" {
+                return;
+            }
             if kind.is_spider() && effect_name == "minecraft:poison" {
                 let dim = self.entity_dimension(entity_id);
                 let immune = self

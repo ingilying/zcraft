@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False, frogs=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False, frogs=False, hunters=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -24,6 +24,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
     console.command("fill 0 79 -16 47 79 31 dirt")
     if parrot:
         return parrot_scene(console)
+    if hunters:
+        return hunter_scene(console)
     if frogs:
         return frog_scene(console)
     if turtles:
@@ -578,6 +580,30 @@ def parrot_scene(console):
                    "variant": int(re.search(r"entity data: (\d+)", console.command(pet + "Variant")).group(1)),
                    "owner": "[I; 1, 2, 3, 4]" in console.command(pet + "Owner"),
                    "sitting": "entity data: 1b" in console.command(pet + "Sitting")})
+    return frames
+
+
+def hunter_scene(console):
+    kinds = ("axolotl", "nautilus", "zombie_nautilus")
+    for x, kind in zip((8, 22, 36), kinds):
+        console.command(f"fill {x-1} 79 7 {x+1} 81 9 glass", f"setblock {x} 80 8 water",
+                        f"summon {kind} {x}.5 80 8.5",
+                        f'summon squid {x}.5 80 8.5 {{Tags:["prey_{kind}"],NoAI:1b}}')
+    frames = []
+    last = 0
+    for tick in (1, 45, 65):
+        if tick == 65:
+            for kind in kinds[1:]:
+                console.command(f"damage @e[type={kind},limit=1] 1 minecraft:mob_attack by @e[tag=prey_{kind},limit=1]")
+        console.step(tick - last)
+        last = tick
+        frame = {"tick": tick}
+        for kind in kinds:
+            out = console.command(f"data get entity @e[tag=prey_{kind},limit=1] Health")
+            frame[kind] = float(re.search(r"entity data: ([0-9.]+)f", out).group(1))
+        # The two independently phased sensors vary the first attack tick.
+        frame["hunting"] = frame.pop("axolotl") < 10
+        frames.append(frame)
     return frames
 
 
@@ -1332,7 +1358,7 @@ def family_scene(console, animals):
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="zcraft-a4-") as temp:
         work = Path(temp)
-        water = "      water: 0\n" if {"--schools", "--marine", "--guardians", "--frogs"}.intersection(sys.argv[2:]) else ""
+        water = "      water: 0\n" if {"--schools", "--marine", "--guardians", "--frogs", "--hunters"}.intersection(sys.argv[2:]) else ""
         (work / "spigot.yml").write_text(
             "world-settings:\n  default:\n    entity-activation-range:\n      animals: 0\n      monsters: 0\n" + water)
         if "--schools" in sys.argv[2:]:
@@ -1369,4 +1395,5 @@ if __name__ == "__main__":
                 "--guardians" in sys.argv[2:],
                 "--turtles" in sys.argv[2:],
                 "--frogs" in sys.argv[2:],
+                "--hunters" in sys.argv[2:],
             ), indent=2))

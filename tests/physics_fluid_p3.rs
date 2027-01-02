@@ -1108,6 +1108,16 @@ async fn axolotls_return_water_buckets_and_cannot_breed_on_cooldown() {
             ItemStack::from_name(expected, 1)
         );
     }
+    assert_eq!(level.find_mobs_by_kind(kind).len(), 2);
+    for _ in 0..150 {
+        for (id, x) in [(a, 2.), (b, 3.)] {
+            level.set_entity_position(id, Vec3::new(x, 70., 0.5));
+        }
+        level.tick().await;
+        if level.find_mobs_by_kind(kind).len() == 3 {
+            break;
+        }
+    }
     assert_eq!(level.find_mobs_by_kind(kind).len(), 3);
     for id in [a, b] {
         assert!((5997..=6000).contains(&level.entity_to_nbt(id).unwrap().get_int("Age").unwrap()));
@@ -1224,7 +1234,18 @@ async fn axolotl_hunts_in_water_and_plays_dead_after_nonlethal_hit() {
         )
         .unwrap();
     let before = level.entity_health(cod).unwrap();
-    level.tick().await;
+    for _ in 0..25 {
+        level.set_entity_position(ax, Vec3::new(1.5, 70., 0.5));
+        level.set_entity_position(cod, Vec3::new(1.75, 70., 0.5));
+        level.tick().await;
+        if level.entity_health(cod) != Some(before) {
+            break;
+        }
+    }
+    assert_eq!(
+        level.mob_brain_activity(ax),
+        Some(zcraft::entity::Activity::Fight)
+    );
     assert_eq!(level.entity_health(cod), Some(before - 2.));
     assert_eq!(level.mob_target(ax), Some(Some(cod)));
     level.current_tick = (2..1000)
@@ -1234,6 +1255,10 @@ async fn axolotl_hunts_in_water_and_plays_dead_after_nonlethal_hit() {
     let hurt = level.entity_health(ax).unwrap();
     level.tick().await;
     assert_eq!(level.mob_target(ax), Some(None));
+    assert_eq!(
+        level.mob_brain_activity(ax),
+        Some(zcraft::entity::Activity::PlayDead)
+    );
     assert_eq!(level.entity_health(ax), Some(hurt + 1.));
     assert!(
         level
@@ -1454,7 +1479,14 @@ async fn axolotl_assist_rewards_only_nearby_player_and_caps_regeneration() {
                 Vec3::new(1.75, 70., 0.5),
             )
             .unwrap();
-        level.tick().await;
+        for _ in 0..25 {
+            level.set_entity_position(ax, Vec3::new(1.5, 70., 0.5));
+            level.set_entity_position(cod, Vec3::new(1.75, 70., 0.5));
+            level.tick().await;
+            if level.mob_target(ax) == Some(Some(cod)) {
+                break;
+            }
+        }
         assert_eq!(level.mob_target(ax), Some(Some(cod)));
         if !nearby {
             level.set_entity_position(1, Vec3::new(30., 70., 0.5));

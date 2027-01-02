@@ -463,6 +463,14 @@ fn step_mob_inner(
             vel.z += intent.z * 0.098;
             PostMoveMode::Fish
         }
+        NavigationKind::Water | NavigationKind::Amphibious
+            if (kind.is_nautilus() || kind == crate::entity::ai::AXOLOTL) && fluid.water() =>
+        {
+            vel.x += intent.x;
+            vel.y += intent.y;
+            vel.z += intent.z;
+            PostMoveMode::FluidOrAir { drag: 0.9 }
+        }
         NavigationKind::Ground | NavigationKind::Amphibious | NavigationKind::Climber => {
             if let Fluid::Lava(depth) | Fluid::Water(depth) = fluid {
                 let shallow = depth <= jump_threshold;

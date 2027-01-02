@@ -148,6 +148,161 @@ struct BrainTickContext<'a> {
 }
 
 impl<'a> BrainTickContext<'a> {
+    fn update_axolotl(&mut self, brain: &mut MobBrain) {
+        use MemoryModuleType as Mem;
+        let id = self.mob_id;
+        let pos = self.mob_pos();
+        let wet = self.is_in_water();
+        let breeding = self
+            .level
+            .entities
+            .get_comp::<Ageable>(id)
+            .is_some_and(|a| a.love_ticks > 0);
+        let Some(fish) = self.level.entities.query_one_mut::<&mut AquaticMob>(id) else {
+            return;
+        };
+        let was_dead = fish.play_dead > 0;
+        if was_dead {
+            fish.play_dead = if wet && !breeding {
+                fish.play_dead - 1
+            } else {
+                0
+            };
+        }
+        let ticks = fish.play_dead;
+        let dead = ticks > 0;
+        let cooldown = fish.hunting_cooldown;
+        if dead {
+            brain.set_memory(Mem::PlayDeadTicks, MemoryValue::Int(i32::from(ticks)));
+        } else {
+            brain.erase_memory(Mem::PlayDeadTicks);
+            if was_dead {
+                brain.erase_memory(Mem::HurtByEntity);
+                self.level.sync_play_dead(id, &self.dim_id, false);
+            }
+        }
+        if cooldown > 0 {
+            brain.set_memory_with_expiry(
+                Mem::HasHuntingCooldown,
+                MemoryValue::Bool(true),
+                cooldown,
+            );
+        } else {
+            brain.erase_memory(Mem::HasHuntingCooldown);
+        }
+        if dead || breeding {
+            brain.erase_memory(Mem::NearestAttackable);
+        }
+        let prey = match brain.get_memory(Mem::NearestAttackable) {
+            Some(MemoryValue::Entity(target))
+                if self.level.valid_mob_attack(id, *target)
+                    && self.level.entities.transform(*target).is_some_and(|t| {
+                        pos.distance_squared(t.position) <= 64.
+                            && self.level.entity_in_water(*target, t.position, self.cache)
+                            && mob_has_line_of_sight_cached(self.cache, pos, t.position)
+                    }) =>
+            {
+                Some(*target)
+            }
+            _ => None,
+        };
+        if let Some(target) = prey {
+            brain.set_memory(Mem::AttackTarget, MemoryValue::Entity(target));
+        } else {
+            brain.erase_memory(Mem::AttackTarget);
+            brain.erase_memory(Mem::NearestAttackable);
+        }
+        let fighting = brain.is_active(Activity::Fight);
+        brain.set_active_activity_to_first_valid(&[
+            Activity::PlayDead,
+            Activity::Fight,
+            Activity::Idle,
+        ]);
+        self.set_combat_target_mirror(prey);
+        if fighting && prey.is_none() {
+            if let Some(mut f) = self.level.entities.get_comp_mut::<AquaticMob>(id) {
+                f.hunting_cooldown = 2400;
+            }
+            brain.set_memory_with_expiry(Mem::HasHuntingCooldown, MemoryValue::Bool(true), 2400);
+        }
+        if dead || (fighting && prey.is_none()) {
+            brain.erase_memory(Mem::WalkTarget);
+            brain.erase_memory(Mem::LookTarget);
+            self.stop_navigation();
+        }
+        if !dead && !breeding && prey.is_none() && !brain.has_memory_value(Mem::TemptingPlayer) {
+            if self.level.mob_is_baby(id) == Some(true)
+                && let Some(&MemoryValue::Entity(adult)) =
+                    brain.get_memory(Mem::NearestVisibleAdult)
+                && let Some(to) = self.level.entity_position(adult)
+                && (25.0..=256.).contains(&pos.distance_squared(to))
+            {
+                brain.set_memory(
+                    Mem::WalkTarget,
+                    MemoryValue::WalkTarget(BrainWalkTarget {
+                        target: BrainPositionTarget::Entity {
+                            id: adult,
+                            track_eye: false,
+                        },
+                        speed_modifier: if wet { 0.6 } else { 0.15 },
+                        close_enough_dist: 4,
+                    }),
+                );
+            } else if !wet
+                && self.level.current_tick.is_multiple_of(20)
+                && let Some(water) = super::mob_ai::panic_water_range(pos.block_pos(), 6, |p| {
+                    self.cache.is_loaded(p.chunk_pos())
+                        && BlockPathTypeTable::global().type_id(self.cache.get_block(p))
+                            == pt::WATER
+                })
+            {
+                brain.set_memory(
+                    Mem::WalkTarget,
+                    MemoryValue::WalkTarget(BrainWalkTarget {
+                        target: BrainPositionTarget::Block(water),
+                        speed_modifier: 0.15,
+                        close_enough_dist: 0,
+                    }),
+                );
+            }
+        }
+        if let Some(target) = prey
+            && let Some(to) = self.level.entities.transform(target).map(|t| t.position)
+        {
+            brain.set_memory(
+                Mem::LookTarget,
+                MemoryValue::LookTarget(BrainPositionTarget::Entity {
+                    id: target,
+                    track_eye: true,
+                }),
+            );
+            if pos.distance_squared(to) <= 2.25 {
+                if !fighting {
+                    return;
+                }
+                brain.erase_memory(Mem::WalkTarget);
+                if let Some(mut core) = self.level.entities.get_comp_mut::<MobCore>(id)
+                    && core.attack_cooldown == 0
+                {
+                    core.attack_cooldown = 20;
+                    self.melee_attacks.push((id, target, 2.));
+                }
+            } else {
+                brain.set_memory(
+                    Mem::WalkTarget,
+                    MemoryValue::WalkTarget(BrainWalkTarget {
+                        target: BrainPositionTarget::Entity {
+                            id: target,
+                            track_eye: false,
+                        },
+                        speed_modifier: if wet { 0.6 } else { 0.15 },
+                        close_enough_dist: 1,
+                    }),
+                );
+            }
+        }
+    }
+
     fn mob_pos(&self) -> Vec3 {
         self.level
             .entities
@@ -190,7 +345,11 @@ impl<'a> BrainTickContext<'a> {
                         id,
                         track_eye: false,
                     },
-                    speed_modifier: 1.,
+                    speed_modifier: match self.mob_kind {
+                        crate::entity::ai::NAUTILUS => 0.4,
+                        crate::entity::ai::AXOLOTL => 0.2,
+                        _ => 1.,
+                    },
                     close_enough_dist: 2,
                 }),
             );
@@ -201,7 +360,7 @@ impl<'a> BrainTickContext<'a> {
         }
     }
 
-    fn frog_partner(&self, brain: &MobBrain, existing: Option<EntityId>) -> Option<EntityId> {
+    fn breeding_partner(&self, brain: &MobBrain, existing: Option<EntityId>) -> Option<EntityId> {
         use MemoryModuleType as Mem;
         let ready = |id| {
             self.level
@@ -558,6 +717,69 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
         let mob_pos = self.mob_pos();
         let mob_eye = self.mob_eye();
         match sensor {
+            SensorType::NearestAdult => {
+                let adult = match brain.get_memory(MemoryModuleType::NearestVisibleLivingEntities) {
+                    Some(MemoryValue::EntityList(near)) => near.iter().copied().find(|&id| {
+                        self.level.mob_kind(id) == Some(self.mob_kind)
+                            && self.level.mob_is_baby(id) == Some(false)
+                    }),
+                    _ => None,
+                };
+                if let Some(id) = adult {
+                    brain.set_memory(
+                        MemoryModuleType::NearestVisibleAdult,
+                        MemoryValue::Entity(id),
+                    );
+                } else {
+                    brain.erase_memory(MemoryModuleType::NearestVisibleAdult);
+                }
+            }
+            SensorType::AxolotlAttackables => {
+                use MemoryModuleType as Mem;
+                let tags = TagRegistry::global();
+                let hunt = !brain.has_memory_value(Mem::HasHuntingCooldown)
+                    && self
+                        .level
+                        .entities
+                        .get_comp::<AquaticMob>(self.mob_id)
+                        .is_some_and(|f| f.hunting_cooldown == 0);
+                let mut nearest = None;
+                let mut best = 64.;
+                for (ident, tf, col, core, living) in self
+                    .level
+                    .entities
+                    .query::<(
+                        &EntityIdentity,
+                        &Transform,
+                        &Collider,
+                        &MobCore,
+                        &LivingStats,
+                    )>()
+                    .iter()
+                {
+                    let d = mob_pos.distance_squared(tf.position);
+                    if ident.dimension != self.dim_id || living.dead || d > best {
+                        continue;
+                    }
+                    let name = core.mob_kind.entity_type_name();
+                    if (tags.has_entity_tag("minecraft:axolotl_always_hostiles", name)
+                        || hunt && tags.has_entity_tag("minecraft:axolotl_hunt_targets", name))
+                        && crate::entity::physics::body_fluid(col.bounding_box(tf.position), |b| {
+                            self.cache.get_block(b)
+                        })
+                        .water()
+                        && mob_has_line_of_sight_cached(self.cache, mob_pos, tf.position)
+                    {
+                        best = d;
+                        nearest = Some(ident.id);
+                    }
+                }
+                if let Some(id) = nearest {
+                    brain.set_memory(Mem::NearestAttackable, MemoryValue::Entity(id));
+                } else {
+                    brain.erase_memory(Mem::NearestAttackable);
+                }
+            }
             SensorType::NearestLivingEntities => {
                 let mut near: Vec<(f64, EntityId, Vec3)> = Vec::new();
                 for (ident, tf, living, player) in self
@@ -670,7 +892,14 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     brain.erase_memory(MemoryModuleType::NearestAttackable);
                 }
             }
-            SensorType::FrogTemptations => {
+            SensorType::FoodTemptations
+            | SensorType::NautilusTemptations
+            | SensorType::FrogTemptations => {
+                let food = match sensor {
+                    SensorType::FoodTemptations => "minecraft:axolotl_food",
+                    SensorType::NautilusTemptations => "minecraft:nautilus_food",
+                    _ => "minecraft:frog_food",
+                };
                 let tags = TagRegistry::global();
                 let regs = GameRegistries::global();
                 let mut best: Option<(f64, EntityId)> = None;
@@ -697,9 +926,10 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     .into_iter()
                     .any(|stack| {
                         !stack.is_empty()
-                            && regs.items.get_key_by_id(stack.item_id).is_some_and(|n| {
-                                tags.has_item_tag("minecraft:frog_food", &n.to_string())
-                            })
+                            && regs
+                                .items
+                                .get_key_by_id(stack.item_id)
+                                .is_some_and(|n| tags.has_item_tag(food, &n.to_string()))
                     });
                     if holding && best.is_none_or(|(bd, _)| d2 < bd) {
                         best = Some((d2, ident.id));
@@ -1019,9 +1249,9 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
             BehaviorKind::LongJumpMidJump { .. } => {
                 brain.has_memory_value(MemoryModuleType::LongJumpMidJump)
             }
-            BehaviorKind::FrogMakeLove { .. } => {
+            BehaviorKind::AnimalMakeLove { .. } => {
                 !brain.has_memory_value(MemoryModuleType::BreedTarget)
-                    && self.frog_partner(brain, None).is_some()
+                    && self.breeding_partner(brain, None).is_some()
             }
             BehaviorKind::VillagerPanicTrigger => {
                 brain.has_memory_value(MemoryModuleType::HurtBy)
@@ -1069,7 +1299,7 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                 brain.erase_memory(MemoryModuleType::WalkTarget);
                 if let Some(dest) = self.find_random_stroll_block(
                     rng,
-                    self.mob_kind == crate::entity::ai::TADPOLE,
+                    self.mob_kind == crate::entity::ai::TADPOLE || self.mob_kind.is_nautilus(),
                     self.mob_pos().block_pos(),
                     5,
                 ) {
@@ -1212,8 +1442,8 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     );
                 }
             }
-            BehaviorKind::FrogMakeLove { due } => {
-                let partner = self.frog_partner(brain, None);
+            BehaviorKind::AnimalMakeLove { due } => {
+                let partner = self.breeding_partner(brain, None);
                 if let Some(pid) = partner {
                     *due = game_time + 60 + i64::from(rng.next_u32_bounded(50));
                     brain.set_memory(MemoryModuleType::BreedTarget, MemoryValue::Entity(pid));
@@ -1310,13 +1540,13 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     && !self.is_in_water()
             }
             BehaviorKind::LongJumpToPreferredBlock { .. } => false,
-            BehaviorKind::FrogMakeLove { due } => {
+            BehaviorKind::AnimalMakeLove { due } => {
                 let Some(MemoryValue::Entity(pid)) =
                     brain.get_memory(MemoryModuleType::BreedTarget)
                 else {
                     return false;
                 };
-                _game_time <= *due && self.frog_partner(brain, Some(*pid)).is_some()
+                _game_time <= *due && self.breeding_partner(brain, Some(*pid)).is_some()
             }
             BehaviorKind::VillagerPanicTrigger => {
                 brain.has_memory_value(MemoryModuleType::HurtBy)
@@ -1406,7 +1636,21 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                             track_eye: true,
                         }),
                     );
-                    if self.mob_pos().distance_squared(ppos) < 6.25 {
+                    let speed_multiplier =
+                        if self.mob_kind == crate::entity::ai::AXOLOTL && !self.is_in_water() {
+                            0.15
+                        } else {
+                            *speed_multiplier
+                        };
+                    let adult_shell = self.mob_kind.is_nautilus()
+                        && self
+                            .level
+                            .entities
+                            .get_comp::<Ageable>(self.mob_id)
+                            .is_some_and(|a| !a.is_baby);
+                    if self.mob_pos().distance_squared(ppos)
+                        < if adult_shell { 12.25 } else { 6.25 }
+                    {
                         brain.erase_memory(MemoryModuleType::WalkTarget);
                     } else {
                         brain.set_memory(
@@ -1416,7 +1660,7 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                                     id: pid,
                                     track_eye: false,
                                 },
-                                speed_modifier: *speed_multiplier,
+                                speed_modifier: speed_multiplier,
                                 close_enough_dist: 2,
                             }),
                         );
@@ -1518,7 +1762,7 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
             BehaviorKind::Croak { croak_counter } => {
                 *croak_counter += 1;
             }
-            BehaviorKind::FrogMakeLove { due } => {
+            BehaviorKind::AnimalMakeLove { due } => {
                 if let Some(MemoryValue::Entity(pid)) =
                     brain.get_memory(MemoryModuleType::BreedTarget).cloned()
                     && let Some(ppos) = self
@@ -1533,8 +1777,19 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     }
                     self.level
                         .spawn_experience_orbs(&self.dim_id, self.mob_pos(), 3);
-                    // Paper Frog.spawnChildFromBreeding: marks this frog pregnant (no baby frog).
-                    brain.set_memory(MemoryModuleType::IsPregnant, MemoryValue::Unit);
+                    // Frogs lay spawn later. Other aquatic parents produce a baby now.
+                    if self.mob_kind == crate::entity::ai::FROG {
+                        brain.set_memory(MemoryModuleType::IsPregnant, MemoryValue::Unit);
+                    } else if let Some(baby) =
+                        self.level
+                            .spawn_baby_mob(&self.dim_id, self.mob_kind, self.mob_pos())
+                        && self.mob_kind.is_nautilus()
+                    {
+                        self.level.set_mob_owner_uuid(
+                            baby,
+                            self.level.mob_owner_uuid(self.mob_id).flatten(),
+                        );
+                    }
                     brain.erase_memory(MemoryModuleType::BreedTarget);
                     if let Some(mut other) = self.level.entities.get_comp_mut::<MobBrain>(pid) {
                         other.erase_memory(MemoryModuleType::BreedTarget);
@@ -1618,7 +1873,7 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     1.0,
                 ));
             }
-            BehaviorKind::FrogMakeLove { .. } => {
+            BehaviorKind::AnimalMakeLove { .. } => {
                 if let Some(MemoryValue::Entity(pid)) =
                     brain.get_memory(MemoryModuleType::BreedTarget)
                     && let Some(mut other) = self.level.entities.get_comp_mut::<MobBrain>(*pid)
@@ -2022,6 +2277,18 @@ impl ServerLevel {
             };
             brain.tick_with(game_time, rng, &mut ctx);
 
+            if mob_kind == crate::entity::ai::AXOLOTL {
+                ctx.update_axolotl(&mut brain);
+            } else if mob_kind.is_nautilus() {
+                ctx.level.tick_nautilus(
+                    mob_id,
+                    &ctx.dim_id,
+                    ctx.cache,
+                    &mut brain,
+                    rng,
+                    ctx.melee_attacks,
+                );
+            }
             // Species activity switch point:
             // - Frog (`Frog.customServerAiStep`): runs `FrogAi.updateActivity` right after `Brain.tick()`.
             // - Villager: switches inside `Brain.tick()` via `UpdateActivityFromSchedule` / `VillagerPanicTrigger`.

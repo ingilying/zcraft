@@ -1,0 +1,5 @@
+[
+  {"tick": 1, "hunting": false, "nautilus": 10.0, "zombie_nautilus": 10.0},
+  {"tick": 45, "hunting": true, "nautilus": 10.0, "zombie_nautilus": 10.0},
+  {"tick": 65, "hunting": true, "nautilus": 7.0, "zombie_nautilus": 7.0}
+]

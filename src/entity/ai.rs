@@ -346,6 +346,10 @@ impl MobKind {
         matches!(self, Self::Generic(_)) && self.entity_type_name() == "minecraft:rabbit"
     }
 
+    pub const fn is_nautilus(self) -> bool {
+        matches!(self, NAUTILUS | ZOMBIE_NAUTILUS)
+    }
+
     pub fn is_hostile(self) -> bool {
         self.category() == MobCategory::Monster
     }
@@ -564,6 +568,8 @@ impl MobKind {
             Self::Guardian => 0.5,
             ELDER => 0.3,
             k if k.is_abstract_fish() => 0.7,
+            NAUTILUS | AXOLOTL => 1.0,
+            ZOMBIE_NAUTILUS => 1.1,
             Self::Generic(_) => 0.10,
             Self::Enderman | Self::Spider | Self::Piglin => 0.16,
             Self::Witch => 0.25,
@@ -1615,6 +1621,9 @@ pub(crate) const SKELETON_HORSE: MobKind = generic_kind("minecraft:skeleton_hors
 pub(crate) const LLAMA: MobKind = generic_kind("minecraft:llama");
 pub(crate) const TRADER_LLAMA: MobKind = generic_kind("minecraft:trader_llama");
 pub(crate) const FROG: MobKind = generic_kind("minecraft:frog");
+pub(crate) const AXOLOTL: MobKind = generic_kind("minecraft:axolotl");
+pub(crate) const NAUTILUS: MobKind = generic_kind("minecraft:nautilus");
+pub(crate) const ZOMBIE_NAUTILUS: MobKind = generic_kind("minecraft:zombie_nautilus");
 pub(crate) const TADPOLE: MobKind = generic_kind("minecraft:tadpole");
 pub(crate) const TURTLE: MobKind = generic_kind("minecraft:turtle");
 pub(crate) const ELDER: MobKind = generic_kind("minecraft:elder_guardian");
@@ -1998,7 +2007,7 @@ impl TargetGoal {
             FOX => &FOX_TABLE,
             MobKind::Guardian | ELDER => &GUARDIANS,
             DOLPHIN => &DOLPHIN_TABLE,
-            SQUID | MobKind::GlowSquid => &[],
+            SQUID | MobKind::GlowSquid | ZOMBIE_NAUTILUS => &[],
             BEE => &BEE_TABLE,
             POLAR_BEAR => &POLAR_BEAR_TABLE,
             RABBIT => &RABBIT_TABLE,
@@ -2261,7 +2270,7 @@ fn control_indices(mut flags: u8) -> impl Iterator<Item = usize> {
 /// Returns the ordered list of modular goals for a given `MobKind`.
 pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
     match kind {
-        MobKind::Giant | FROG => &[],
+        MobKind::Giant | FROG | AXOLOTL | NAUTILUS | ZOMBIE_NAUTILUS => &[],
         TADPOLE => &[
             MobGoal::Panic,
             MobGoal::AvoidEntity(AvoidSpecies::Player),
@@ -3191,7 +3200,7 @@ impl SmoothSwimParams {
     pub const AXOLOTL: Self = Self {
         max_turn_x: 85.0,
         max_turn_y: 10.0,
-        in_water_speed_modifier: 1.0,
+        in_water_speed_modifier: 0.1,
         outside_water_speed_modifier: 0.5,
         apply_gravity: false,
     };

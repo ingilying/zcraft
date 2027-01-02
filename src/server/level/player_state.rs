@@ -2561,7 +2561,8 @@ impl ServerLevel {
             }
             let breed_goal = matches!(
                 mob_kind,
-                crate::entity::ai::FROG
+                crate::entity::ai::AXOLOTL
+                    | crate::entity::ai::FROG
                     | crate::entity::ai::TURTLE
                     | MobKind::Cow
                     | crate::entity::ai::MOOSHROOM
@@ -2622,7 +2623,7 @@ impl ServerLevel {
                 }
             }
             if breed_goal {
-                // BreedGoal chooses a partner and completes courtship on selector ticks.
+                // BreedGoal or AnimalMakeLove chooses a partner and completes courtship.
                 return;
             }
             // Check for another nearby adult of same kind in love
@@ -2636,22 +2637,15 @@ impl ServerLevel {
                         && tf.position.distance_squared(target_pos) <= 64.0
                         && core.mob_kind == mob_kind
                         && !age.is_baby
-                        && (!axolotl_food || age.age_ticks == 0)
                         && age.love_ticks > 0
                 })
                 .map(|(ident, _, _, _)| ident.id);
             if let Some(pid) = partner_id {
                 if let Some(age) = self.entities.query_one_mut::<&mut Ageable>(pid) {
                     age.love_ticks = 0;
-                    if axolotl_food {
-                        age.age_ticks = 6000;
-                    }
                 }
                 if let Some(age) = self.entities.query_one_mut::<&mut Ageable>(target_id) {
                     age.love_ticks = 0;
-                    if axolotl_food {
-                        age.age_ticks = 6000;
-                    }
                 }
                 self.spawn_baby_mob(&target_dim, mob_kind, target_pos);
                 self.spawn_experience_orbs(&target_dim, target_pos, 3);

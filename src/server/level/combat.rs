@@ -478,7 +478,7 @@ impl ServerLevel {
         true
     }
 
-    fn apply_knockback_to(&mut self, victim_id: EntityId, away: Vec3, power: f64) {
+    pub(super) fn apply_knockback_to(&mut self, victim_id: EntityId, away: Vec3, power: f64) {
         let resistance = self
             .entities
             .query_one::<&MobCore>(victim_id)
@@ -1204,6 +1204,21 @@ impl ServerLevel {
                 .ok()
                 .map(|(ident, m)| (m.mob_kind, ident.dimension.clone()));
             if let Some((mob_kind, dim)) = mob_info {
+                if mob_kind.is_nautilus()
+                    && let Some(attacker) = attacker_id
+                    && self.valid_mob_attack(victim_id, attacker)
+                    && let Some(uuid) = self.entity_uuid(attacker)
+                    && let Some(mut brain) = self
+                        .entities
+                        .get_comp_mut::<crate::entity::MobBrain>(victim_id)
+                {
+                    brain.erase_memory(crate::entity::MemoryModuleType::CantReachWalkTargetSince);
+                    brain.set_memory_with_expiry(
+                        crate::entity::MemoryModuleType::AngryAt,
+                        crate::entity::MemoryValue::Uuid(uuid),
+                        400,
+                    );
+                }
                 if mob_kind.entity_type_name() == "minecraft:axolotl" && !totem_used {
                     let roll = coord_hash(
                         self.current_tick as i64,
@@ -1243,7 +1258,11 @@ impl ServerLevel {
                 }
                 if matches!(
                     mob_kind,
-                    crate::entity::ai::FROG | crate::entity::ai::TADPOLE
+                    crate::entity::ai::FROG
+                        | crate::entity::ai::TADPOLE
+                        | crate::entity::ai::AXOLOTL
+                        | crate::entity::ai::NAUTILUS
+                        | crate::entity::ai::ZOMBIE_NAUTILUS
                 ) && let Some(c) = self
                     .entities
                     .query_one_mut::<&mut MobCombatTarget>(victim_id)

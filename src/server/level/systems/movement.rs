@@ -179,6 +179,7 @@ fn mob_is_pushed_by_fluid(kind: crate::entity::MobKind) -> bool {
             | "minecraft:pufferfish"
             | "minecraft:tropical_fish"
             | "minecraft:nautilus"
+            | "minecraft:zombie_nautilus"
             | "minecraft:tadpole"
     )
 }

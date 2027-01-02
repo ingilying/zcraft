@@ -504,7 +504,7 @@ fn panic_recent(last: Option<u64>, now: u64) -> bool {
 fn panic_water(origin: BlockPos, water: impl FnMut(BlockPos) -> bool) -> Option<BlockPos> {
     panic_water_range(origin, 5, water)
 }
-fn panic_water_range(
+pub(super) fn panic_water_range(
     origin: BlockPos,
     radius: i32,
     mut water: impl FnMut(BlockPos) -> bool,
@@ -5770,17 +5770,6 @@ impl ServerLevel {
                 );
                 continue;
             }
-            if mob_kind.entity_type_name() == "minecraft:axolotl"
-                && self.tick_axolotl(
-                    mob_id,
-                    &dim_id,
-                    mob_pos,
-                    dim_cache.for_dim(&dim_id),
-                    &mut melee_attacks,
-                )
-            {
-                continue;
-            }
             if mob_kind.entity_type_name() == "minecraft:ender_dragon" {
                 continue;
             }
@@ -9187,6 +9176,18 @@ impl ServerLevel {
             }
             if self.hurt(target_id, Some(mob_id), DamageKind::Melee, dmg) {
                 match self.mob_kind(mob_id) {
+                    Some(k) if k.is_nautilus() => {
+                        if let Some(away) = self.entity_velocity(mob_id)
+                            && away.length_squared() > 1e-8
+                        {
+                            let speed = if k == crate::entity::ai::NAUTILUS {
+                                0.6
+                            } else {
+                                0.5
+                            };
+                            self.apply_knockback_to(target_id, away, speed * k.move_speed() * 2.);
+                        }
+                    }
                     Some(BEE) => self.bee_sting(mob_id, target_id),
                     Some(MobKind::WitherSkeleton) => {
                         self.apply_effect(target_id, "minecraft:wither", 200, 0)
@@ -9903,7 +9904,7 @@ impl ServerLevel {
     }
 
     /// Earlier queued hits can kill or convert either participant in this tick.
-    fn valid_mob_attack(&self, attacker: EntityId, target: EntityId) -> bool {
+    pub(super) fn valid_mob_attack(&self, attacker: EntityId, target: EntityId) -> bool {
         let mut source = self
             .entities
             .query_one::<(&EntityIdentity, &LivingStats)>(attacker);
@@ -10451,107 +10452,6 @@ impl ServerLevel {
                 OutboundPacket::new(ids::PLAY_CB_SET_ENTITY_DATA, body),
             );
         }
-    }
-
-    fn tick_axolotl(
-        &mut self,
-        id: EntityId,
-        dim: &str,
-        pos: Vec3,
-        cache: &mut OwnedChunkReadCache,
-        attacks: &mut Vec<(EntityId, EntityId, f32)>,
-    ) -> bool {
-        use crate::entity::{aquatic::AquaticMob, physics::body_fluid};
-        let Some((fish, combat, age, col)) =
-            self.entities
-                .query_one_mut::<(&mut AquaticMob, &mut MobCombatTarget, &Ageable, &Collider)>(id)
-        else {
-            return false;
-        };
-        if fish.play_dead > 0 {
-            if age.love_ticks > 0
-                || !body_fluid(col.bounding_box(pos), |b| cache.get_block(b)).water()
-            {
-                fish.play_dead = 0;
-            } else {
-                fish.play_dead -= 1;
-            }
-            if fish.play_dead > 0 {
-                return true;
-            }
-            self.sync_play_dead(id, dim, false);
-            return true;
-        }
-        let previous = combat.target_entity;
-        let can_hunt = fish.hunting_cooldown == 0;
-        let breeding = age.love_ticks > 0;
-        let tags = crate::core::TagRegistry::global();
-        let mut nearest = None;
-        let mut best = 64.;
-        if !breeding {
-            for (ident, tf, col, core, living) in self
-                .entities
-                .query::<(
-                    &EntityIdentity,
-                    &Transform,
-                    &Collider,
-                    &MobCore,
-                    &LivingStats,
-                )>()
-                .iter()
-            {
-                if ident.dimension != dim || living.dead {
-                    continue;
-                }
-                let distance = pos.distance_squared(tf.position);
-                if distance > best {
-                    continue;
-                }
-                let name = core.mob_kind.entity_type_name();
-                if !(tags.has_entity_tag("minecraft:axolotl_always_hostiles", name)
-                    || can_hunt && tags.has_entity_tag("minecraft:axolotl_hunt_targets", name))
-                {
-                    continue;
-                }
-                if !body_fluid(col.bounding_box(tf.position), |b| cache.get_block(b)).water()
-                    || !mob_has_line_of_sight_cached(cache, pos, tf.position)
-                {
-                    continue;
-                }
-                nearest = Some((ident.id, tf.position));
-                best = distance;
-            }
-        }
-        let Some((fish, combat, core, intent)) = self.entities.query_one_mut::<(
-            &mut AquaticMob,
-            &mut MobCombatTarget,
-            &mut MobCore,
-            &mut MoveIntent,
-        )>(id) else {
-            return false;
-        };
-        combat.target_entity = nearest.map(|(eid, _)| eid);
-        let Some((target, to)) = nearest else {
-            if previous.is_some() {
-                fish.hunting_cooldown = 2400;
-            }
-            return false;
-        };
-        if best <= 2.25 {
-            if core.attack_cooldown == 0 {
-                core.attack_cooldown = 20;
-                attacks.push((id, target, 2.));
-            }
-        } else {
-            let scale = core.mob_kind.move_speed() * 0.6 / best.sqrt();
-            intent.velocity = Vec3::new(
-                (to.x - pos.x) * scale,
-                (to.y - pos.y) * scale,
-                (to.z - pos.z) * scale,
-            );
-            intent.jump = to.y > pos.y + 0.25;
-        }
-        true
     }
 
     fn frog_variant(&self, dim: &str, pos: BlockPos) -> i32 {
@@ -13792,7 +13692,12 @@ impl ServerLevel {
         }
     }
 
-    fn entity_in_water(&self, id: EntityId, pos: Vec3, cache: &mut OwnedChunkReadCache) -> bool {
+    pub(super) fn entity_in_water(
+        &self,
+        id: EntityId,
+        pos: Vec3,
+        cache: &mut OwnedChunkReadCache,
+    ) -> bool {
         let collider = self
             .entities
             .get_comp::<Collider>(id)
@@ -14577,5 +14482,6 @@ mod equine;
 mod fox;
 mod guardian;
 mod marine;
+mod nautilus;
 mod school;
 mod turtle;

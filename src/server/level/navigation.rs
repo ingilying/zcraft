@@ -136,7 +136,7 @@ pub(super) fn smooth_swim_params(kind: MobKind) -> Option<(SmoothSwimParams, Opt
             SmoothSwimParams {
                 max_turn_x: 85.0,
                 max_turn_y: 10.0,
-                in_water_speed_modifier: 1.0,
+                in_water_speed_modifier: 0.011,
                 outside_water_speed_modifier: 0.0,
                 apply_gravity: true,
             },

@@ -1530,14 +1530,19 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
             | MobKind::Piglin
     ) || matches!(
         kind.entity_type_name(),
-        "minecraft:frog" | "minecraft:axolotl" | "minecraft:turtle" | "minecraft:sulfur_cube"
+        "minecraft:nautilus"
+            | "minecraft:zombie_nautilus"
+            | "minecraft:frog"
+            | "minecraft:axolotl"
+            | "minecraft:turtle"
+            | "minecraft:sulfur_cube"
     )
 }
 
 /// Whether `kind` mounts [`Tameable`].
 #[inline]
 pub const fn mob_has_tameable(kind: MobKind) -> bool {
-    matches!(kind, MobKind::Wolf | MobKind::Cat | super::ai::PARROT)
+    matches!(kind, MobKind::Wolf | MobKind::Cat | super::ai::PARROT) || kind.is_nautilus()
 }
 
 /// Whether `kind` mounts [`Leashable`].
@@ -1672,6 +1677,9 @@ pub fn build_mob_entity(
     }
     if mob_kind == super::ai::FOX {
         builder.add(FoxState::default());
+    }
+    if mob_kind.is_nautilus() {
+        builder.add(NautilusState::default());
     }
     if mob_kind == super::ai::STRIDER {
         builder.add(StriderState::default());
@@ -1824,6 +1832,12 @@ pub fn build_mob_entity(
     if let Some(brain) = {
         let mut rng = LegacyRandomSource::new(uuid.as_u128() as i64);
         super::brain::MobBrain::for_species(mob_kind, false, Some(&mut rng)).map(|mut brain| {
+            if mob_kind.is_nautilus() {
+                brain.set_memory(
+                    super::MemoryModuleType::AttackTargetCooldown,
+                    super::MemoryValue::Int(2400 + rng.next_u32_bounded(1201) as i32),
+                );
+            }
             if mob_kind == super::ai::FROG {
                 brain.set_memory(
                     super::MemoryModuleType::LongJumpCooldownTicks,
@@ -2010,4 +2024,9 @@ pub(crate) struct SpearEngagement {
     pub retreat: Option<BlockPos>,
     pub done: bool,
     pub stabbed: [Option<(EntityId, u64)>; 8],
+}
+
+#[derive(Default)]
+pub(crate) struct NautilusState {
+    pub charge: Option<(Vec3, Vec3)>,
 }

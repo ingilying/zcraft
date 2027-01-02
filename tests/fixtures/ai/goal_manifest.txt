@@ -3,8 +3,7 @@ allay	brain	-	-	Allay.makeBrain	-	-	-	pending	-
 allay	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
 armadillo	brain	-	-	Armadillo.makeBrain	-	-	-	pending	-
 armadillo	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
-axolotl	brain	-	-	Axolotl.makeBrain	-	-	-	pending	-
-axolotl	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
+axolotl	brain	-	-	Axolotl.makeBrain	-	-	-	pass:MobBrain	test:a7_hunters_match_dedicated_paper
 bat	none	-	-	Bat	-	-	-	absent	test:a6_bat_matches_dedicated_paper
 bee	goal	0	BeeAttackGoal	Bee.registerGoals:193	MOVE|LOOK	-	-	pass:MeleeChase	test:a6_bee_sting
 bee	goal	1	BeeEnterHiveGoal	Bee.registerGoals:194	-	-	-	pass:EnterHive	test:a6_bee_matches_dedicated_paper
@@ -356,8 +355,7 @@ mule	goal	9	RandomStandGoal	AbstractHorse.registerGoals:143	-	-	-	pass:RandomSta
 mule	goal	0	FloatGoal	AbstractHorse.addBehaviourGoals:150	JUMP	-	-	pass:Float	test:a6_equine_goals
 mule	goal	1	MountPanicGoal	AbstractHorse.addBehaviourGoals:151	MOVE	-	-	pass:Panic	test:a6_equine_goals
 mule	goal	3	TemptGoal	AbstractHorse.addBehaviourGoals:152	MOVE|LOOK	-	-	pass:TemptFood	test:a6_equine_goals
-nautilus	brain	-	-	Nautilus.makeBrain	-	-	-	pending	-
-nautilus	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
+nautilus	brain	-	-	Nautilus.makeBrain	-	-	-	pass:MobBrain	test:a7_hunters_match_dedicated_paper
 ocelot	goal	1	FloatGoal	Ocelot.registerGoals:106	JUMP	-	-	pass:Float	test:a6_ocelot_idle
 ocelot	goal	3	temptGoal	Ocelot.registerGoals:107	MOVE|LOOK	-	-	pass:TemptFood	test:a6_ocelot_trust
 ocelot	goal	7	LeapAtTargetGoal	Ocelot.registerGoals:108	MOVE|JUMP	-	-	pass:LeapAtTarget	test:a6_ocelot_prey
@@ -757,10 +755,7 @@ zombie_horse	goal	6	WaterAvoidingRandomStrollGoal	AbstractHorse.registerGoals:13
 zombie_horse	goal	7	LookAtPlayerGoal	AbstractHorse.registerGoals:140	LOOK	-	-	pass:LookAtPlayer	test:a6_equine_idle
 zombie_horse	goal	8	RandomLookAroundGoal	AbstractHorse.registerGoals:141	MOVE|LOOK	-	-	pass:RandomLookAround	test:a6_equine_idle
 zombie_horse	goal	9	RandomStandGoal	AbstractHorse.registerGoals:143	-	-	-	pass:RandomStand	test:a6_equine_idle
-zombie_nautilus	brain	-	-	ZombieNautilus.makeBrain	-	-	-	pending	-
-zombie_nautilus	custom	-	MeleeChase	zcraft	MOVE|LOOK	-	-	approx:MeleeChase	-
-zombie_nautilus	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
-zombie_nautilus	custom	-	NearestPlayer	zcraft	TARGET	-	-	approx:NearestPlayer	-
+zombie_nautilus	brain	-	-	ZombieNautilus.makeBrain	-	-	-	pass:MobBrain	test:a7_hunters_match_dedicated_paper
 zombie_villager	goal	4	ZombieAttackTurtleEggGoal	Zombie.registerGoals:129	MOVE|JUMP	-	-	pass:AttackTurtleEgg	test:a5_husk_and_zombie_villager_combat_goals_and_targets
 zombie_villager	goal	8	LookAtPlayerGoal	Zombie.registerGoals:130	LOOK	-	-	pass:LookAtPlayer	test:a5_husk_and_zombie_villager_combat_goals_and_targets
 zombie_villager	goal	8	RandomLookAroundGoal	Zombie.registerGoals:131	MOVE|LOOK	-	-	pass:RandomLookAround	test:a5_husk_and_zombie_villager_combat_goals_and_targets

@@ -18582,3 +18582,167 @@ async fn a7_frogspawn_hatches_once() {
     level.tick().await;
     assert_eq!(level.find_mobs_by_kind(tadpole).len(), ids.len());
 }
+
+#[tokio::test]
+async fn a7_hunters_match_dedicated_paper() {
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a7_hunters.json"), &["--hunters"]);
+    let (mut level, mut rx) = a4_scene().await;
+    level
+        .dimensions
+        .get_mut("minecraft:overworld")
+        .unwrap()
+        .entity_activation
+        .water = 0;
+    let mut pairs = Vec::new();
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    let glass = GameRegistries::global()
+        .block_state_id("minecraft:glass")
+        .unwrap();
+    for (x, name) in [(8, "axolotl"), (22, "nautilus"), (36, "zombie_nautilus")] {
+        for dx in -1..=1 {
+            for y in 79..=81 {
+                for z in 7..=9 {
+                    let chunk = level
+                        .chunks
+                        .get_loaded_sync(ChunkPos::new(x >> 4, 0))
+                        .unwrap();
+                    chunk.write().unwrap().set_block(
+                        ((x + dx) & 15) as usize,
+                        y,
+                        z as usize,
+                        if (dx, y, z) == (0, 80, 8) {
+                            water
+                        } else {
+                            glass
+                        },
+                    );
+                }
+            }
+        }
+        let pos = Vec3::new(f64::from(x) + 0.5, 80., 8.5);
+        let id = level
+            .spawn_mob(MobKind::by_name(name).unwrap(), pos)
+            .unwrap();
+        let squid = level
+            .spawn_mob(MobKind::by_name("squid").unwrap(), pos)
+            .unwrap();
+        level.set_mob_no_ai(squid, true);
+        pairs.push((name, id, squid));
+    }
+    let mut last = 0;
+    for frame in frames {
+        let tick = frame["tick"].as_u64().unwrap();
+        if tick == 65 {
+            for &(_, id, squid) in &pairs[1..] {
+                assert!(level.hurt(id, Some(squid), DamageKind::Melee, 1.));
+                assert_eq!(
+                    level.mob_brain_memory_ttl(id, MemoryModuleType::AngryAt),
+                    Some(400)
+                );
+            }
+        }
+        for _ in last..tick {
+            level.tick().await;
+            drain(&mut rx);
+        }
+        last = tick;
+        for &(name, id, squid) in &pairs {
+            let hp = level.entity_health(squid).unwrap();
+            if name == "axolotl" {
+                assert_eq!(
+                    hp < 10.,
+                    frame["hunting"].as_bool().unwrap(),
+                    "tick {tick}, hp {hp}"
+                );
+            } else {
+                assert_eq!(
+                    f64::from(hp),
+                    frame[name].as_f64().unwrap(),
+                    "{name} tick {tick}"
+                );
+                assert_eq!(
+                    level.mob_brain_has_memory(id, MemoryModuleType::ChargeCooldownTicks),
+                    tick == 65
+                );
+                assert_eq!(level.mob_brain_activity(id), Some(Activity::Idle));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a7_nautilus_interrupts_charge() {
+    for name in ["nautilus", "zombie_nautilus"] {
+        let (mut level, mut rx) = a4_scene().await;
+        marine_pool(&level, 93);
+        let pos = Vec3::new(8.5, 84., 8.5);
+        let id = level
+            .spawn_mob(MobKind::by_name(name).unwrap(), pos)
+            .unwrap();
+        level.set_entity_position(1, Vec3::new(16.5, 84., 8.5));
+        level.with_player_mut(1, |p| p.game_mode = GameMode::Survival);
+        assert!(matches!(
+            level.mob_brain_memory(id, MemoryModuleType::AttackTargetCooldown),
+            Some(MemoryValue::Int(2400..=3600))
+        ));
+        level.tick().await;
+        assert_eq!(level.mob_target(id), Some(None));
+        assert!(level.hurt(id, Some(1), DamageKind::Melee, 1.));
+        level.tick().await;
+        assert_eq!(level.mob_target(id), Some(Some(1)));
+        assert_eq!(level.mob_brain_activity(id), Some(Activity::Fight));
+        assert!(level.entity_velocity(id).unwrap().x > 0.4);
+        level.with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:cod", 1).unwrap())
+        });
+        level.set_mob_brain_memory(id, MemoryModuleType::TemptingPlayer, MemoryValue::Entity(1));
+        level.tick().await;
+        assert_eq!(level.mob_target(id), Some(None));
+        assert_eq!(
+            level.mob_brain_memory(id, MemoryModuleType::ChargeCooldownTicks),
+            Some(MemoryValue::Int(80))
+        );
+        assert_eq!(level.mob_brain_activity(id), Some(Activity::Idle));
+        level.set_mob_owner_uuid(id, level.entity_uuid(1));
+        level.with_player_mut(1, |p| p.inventory.set(36, ItemStack::empty()));
+        for _ in 0..85 {
+            level.tick().await;
+            drain(&mut rx);
+        }
+        assert!(!level.mob_brain_has_memory(id, MemoryModuleType::ChargeCooldownTicks));
+        assert!(!level.mob_brain_has_memory(id, MemoryModuleType::TemptingPlayer));
+        assert_eq!(level.mob_target(id), Some(None));
+    }
+}
+
+#[tokio::test]
+async fn a7_axolotl_follows_adult() {
+    let (mut level, mut rx) = a4_scene().await;
+    marine_pool(&level, 93);
+    let kind = MobKind::by_name("axolotl").unwrap();
+    let adult = level.spawn_mob(kind, Vec3::new(16.5, 84., 8.5)).unwrap();
+    level.set_mob_no_ai(adult, true);
+    let baby = level
+        .spawn_baby_mob("minecraft:overworld", kind, Vec3::new(8.5, 84., 8.5))
+        .unwrap();
+    for _ in 0..45 {
+        level.tick().await;
+        drain(&mut rx);
+        if level.mob_brain_has_memory(baby, MemoryModuleType::NearestVisibleAdult) {
+            break;
+        }
+    }
+    assert_eq!(
+        level.mob_brain_memory(baby, MemoryModuleType::NearestVisibleAdult),
+        Some(MemoryValue::Entity(adult))
+    );
+    assert!(
+        matches!(level.mob_brain_memory(baby,MemoryModuleType::WalkTarget),Some(MemoryValue::WalkTarget(w)) if matches!(w.target,zcraft::entity::BrainPositionTarget::Entity{id,..} if id==adult))
+    );
+    level.remove_entity(adult);
+    level.tick().await;
+    assert!(!level.mob_brain_has_memory(baby, MemoryModuleType::NearestVisibleAdult));
+}
