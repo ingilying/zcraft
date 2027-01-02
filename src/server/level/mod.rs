@@ -2061,6 +2061,30 @@ impl ServerLevel {
         }
         if let Some(c) = self
             .entities
+            .get_comp::<crate::entity::components::CamelState>(target_id)
+        {
+            use crate::protocol::entity_data::{
+                DATA_POSE, EntityDataValue as Data, POSE_SITTING, POSE_STANDING,
+            };
+            if let Some(stack) = &c.saddle {
+                equipment.push((7, stack.clone()));
+            }
+            mob_metadata.extend([
+                (
+                    DATA_POSE,
+                    Data::Pose(if c.is_sitting() {
+                        POSE_SITTING
+                    } else {
+                        POSE_STANDING
+                    }),
+                ),
+                (18, Data::Byte(2)),
+                (19, Data::Boolean(c.dashing)),
+                (20, Data::VarLong(c.last_pose_tick)),
+            ]);
+        }
+        if let Some(c) = self
+            .entities
             .get_comp::<crate::entity::components::CopperState>(target_id)
         {
             use crate::protocol::entity_data::EntityDataValue as Data;
@@ -2448,6 +2472,14 @@ impl ServerLevel {
                 ids::PLAY_CB_SET_PASSENGERS,
                 encode_set_passengers(ident.id, &[passenger_id]),
             ));
+        } else if let Some(mount) = self.entities.get_comp::<crate::entity::MobMount>(target_id) {
+            let passengers = mount.passenger_list();
+            if !passengers.is_empty() {
+                pkts.push(OutboundPacket::new(
+                    ids::PLAY_CB_SET_PASSENGERS,
+                    encode_set_passengers(ident.id, &passengers),
+                ));
+            }
         }
         let id = ident.id;
         let yaw = tf.yaw;

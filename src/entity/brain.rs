@@ -2401,6 +2401,8 @@ impl MobBrain {
             super::ai::FROG
             | super::ai::TADPOLE
             | super::ai::COPPER_GOLEM
+            | super::ai::CAMEL
+            | super::ai::CAMEL_HUSK
             | super::ai::ALLAY
             | super::ai::SNIFFER
             | super::ai::GOAT
@@ -2414,7 +2416,8 @@ impl MobBrain {
                 let mut brain = Self::default();
                 let goat = kind == super::ai::GOAT;
                 let sniffer = kind == super::ai::SNIFFER;
-                let land = goat || sniffer || kind == super::ai::ARMADILLO;
+                let camel = kind.is_camel();
+                let land = goat || sniffer || camel || kind == super::ai::ARMADILLO;
                 let allay = kind == super::ai::ALLAY;
                 let copper = kind == super::ai::COPPER_GOLEM;
                 let sensors: &[_] = if copper {
@@ -2425,7 +2428,7 @@ impl MobBrain {
                         SensorType::NearestItems,
                         SensorType::HurtBy,
                     ]
-                } else if goat || sniffer {
+                } else if goat || sniffer || camel {
                     &[
                         SensorType::NearestLivingEntities,
                         SensorType::NearestAdult,
@@ -2493,7 +2496,9 @@ impl MobBrain {
                             100,
                             120,
                             BehaviorKind::AnimalPanic {
-                                speed_multiplier: if copper {
+                                speed_multiplier: if camel {
+                                    4.0
+                                } else if copper {
                                     1.5
                                 } else if allay {
                                     2.5
@@ -2715,6 +2720,23 @@ impl MobBrain {
                         ],
                         vec![],
                     );
+                } else if camel {
+                    brain.register_memory(MemoryModuleType::BreedTarget);
+                    brain.register_memory(MemoryModuleType::GazeCooldownTicks);
+                    core.push((
+                        0,
+                        BehaviorNode::timed(
+                            vec![(
+                                MemoryModuleType::GazeCooldownTicks,
+                                MemoryStatus::ValuePresent,
+                            )],
+                            60,
+                            60,
+                            BehaviorKind::CountDownCooldownTicks {
+                                memory: MemoryModuleType::GazeCooldownTicks,
+                            },
+                        ),
+                    ));
                 } else if land {
                     brain.register_memory(MemoryModuleType::BreedTarget);
                     brain.register_activity(
@@ -2752,7 +2774,10 @@ impl MobBrain {
                 }
                 brain.add_activity_behaviors(Activity::Core, core, vec![], vec![]);
                 if land || tadpole || shell || axolotl {
-                    if land || kind == super::ai::NAUTILUS || axolotl {
+                    if (land && kind != super::ai::CAMEL_HUSK)
+                        || kind == super::ai::NAUTILUS
+                        || axolotl
+                    {
                         brain.add_activity_behaviors(
                             Activity::Idle,
                             vec![(
@@ -2806,6 +2831,7 @@ impl MobBrain {
                                     1000,
                                     BehaviorKind::FollowTemptation {
                                         speed_multiplier: match kind {
+                                            super::ai::CAMEL | super::ai::CAMEL_HUSK => 2.5,
                                             super::ai::NAUTILUS => 1.3,
                                             super::ai::ZOMBIE_NAUTILUS => 0.9,
                                             super::ai::AXOLOTL => 0.5,
@@ -2829,7 +2855,9 @@ impl MobBrain {
                                                     MemoryStatus::ValueAbsent,
                                                 )],
                                                 BehaviorKind::RandomStroll {
-                                                    speed_multiplier: if shell || land {
+                                                    speed_multiplier: if camel {
+                                                        2.0
+                                                    } else if shell || land {
                                                         1.0
                                                     } else {
                                                         0.5
@@ -2852,7 +2880,9 @@ impl MobBrain {
                                                     ),
                                                 ],
                                                 BehaviorKind::SetWalkTargetFromLookTarget {
-                                                    speed_multiplier: if shell || land {
+                                                    speed_multiplier: if camel {
+                                                        2.0
+                                                    } else if shell || land {
                                                         1.0
                                                     } else {
                                                         0.5
@@ -3381,6 +3411,8 @@ pub fn mob_uses_brain(kind: MobKind) -> bool {
             | super::ai::FROG
             | super::ai::TADPOLE
             | super::ai::COPPER_GOLEM
+            | super::ai::CAMEL
+            | super::ai::CAMEL_HUSK
             | super::ai::ALLAY
             | super::ai::SNIFFER
             | super::ai::GOAT

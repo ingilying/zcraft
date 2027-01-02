@@ -1,0 +1,23 @@
+[
+  {
+    "tick": 1,
+    "sit_sitting": true,
+    "wet_sitting": false,
+    "husk_sitting": true,
+    "camels": 4
+  },
+  {
+    "tick": 10,
+    "sit_sitting": false,
+    "wet_sitting": false,
+    "husk_sitting": false,
+    "camels": 4
+  },
+  {
+    "tick": 100,
+    "sit_sitting": false,
+    "wet_sitting": false,
+    "husk_sitting": false,
+    "camels": 5
+  }
+]

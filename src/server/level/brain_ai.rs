@@ -3,6 +3,7 @@
 
 mod allay;
 mod armadillo;
+mod camel;
 mod copper;
 mod goat;
 mod sniffer;
@@ -56,6 +57,8 @@ pub(super) const FROG_ACTIVITY_ORDER: [Activity; 5] = [
 pub(super) struct BrainSideEffects {
     pub copper_chests: Vec<(String, BlockPos)>,
     pub statues: Vec<(EntityId, String, BlockPos)>,
+    pub camel_poses: Vec<(EntityId, bool)>,
+    pub camel_instant_stands: Vec<EntityId>,
     pub block_placements: Vec<(String, BlockPos, u32)>,
     pub sounds: Vec<(String, Vec3, &'static str, f32)>,
 }
@@ -925,6 +928,14 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     SensorType::FoodTemptations if self.mob_kind == crate::entity::ai::GOAT => {
                         "minecraft:goat_food"
                     }
+                    SensorType::FoodTemptations if self.mob_kind == crate::entity::ai::CAMEL => {
+                        "minecraft:camel_food"
+                    }
+                    SensorType::FoodTemptations
+                        if self.mob_kind == crate::entity::ai::CAMEL_HUSK =>
+                    {
+                        "minecraft:camel_husk_food"
+                    }
                     SensorType::FoodTemptations => "minecraft:axolotl_food",
                     SensorType::NautilusTemptations => "minecraft:nautilus_food",
                     _ => "minecraft:frog_food",
@@ -1165,9 +1176,10 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
         match kind {
             BehaviorKind::Swim { .. } => self.is_in_water(),
             BehaviorKind::AnimalPanic { .. } => {
-                (self.mob_kind != crate::entity::ai::ARMADILLO
-                    && brain.has_memory_value(MemoryModuleType::HurtBy))
-                    || brain.has_memory_value(MemoryModuleType::IsPanicking)
+                !self.level.camel_is_mob_controlled(self.mob_id)
+                    && ((self.mob_kind != crate::entity::ai::ARMADILLO
+                        && brain.has_memory_value(MemoryModuleType::HurtBy))
+                        || brain.has_memory_value(MemoryModuleType::IsPanicking))
             }
             BehaviorKind::LookAtTargetSink => {
                 matches!(
@@ -1328,6 +1340,9 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
     ) {
         match kind {
             BehaviorKind::AnimalPanic { speed_multiplier } => {
+                if self.mob_kind.is_camel() {
+                    self.side_effects.camel_instant_stands.push(self.mob_id);
+                }
                 brain.set_memory(MemoryModuleType::IsPanicking, MemoryValue::Bool(true));
                 brain.erase_memory(MemoryModuleType::WalkTarget);
                 if let Some(dest) = self.find_random_stroll_block(
@@ -2033,6 +2048,9 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                 speed_multiplier,
                 close_enough,
             } => {
+                if self.level.camel_refuses_to_move(self.mob_id) {
+                    return false;
+                }
                 let Some(MemoryValue::LookTarget(target)) =
                     brain.get_memory(MemoryModuleType::LookTarget).cloned()
                 else {
@@ -2052,6 +2070,9 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                 speed_multiplier,
                 swim,
             } => {
+                if self.level.camel_refuses_to_move(self.mob_id) {
+                    return false;
+                }
                 let Some(dest) =
                     self.find_random_stroll_block(rng, *swim, self.mob_pos().block_pos(), 6)
                 else {
@@ -2328,6 +2349,8 @@ impl ServerLevel {
 
             if mob_kind == crate::entity::ai::COPPER_GOLEM {
                 ctx.update_copper(&mut brain, rng);
+            } else if mob_kind.is_camel() {
+                ctx.update_camel(&mut brain, rng);
             } else if mob_kind == crate::entity::ai::ALLAY {
                 ctx.update_allay(&mut brain, rng);
             } else if mob_kind == crate::entity::ai::SNIFFER {

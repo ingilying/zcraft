@@ -238,7 +238,10 @@ impl PushGrid {
             self.bodies[i].count += 1;
             self.bodies[j].count += 1;
             let (a, b) = (&self.bodies[i], &self.bodies[j]);
-            if a.vehicle.is_some() && a.vehicle == b.vehicle {
+            if a.vehicle == Some(b.id)
+                || b.vehicle == Some(a.id)
+                || (a.vehicle.is_some() && a.vehicle == b.vehicle)
+            {
                 continue;
             }
             let delta = impulse(a.pos, b.pos);

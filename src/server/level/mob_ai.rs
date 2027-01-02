@@ -5763,6 +5763,9 @@ impl ServerLevel {
             if mob_kind.is_nautilus() {
                 self.tick_nautilus_rider(mob_id);
             }
+            if mob_kind.is_camel() {
+                self.tick_camel(mob_id);
+            }
             if mob_kind == STRIDER {
                 self.tick_strider(mob_id, &dim_id, mob_pos, collider);
             }
@@ -9177,6 +9180,16 @@ impl ServerLevel {
             }
         }
         // Apply deferred side effects
+        for id in brain_side_effects.camel_instant_stands {
+            self.camel_stand_up_instantly(id);
+        }
+        for (id, sit) in brain_side_effects.camel_poses {
+            if sit {
+                self.camel_sit_down(id);
+            } else {
+                self.camel_stand_up(id);
+            }
+        }
         for (id, dim, pos) in brain_side_effects.statues {
             self.copper_statue(id, &dim, pos).await;
         }
@@ -10606,6 +10619,12 @@ impl ServerLevel {
                     .get_comp::<crate::entity::components::NautilusState>(mount_id)
                     .is_some_and(|n| n.saddle.is_some());
         }
+        if mount_kind.is_camel() {
+            return self
+                .entities
+                .get_comp::<crate::entity::components::CamelState>(mount_id)
+                .is_some_and(|c| c.saddle.is_some());
+        }
         if mount_kind.is_equine() {
             return !mount_kind.is_llama()
                 && self
@@ -10777,7 +10796,7 @@ impl ServerLevel {
                     continue;
                 }
             }
-            if let Some(pid) = mount.passenger_id {
+            for pid in mount.passenger_list() {
                 let valid = self
                     .entities
                     .query_one::<(&EntityIdentity, Option<&LivingStats>)>(pid)
@@ -10786,7 +10805,6 @@ impl ServerLevel {
                     .is_some_and(|(ident, l)| ident.dimension == dim && l.is_none_or(|s| !s.dead));
                 if !valid {
                     let _ = self.dismount_entity(pid);
-                    continue;
                 }
             }
             self.refresh_mob_control_flags(id);
@@ -10819,19 +10837,35 @@ impl ServerLevel {
                         *intent = MoveIntent::default();
                         (taken, tf.yaw)
                     });
-                if let Some((step, yaw)) = rider_step
-                    && let Some((tf, intent)) = self
+                if let Some((step, yaw)) = rider_step {
+                    if mount_kind.is_camel() {
+                        let now = self.current_tick as i64;
+                        if step.velocity.length_squared() > 1e-8
+                            && self
+                                .entities
+                                .get_comp::<crate::entity::components::CamelState>(mount_id)
+                                .is_some_and(|c| c.is_sitting() && !c.is_in_pose_transition(now))
+                        {
+                            self.camel_stand_up(mount_id);
+                        }
+                        if self.camel_refuses_to_move(mount_id) {
+                            continue;
+                        }
+                    }
+                    if let Some((tf, intent)) = self
                         .entities
                         .query_one_mut::<(&mut Transform, &mut MoveIntent)>(mount_id)
-                {
-                    *intent = step;
-                    if step.velocity.length_squared() > 1e-8 && (tf.yaw - yaw).abs() > 0.01 {
-                        tf.yaw = yaw;
-                        tf.dirty = true;
+                    {
+                        *intent = step;
+                        if step.velocity.length_squared() > 1e-8 && (tf.yaw - yaw).abs() > 0.01 {
+                            tf.yaw = yaw;
+                            tf.dirty = true;
+                        }
                     }
                 }
             } else if self.player_controls_mob_mount(passenger_id, mount_id, mount_kind)
                 && (mount_kind.is_equine()
+                    || mount_kind.is_camel()
                     || mount_kind.is_nautilus()
                     || matches!(mount_kind, MobKind::Pig | STRIDER))
                 && let Some((yaw, pitch)) = self
@@ -10839,6 +10873,10 @@ impl ServerLevel {
                     .transform(passenger_id)
                     .map(|tf| (tf.yaw, tf.pitch))
             {
+                if mount_kind.is_camel() {
+                    self.steer_camel(mount_id, mount_kind, passenger_id, yaw, pitch);
+                    continue;
+                }
                 if mount_kind.is_nautilus() {
                     self.steer_nautilus(mount_id, mount_kind, yaw, pitch);
                     continue;

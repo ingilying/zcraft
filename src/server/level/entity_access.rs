@@ -107,6 +107,15 @@ impl ServerLevel {
 
     /// Removes an entity directly by ID, returning `true` if it existed.
     pub fn remove_entity(&mut self, id: EntityId) -> bool {
+        let passengers = self
+            .entities
+            .get_comp::<crate::entity::MobMount>(id)
+            .map(|m| m.passenger_list())
+            .unwrap_or_default();
+        for pid in passengers {
+            let _ = self.dismount_entity(pid);
+        }
+        let _ = self.dismount_entity(id);
         let dim = self.entity_dimension(id).to_owned();
         let removed = self.entities.despawn(id);
         if removed && let Some(d) = self.dimensions.get_mut(&dim) {
@@ -668,12 +677,19 @@ impl ServerLevel {
             }
             v.passenger_id = Some(passenger_id);
             v.client_driven = false;
-        } else if self
-            .entities
-            .get_comp::<crate::entity::MobMount>(vehicle_id)
-            .is_some_and(|m| m.passenger_id.is_some())
-        {
-            return false;
+        } else {
+            let max_passengers = self
+                .mob_kind(vehicle_id)
+                .map_or(1, crate::entity::MobKind::max_passengers);
+            if self
+                .entities
+                .get_comp::<crate::entity::MobMount>(vehicle_id)
+                .is_some_and(|m| {
+                    m.has_passenger(passenger_id) || m.passenger_count() >= max_passengers
+                })
+            {
+                return false;
+            }
         }
 
         if p_kind == EntityKind::Player {
@@ -681,33 +697,32 @@ impl ServerLevel {
                 p.riding_vehicle_id = Some(vehicle_id);
             }
         } else {
-            let existing = self
+            let mut existing = self
                 .entities
                 .get_comp::<crate::entity::MobMount>(passenger_id)
                 .map(|m| *m)
                 .unwrap_or_default();
-            self.entities.insert_one(
-                passenger_id,
-                crate::entity::MobMount {
-                    vehicle_id: Some(vehicle_id),
-                    passenger_id: existing.passenger_id,
-                },
-            );
+            existing.vehicle_id = Some(vehicle_id);
+            self.entities.insert_one(passenger_id, existing);
         }
-        if v_kind == EntityKind::Mob {
-            let existing = self
+        let all_passengers = if v_kind == EntityKind::Mob {
+            let max_passengers = self
+                .mob_kind(vehicle_id)
+                .map_or(1, crate::entity::MobKind::max_passengers);
+            let mut existing = self
                 .entities
                 .get_comp::<crate::entity::MobMount>(vehicle_id)
                 .map(|m| *m)
                 .unwrap_or_default();
-            self.entities.insert_one(
-                vehicle_id,
-                crate::entity::MobMount {
-                    vehicle_id: existing.vehicle_id,
-                    passenger_id: Some(passenger_id),
-                },
-            );
-        }
+            if !existing.push_passenger(passenger_id, max_passengers) {
+                return false;
+            }
+            let list = existing.passenger_list();
+            self.entities.insert_one(vehicle_id, existing);
+            list
+        } else {
+            vec![passenger_id]
+        };
         let rider_pos = Vec3::new(v_pos.x, v_pos.y + v_col.height * 0.75, v_pos.z);
         self.entities
             .set_transform(passenger_id, rider_pos, None, None, false);
@@ -718,7 +733,7 @@ impl ServerLevel {
 
         let pkt = super::OutboundPacket::new(
             crate::protocol::packets::ids::PLAY_CB_SET_PASSENGERS,
-            crate::protocol::packets::encode_set_passengers(vehicle_id, &[passenger_id]),
+            crate::protocol::packets::encode_set_passengers(vehicle_id, &all_passengers),
         );
         self.broadcast_to_observers(&v_dim, vehicle_id, false, pkt.clone());
         if p_kind == EntityKind::Player {
@@ -759,19 +774,32 @@ impl ServerLevel {
         let Some(vehicle_id) = vehicle_id else {
             return false;
         };
-        if let Some(mut n) = self
+        let was_first = self
             .entities
-            .get_comp_mut::<crate::entity::components::NautilusState>(vehicle_id)
-        {
-            n.jump = 0.;
-            n.input = 0;
-        }
-        if let Some(h) = self
-            .entities
-            .query_one_mut::<&mut crate::entity::components::EquineState>(vehicle_id)
-        {
-            h.jump = 0.;
-            h.input = 0;
+            .get_comp::<crate::entity::MobMount>(vehicle_id)
+            .is_some_and(|m| m.passenger_id == Some(passenger_id));
+        if was_first {
+            if let Some(mut n) = self
+                .entities
+                .get_comp_mut::<crate::entity::components::NautilusState>(vehicle_id)
+            {
+                n.jump = 0.;
+                n.input = 0;
+            }
+            if let Some(mut c) = self
+                .entities
+                .get_comp_mut::<crate::entity::components::CamelState>(vehicle_id)
+            {
+                c.jump = 0.;
+                c.input = 0;
+            }
+            if let Some(h) = self
+                .entities
+                .query_one_mut::<&mut crate::entity::components::EquineState>(vehicle_id)
+            {
+                h.jump = 0.;
+                h.input = 0;
+            }
         }
         let dim = self.entity_dimension(vehicle_id).to_owned();
         if let Some(v) = self
@@ -782,18 +810,20 @@ impl ServerLevel {
             v.passenger_id = None;
             v.client_driven = false;
         }
-        if let Some(m) = self
+        let remaining = if let Some(m) = self
             .entities
             .query_one_mut::<&mut crate::entity::MobMount>(vehicle_id)
-            && m.passenger_id == Some(passenger_id)
         {
-            m.passenger_id = None;
-        }
+            m.remove_passenger(passenger_id);
+            m.passenger_list()
+        } else {
+            Vec::new()
+        };
         self.refresh_mob_control_flags(passenger_id);
         self.refresh_mob_control_flags(vehicle_id);
         let pkt = super::OutboundPacket::new(
             crate::protocol::packets::ids::PLAY_CB_SET_PASSENGERS,
-            crate::protocol::packets::encode_set_passengers(vehicle_id, &[]),
+            crate::protocol::packets::encode_set_passengers(vehicle_id, &remaining),
         );
         self.broadcast_to_observers(&dim, vehicle_id, false, pkt.clone());
         if self.entities.player(passenger_id).is_some() {

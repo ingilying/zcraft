@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False, frogs=False, hunters=False, fire=False, armadillo=False, goat=False, helpers=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False, frogs=False, hunters=False, fire=False, armadillo=False, goat=False, helpers=False, camels=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -26,6 +26,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
         return parrot_scene(console)
     if helpers:
         return helper_scene(console)
+    if camels:
+        return camel_scene(console)
     if goat:
         return goat_scene(console)
     if armadillo:
@@ -617,6 +619,49 @@ def helper_scene(console):
                            egg=check('@e[type=item,nbt={Item:{id:"minecraft:sniffer_egg"}}]'),
                            thrown=check('@e[type=item,nbt={Item:{id:"minecraft:apple"}}]'),
                            duplicate=check('@e[type=allay,nbt={DuplicationCooldown:0L}]')))
+    return frames
+
+
+def camel_scene(console):
+    console.command(
+        "fill 19 79 7 21 80 9 stone", "setblock 20 80 8 water",
+        'summon camel 6.5 80 8.5 {Tags:["sit"],LastPoseTick:-1L}',
+        'summon camel 20.5 80 8.5 {Tags:["wet"],LastPoseTick:-1L}',
+        'summon camel 12.5 80 8.5 {Tags:["breed"],InLove:600}',
+        'summon camel 14.5 80 8.5 {Tags:["breed"],InLove:600}',
+        'summon camel_husk 30.5 80 8.5 {Tags:["husk_sit"],LastPoseTick:-1L}',
+    )
+    def pose_tick(tag):
+        out = console.command(f"data get entity @e[tag={tag},limit=1] LastPoseTick")
+        m = re.search(r"(-?\d+)L", out)
+        if not m:
+            raise RuntimeError(out)
+        return int(m.group(1))
+    def count(kind):
+        out = console.command(
+            "data modify storage zcraft:a8 c set value {n:0}",
+            f"execute store result storage zcraft:a8 c.n int 1 if entity @e[type={kind}]",
+            "data get storage zcraft:a8 c",
+        )
+        m = re.search(r"\bn: (\d+)", out)
+        if not m:
+            raise RuntimeError(out)
+        return int(m.group(1))
+    frames = []
+    last = 0
+    for tick in (1, 10, 100):
+        console.step(tick - last)
+        last = tick
+        if tick == 10:
+            console.command("damage @e[tag=sit,limit=1] 1",
+                            "damage @e[tag=husk_sit,limit=1] 1")
+        frames.append(dict(
+            tick=tick,
+            sit_sitting=pose_tick("sit") < 0,
+            wet_sitting=pose_tick("wet") < 0,
+            husk_sitting=pose_tick("husk_sit") < 0,
+            camels=count("minecraft:camel"),
+        ))
     return frames
 
 
@@ -1485,4 +1530,5 @@ if __name__ == "__main__":
                 "--armadillo" in sys.argv[2:],
                 "--goat" in sys.argv[2:],
                 "--helpers" in sys.argv[2:],
+                "--camels" in sys.argv[2:],
             ), indent=2))

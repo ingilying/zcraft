@@ -256,6 +256,10 @@ impl ServerLevel {
             .iter()
         {
             if let Some(vid) = mount.vehicle_id
+                && self
+                    .entities
+                    .get_comp::<crate::entity::MobMount>(vid)
+                    .is_none()
                 && let Ok((v_tf, v_col)) = self
                     .entities
                     .query_one::<(&Transform, &Collider)>(vid)
@@ -270,21 +274,39 @@ impl ServerLevel {
                     ),
                 ));
             }
-            if let Some(pid) = mount.passenger_id
-                && self.entities.player(pid).is_some()
-                && let Ok((v_tf, v_col)) = self
+            let passengers = mount.passenger_list();
+            if !passengers.is_empty()
+                && let Ok((v_tf, v_col, v_core)) = self
                     .entities
-                    .query_one::<(&Transform, &Collider)>(ident.id)
+                    .query_one::<(&Transform, &Collider, Option<&MobCore>)>(ident.id)
                     .get()
             {
-                attachments.push((
-                    pid,
-                    Vec3::new(
-                        v_tf.position.x,
-                        v_tf.position.y + v_col.height * 0.75,
-                        v_tf.position.z,
-                    ),
-                ));
+                let is_camel = v_core.is_some_and(|c| c.mob_kind.is_camel());
+                let rad = f64::from(v_tf.yaw).to_radians();
+                for (idx, pid) in passengers.iter().copied().enumerate() {
+                    let (dx, dy, dz) = if is_camel {
+                        let offset = if passengers.len() > 1 && idx > 0 {
+                            -0.7
+                        } else {
+                            0.5
+                        };
+                        (
+                            -rad.sin() * offset,
+                            v_col.height - 0.375,
+                            rad.cos() * offset,
+                        )
+                    } else {
+                        (0.0, v_col.height * 0.75, 0.0)
+                    };
+                    attachments.push((
+                        pid,
+                        Vec3::new(
+                            v_tf.position.x + dx,
+                            v_tf.position.y + dy,
+                            v_tf.position.z + dz,
+                        ),
+                    ));
+                }
             }
         }
         for (passenger_id, rider_pos) in attachments {

@@ -19757,3 +19757,362 @@ async fn a8_helpers_match_dedicated_paper() {
         assert_eq!(actual, frame, "golem at {:?}", level.entity_position(golem));
     }
 }
+
+#[tokio::test]
+async fn a8_camel_sit_dash_and_passengers() {
+    let (mut level, h, mut rx) = a4_scene_handle().await;
+    let _rx2 = join(&mut level, &h, 2, "Passenger").await;
+    let _rx3 = join(&mut level, &h, 3, "Extra").await;
+    for pid in [1, 2, 3] {
+        level.with_player_mut(pid, |p| p.game_mode = GameMode::Survival);
+        level.set_entity_transform(pid, Vec3::new(14., 80., 10.), Some(0.), Some(0.), true);
+    }
+    let kind = MobKind::by_name("minecraft:camel").unwrap();
+    assert!(zcraft::entity::ai::goals_for_mob(kind).is_empty());
+    let id = level.spawn_mob(kind, Vec3::new(14.5, 80., 10.5)).unwrap();
+    level.with_player_mut(1, |p| {
+        p.inventory
+            .set(36, ItemStack::from_name("minecraft:saddle", 1).unwrap());
+    });
+    h.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: id,
+        hand: 0,
+    });
+    level.tick().await;
+    drain(&mut rx);
+    // Mount 2 passengers; 3rd must be rejected.
+    for pid in [1, 2] {
+        h.send(LevelAction::PlayerInteract {
+            entity_id: pid,
+            target_id: id,
+            hand: 0,
+        });
+        level.tick().await;
+    }
+    assert_eq!(
+        level.with_player(1, |p| p.riding_vehicle_id),
+        Some(Some(id))
+    );
+    assert_eq!(
+        level.with_player(2, |p| p.riding_vehicle_id),
+        Some(Some(id))
+    );
+    assert!(!level.mount_entity(3, id));
+
+    // Sit camel via NBT reload (simulating sitting state) and verify seat 2 cannot stand or dash.
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    tag.insert("LastPoseTick", zcraft::nbt::NbtTag::Long(-1));
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    assert!(level.mount_entity(1, id));
+    assert!(level.mount_entity(2, id));
+    level.set_entity_transform(3, Vec3::new(22., 80., 22.), Some(0.), Some(0.), true);
+    for _ in 0..45 {
+        level.tick().await;
+    }
+    let before = level.entity_position(id).unwrap();
+    h.send(LevelAction::PlayerInput {
+        entity_id: 2,
+        flags: 0x01,
+    });
+    h.send(LevelAction::PlayerCommandState {
+        entity_id: 2,
+        action: 3,
+        data: 90,
+    });
+    for _ in 0..5 {
+        level.tick().await;
+    }
+    assert!(
+        level
+            .entity_to_nbt(id)
+            .unwrap()
+            .get_long("LastPoseTick")
+            .unwrap()
+            < 0
+    );
+    assert!((level.entity_position(id).unwrap().z - before.z).abs() < 0.01);
+
+    // Seat 1 presses forward -> stands up (52 tick transition), then moves and dashes.
+    h.send(LevelAction::PlayerInput {
+        entity_id: 1,
+        flags: 0x01,
+    });
+    level.tick().await;
+    assert!(
+        level
+            .entity_to_nbt(id)
+            .unwrap()
+            .get_long("LastPoseTick")
+            .unwrap()
+            > 0
+    );
+    // During transition, dash is refused.
+    h.send(LevelAction::PlayerCommandState {
+        entity_id: 1,
+        action: 3,
+        data: 90,
+    });
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    assert!((level.entity_position(id).unwrap().z - before.z).abs() < 0.05);
+    // Finish 52-tick stand-up transition; now forward motion moves the camel.
+    for _ in 0..55 {
+        level.tick().await;
+    }
+    let stood_z = level.entity_position(id).unwrap().z;
+    assert!(stood_z > before.z + 0.5);
+
+    // Charge full dash -> strong forward+up boost and 55-tick cooldown.
+    h.send(LevelAction::PlayerInput {
+        entity_id: 1,
+        flags: 0,
+    });
+    level.tick().await;
+    let pre_dash = level.entity_position(id).unwrap();
+    h.send(LevelAction::PlayerCommandState {
+        entity_id: 1,
+        action: 3,
+        data: 90,
+    });
+    level.tick().await;
+    let dash_vel = level.entity_velocity(id).unwrap();
+    assert!(
+        dash_vel.z > 1.0 && dash_vel.y > 0.3,
+        "dash vel={dash_vel:?}"
+    );
+    for _ in 0..25 {
+        level.tick().await;
+    }
+    assert!(level.entity_position(id).unwrap().z > pre_dash.z + 4.0);
+    // Second dash during remaining cooldown is refused.
+    h.send(LevelAction::PlayerCommandState {
+        entity_id: 1,
+        action: 3,
+        data: 90,
+    });
+    level.tick().await;
+    assert!(level.entity_velocity(id).unwrap().y <= 0.05);
+
+    // Dismount seat 1 -> seat 2 promotes to seat 0 and takes control after cooldown expires.
+    assert!(level.dismount_entity(1));
+    for _ in 0..35 {
+        level.tick().await;
+    }
+    let p2_before = level.entity_position(id).unwrap();
+    h.send(LevelAction::PlayerInput {
+        entity_id: 2,
+        flags: 0x01,
+    });
+    for _ in 0..10 {
+        level.tick().await;
+    }
+    assert!(level.entity_position(id).unwrap().z > p2_before.z + 0.3);
+}
+
+#[tokio::test]
+async fn a8_camel_husk_riders_and_unload() {
+    let (mut level, h, _rx) = a4_scene_handle().await;
+    let kind = MobKind::by_name("minecraft:camel_husk").unwrap();
+    assert!(zcraft::entity::ai::goals_for_mob(kind).is_empty());
+    let id = level.spawn_mob(kind, Vec3::new(14.5, 80., 10.5)).unwrap();
+    let husk = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:husk").unwrap(),
+            Vec3::new(14.5, 80., 10.5),
+        )
+        .unwrap();
+    let parched = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:parched").unwrap(),
+            Vec3::new(14.5, 80., 10.5),
+        )
+        .unwrap();
+    assert!(level.mount_entity(husk, id));
+    assert!(level.mount_entity(parched, id));
+
+    // Mob-controlled CamelHusk does not panic when hurt and cannot be leashed.
+    assert!(level.hurt(id, Some(1), DamageKind::Melee, 2.));
+    for _ in 0..5 {
+        level.tick().await;
+    }
+    assert!(!level.mob_brain_has_memory(id, MemoryModuleType::IsPanicking));
+    level.with_player_mut(1, |p| {
+        p.game_mode = GameMode::Survival;
+        p.inventory
+            .set(36, ItemStack::from_name("minecraft:lead", 1).unwrap());
+    });
+    h.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: id,
+        hand: 0,
+    });
+    level.tick().await;
+    assert!(level.entity_to_nbt(id).unwrap().get("leash").is_none());
+    // Player interaction sets PersistenceRequired.
+    assert_eq!(
+        level
+            .entity_to_nbt(id)
+            .unwrap()
+            .get_byte("PersistenceRequired"),
+        Some(1)
+    );
+
+    // Removing front rider promotes Parched to seat 0; still mob-controlled.
+    assert!(level.remove_entity(husk));
+    level.tick().await;
+    h.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: id,
+        hand: 0,
+    });
+    level.tick().await;
+    assert!(level.entity_to_nbt(id).unwrap().get("leash").is_none());
+
+    // Removing second rider frees CamelHusk -> can be leashed, healed by rabbit_foot, cannot breed.
+    assert!(level.remove_entity(parched));
+    level.tick().await;
+    h.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: id,
+        hand: 0,
+    });
+    level.tick().await;
+    assert!(level.entity_to_nbt(id).unwrap().get("leash").is_some());
+
+    let hp_before = level.entity_health(id).unwrap();
+    level.set_entity_position(id, Vec3::new(14.5, 80., 10.5));
+    level.with_player_mut(1, |p| {
+        p.inventory.set(
+            36,
+            ItemStack::from_name("minecraft:rabbit_foot", 1).unwrap(),
+        );
+    });
+    h.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: id,
+        hand: 0,
+    });
+    level.tick().await;
+    assert!(
+        level.entity_health(id).unwrap() > hp_before,
+        "hp={} before={hp_before} pos={:?}",
+        level.entity_health(id).unwrap(),
+        level.entity_position(id)
+    );
+    assert_eq!(
+        level
+            .entity_to_nbt(id)
+            .unwrap()
+            .get_int("InLove")
+            .unwrap_or(0),
+        0
+    );
+
+    // Unloading/removing CamelHusk cleanly detaches mounted passengers.
+    let rider2 = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:husk").unwrap(),
+            Vec3::new(14.5, 80., 10.5),
+        )
+        .unwrap();
+    assert!(level.mount_entity(rider2, id));
+    assert!(level.remove_entity(id));
+    assert!(level.entity_position(rider2).is_some());
+    let id2 = level.spawn_mob(kind, Vec3::new(14.5, 80., 10.5)).unwrap();
+    assert!(level.mount_entity(rider2, id2));
+}
+
+#[tokio::test]
+async fn a8_camels_match_dedicated_paper() {
+    use zcraft::nbt::NbtTag;
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a8_camels.json"), &["--camels"]);
+    let (mut level, mut rx) = a4_scene().await;
+    level
+        .dimensions
+        .get_mut("minecraft:overworld")
+        .unwrap()
+        .entity_activation
+        .animals = 0;
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    level.set_world_block(BlockPos::new(20, 80, 8), water).await;
+    let camel = MobKind::by_name("minecraft:camel").unwrap();
+    let camel_husk = MobKind::by_name("minecraft:camel_husk").unwrap();
+    let spawn_with = |level: &mut ServerLevel, kind, pos, k: &str, v: NbtTag| {
+        let id = level.spawn_mob(kind, pos).unwrap();
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        tag.insert(k, v);
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+        id
+    };
+    let sit = spawn_with(
+        &mut level,
+        camel,
+        Vec3::new(6.5, 80., 8.5),
+        "LastPoseTick",
+        NbtTag::Long(-1),
+    );
+    let wet = spawn_with(
+        &mut level,
+        camel,
+        Vec3::new(20.5, 80., 8.5),
+        "LastPoseTick",
+        NbtTag::Long(-1),
+    );
+    let _b1 = spawn_with(
+        &mut level,
+        camel,
+        Vec3::new(12.5, 80., 8.5),
+        "InLove",
+        NbtTag::Int(600),
+    );
+    let _b2 = spawn_with(
+        &mut level,
+        camel,
+        Vec3::new(14.5, 80., 8.5),
+        "InLove",
+        NbtTag::Int(600),
+    );
+    let husk_sit = spawn_with(
+        &mut level,
+        camel_husk,
+        Vec3::new(30.5, 80., 8.5),
+        "LastPoseTick",
+        NbtTag::Long(-1),
+    );
+
+    let mut tick = 0;
+    for frame in frames {
+        let target = frame["tick"].as_u64().unwrap();
+        while tick < target {
+            level.tick().await;
+            drain(&mut rx);
+            tick += 1;
+        }
+        if tick == 10 {
+            assert!(level.hurt(sit, None, DamageKind::Generic, 1.));
+            assert!(level.hurt(husk_sit, None, DamageKind::Generic, 1.));
+        }
+        let sitting = |level: &ServerLevel, id| {
+            level
+                .entity_to_nbt(id)
+                .unwrap()
+                .get_long("LastPoseTick")
+                .unwrap()
+                < 0
+        };
+        let actual = serde_json::json!({
+            "tick": tick,
+            "sit_sitting": sitting(&level, sit),
+            "wet_sitting": sitting(&level, wet),
+            "husk_sitting": sitting(&level, husk_sit),
+            "camels": level.find_mobs_by_kind(camel).len(),
+        });
+        assert_eq!(actual, frame);
+    }
+}

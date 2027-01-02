@@ -58,6 +58,7 @@ pub const POSE_FALL_FLYING: u8 = 1;
 pub const POSE_SLEEPING: u8 = 2;
 pub const POSE_SWIMMING: u8 = 3;
 pub const POSE_CROUCHING: u8 = 5;
+pub const POSE_SITTING: u8 = 10;
 
 /// Core MC 26.3 `EntityDataSerializers` values.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,6 +66,7 @@ pub const POSE_CROUCHING: u8 = 5;
 pub enum EntityDataValue {
     Byte(u8),
     VarInt(i32),
+    VarLong(i64),
     Float(f32),
     OptionalComponent(Option<String>),
     ItemStack(ItemStack),
@@ -127,6 +129,7 @@ impl EntityDataValue {
         match self {
             Self::Byte(_) => 0,
             Self::VarInt(_) => 1,
+            Self::VarLong(_) => 2,
             Self::Float(_) => 3,
             Self::OptionalComponent(_) => 6,
             Self::ItemStack(_) => 7,
@@ -150,6 +153,7 @@ impl EntityDataValue {
         w.write_varint(self.serializer_id());
         match self {
             Self::Byte(v) => w.write_u8(*v),
+            Self::VarLong(v) => w.write_varlong(*v),
             Self::VarInt(v)
             | Self::SnifferState(v)
             | Self::CopperGolemState(v)
@@ -198,6 +202,7 @@ impl EntityDataValue {
         Ok(match serializer {
             0 => Self::Byte(r.read_u8()?),
             1 => Self::VarInt(r.read_varint()?),
+            2 => Self::VarLong(r.read_varlong()?),
             3 => Self::Float(r.read_f32()?),
             6 => {
                 if r.read_bool()? {

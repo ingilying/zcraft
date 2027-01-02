@@ -160,6 +160,9 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
             NbtTag::String(super::components::CopperState::WEATHER[c.weather as usize].to_owned()),
         );
     }
+    if let Some(c) = entity.get::<&super::components::CamelState>() {
+        tag.insert("LastPoseTick", NbtTag::Long(c.last_pose_tick));
+    }
     if let Some(a) = entity.get::<&super::components::AllayState>() {
         tag.insert("DuplicationCooldown", NbtTag::Long(a.cooldown));
         tag.insert(
@@ -242,6 +245,11 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
             entity
                 .get::<&super::components::EquineState>()
                 .and_then(|h| h.saddle.clone())
+        })
+        .or_else(|| {
+            entity
+                .get::<&super::components::CamelState>()
+                .and_then(|c| c.saddle.clone())
         })
         .or_else(|| {
             entity
@@ -572,6 +580,38 @@ pub fn entity_from_nbt_at(
             .iter()
             .position(|s| Some(*s) == tag.get_string("weather_state"))
             .unwrap_or_default() as u8;
+    }
+    if let Some(c) = out.get_mut::<&mut super::components::CamelState>() {
+        let explicit = tag.get_long("LastPoseTick");
+        c.last_pose_tick = explicit.unwrap_or(0);
+        c.initial_stand = explicit.is_none();
+        c.saddle = tag
+            .get_compound("equipment")
+            .and_then(|e| e.get_compound("saddle"))
+            .filter(|v| v.get_string("id") == Some("minecraft:saddle"))
+            .and_then(ItemStack::from_nbt)
+            .filter(|i| !i.is_empty());
+    }
+    if mob_kind == super::ai::CAMEL_HUSK
+        && let Some(age) = out.get_mut::<&mut super::Ageable>()
+    {
+        if age.age_ticks < 0 {
+            age.age_ticks = 0;
+        }
+        age.is_baby = false;
+        age.love_ticks = 0;
+    }
+    if mob_kind.is_camel()
+        && let Some(sitting) = out
+            .get::<&super::components::CamelState>()
+            .map(|c| c.is_sitting())
+        && sitting
+    {
+        let baby = out.get::<&super::Ageable>().is_some_and(|a| a.is_baby);
+        if let Some(col) = out.get_mut::<&mut super::Collider>() {
+            let (hw, h) = if baby { (0.475, 0.425) } else { (0.85, 0.945) };
+            *col = super::Collider::new(hw, h);
+        }
     }
     if let Some(a) = out.get_mut::<&mut super::components::AllayState>() {
         a.cooldown = tag.get_long("DuplicationCooldown").unwrap_or(0).max(0);

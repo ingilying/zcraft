@@ -350,6 +350,20 @@ impl MobKind {
         matches!(self, NAUTILUS | ZOMBIE_NAUTILUS)
     }
 
+    pub const fn is_camel(self) -> bool {
+        matches!(self, CAMEL | CAMEL_HUSK)
+    }
+
+    pub(crate) fn max_passengers(self) -> usize {
+        if self.is_camel() {
+            2
+        } else if self == HAPPY_GHAST {
+            4
+        } else {
+            1
+        }
+    }
+
     pub fn is_hostile(self) -> bool {
         self.category() == MobCategory::Monster
     }
@@ -560,6 +574,7 @@ impl MobKind {
             HORSE => 0.225,
             DONKEY | MULE | LLAMA | TRADER_LLAMA => 0.175,
             COPPER_GOLEM | GOAT | SKELETON_HORSE | ZOMBIE_HORSE => 0.2,
+            CAMEL | CAMEL_HUSK => 0.09,
             BEE | FOX => 0.3,
             STRIDER => 0.175,
             TADPOLE => 1.,
@@ -777,6 +792,7 @@ impl MobKind {
                     let (hw, h) = self.dimensions();
                     (hw * 0.6, h * 0.6)
                 }
+                "minecraft:camel" => (0.475, 1.4),
                 "minecraft:happy_ghast" => {
                     let (hw, h) = self.dimensions();
                     (hw * 0.2375, h * 0.2375)
@@ -878,6 +894,8 @@ impl MobKind {
             ],
             LLAMA | TRADER_LLAMA => &["minecraft:hay_block"],
             ZOMBIE_HORSE => &["minecraft:red_mushroom"],
+            CAMEL => &["minecraft:cactus"],
+            CAMEL_HUSK => &["minecraft:rabbit_foot"],
             SNIFFER => &["minecraft:torchflower_seeds"],
             ARMADILLO => &["minecraft:spider_eye"],
             FROG => &["minecraft:slime_ball"],
@@ -1622,6 +1640,9 @@ pub(crate) const PARROT: MobKind = generic_kind("minecraft:parrot");
 pub(crate) const OCELOT: MobKind = generic_kind("minecraft:ocelot");
 pub(crate) const MOOSHROOM: MobKind = generic_kind("minecraft:mooshroom");
 pub(crate) const COPPER_GOLEM: MobKind = generic_kind("minecraft:copper_golem");
+pub(crate) const CAMEL: MobKind = generic_kind("minecraft:camel");
+pub(crate) const CAMEL_HUSK: MobKind = generic_kind("minecraft:camel_husk");
+pub(crate) const HAPPY_GHAST: MobKind = generic_kind("minecraft:happy_ghast");
 pub(crate) const ALLAY: MobKind = generic_kind("minecraft:allay");
 pub(crate) const SNIFFER: MobKind = generic_kind("minecraft:sniffer");
 pub(crate) const GOAT: MobKind = generic_kind("minecraft:goat");
@@ -2030,7 +2051,7 @@ impl TargetGoal {
             FOX => &FOX_TABLE,
             MobKind::Guardian | ELDER => &GUARDIANS,
             DOLPHIN => &DOLPHIN_TABLE,
-            SQUID | MobKind::GlowSquid | ZOMBIE_NAUTILUS => &[],
+            SQUID | MobKind::GlowSquid | ZOMBIE_NAUTILUS | CAMEL | CAMEL_HUSK => &[],
             BEE => &BEE_TABLE,
             POLAR_BEAR => &POLAR_BEAR_TABLE,
             RABBIT => &RABBIT_TABLE,
@@ -2295,6 +2316,8 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
     match kind {
         MobKind::Giant
         | COPPER_GOLEM
+        | CAMEL
+        | CAMEL_HUSK
         | ALLAY
         | SNIFFER
         | GOAT

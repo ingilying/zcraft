@@ -82,13 +82,13 @@ pub(super) fn mob_max_up_step(kind: MobKind) -> f64 {
     match kind {
         MobKind::IronGolem | MobKind::Drowned | MobKind::Enderman => 1.0,
         MobKind::Generic(_) => match kind.entity_type_name() {
+            "minecraft:camel" | "minecraft:camel_husk" => 1.5,
             "minecraft:horse"
             | "minecraft:donkey"
             | "minecraft:mule"
             | "minecraft:skeleton_horse"
             | "minecraft:zombie_horse"
-            | "minecraft:camel"
-            | "minecraft:camel_husk"
+            | "minecraft:copper_golem"
             | "minecraft:ravager"
             | "minecraft:strider"
             | "minecraft:sniffer" => 1.0,

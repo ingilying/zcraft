@@ -567,6 +567,48 @@ pub(crate) struct CopperState {
 impl CopperState {
     pub const WEATHER: [&'static str; 4] = ["unaffected", "exposed", "weathered", "oxidized"];
 }
+/// Layer 4 camel / camel_husk state (`LastPoseTick`, dash cooldown, saddle, rider input).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CamelState {
+    pub last_pose_tick: i64,
+    pub initial_stand: bool,
+    pub dash_cooldown: u8,
+    pub dashing: bool,
+    pub saddle: Option<ItemStack>,
+    pub input: u8,
+    pub jump: f32,
+}
+impl CamelState {
+    pub fn is_sitting(&self) -> bool {
+        self.last_pose_tick < 0
+    }
+    pub fn pose_time(&self, game_time: i64) -> i64 {
+        let elapsed = game_time - self.last_pose_tick.abs();
+        if self.initial_stand && elapsed < 53 {
+            53
+        } else {
+            elapsed
+        }
+    }
+    pub fn is_in_pose_transition(&self, game_time: i64) -> bool {
+        self.pose_time(game_time) < if self.is_sitting() { 40 } else { 52 }
+    }
+    pub fn refuse_to_move(&self, game_time: i64) -> bool {
+        self.is_sitting() || self.is_in_pose_transition(game_time)
+    }
+    pub fn sit_down(&mut self, game_time: i64) {
+        self.initial_stand = false;
+        self.last_pose_tick = -(game_time.max(1));
+    }
+    pub fn stand_up(&mut self, game_time: i64) {
+        self.initial_stand = false;
+        self.last_pose_tick = game_time.max(1);
+    }
+    pub fn stand_up_instantly(&mut self, game_time: i64) {
+        self.last_pose_tick = (game_time - 53).max(0);
+        self.initial_stand = game_time < 53;
+    }
+}
 /// Armadillo.state from Paper NBT. Only idle armadillos repel spiders.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ArmadilloState {
@@ -1420,6 +1462,59 @@ pub struct Leashable {
 pub struct MobMount {
     pub vehicle_id: Option<EntityId>,
     pub passenger_id: Option<EntityId>,
+    pub extra_passengers: [Option<EntityId>; 3],
+}
+
+impl MobMount {
+    pub fn passengers(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.passenger_id
+            .into_iter()
+            .chain(self.extra_passengers.into_iter().flatten())
+    }
+
+    pub fn passenger_list(&self) -> Vec<EntityId> {
+        self.passengers().collect()
+    }
+
+    pub fn passenger_count(&self) -> usize {
+        self.passengers().count()
+    }
+
+    pub fn has_passenger(&self, id: EntityId) -> bool {
+        self.passengers().any(|p| p == id)
+    }
+
+    pub fn push_passenger(&mut self, id: EntityId, max: usize) -> bool {
+        if self.has_passenger(id) || self.passenger_count() >= max.min(4) {
+            return false;
+        }
+        if self.passenger_id.is_none() {
+            self.passenger_id = Some(id);
+            return true;
+        }
+        for slot in &mut self.extra_passengers {
+            if slot.is_none() {
+                *slot = Some(id);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn remove_passenger(&mut self, id: EntityId) -> bool {
+        let mut all: Vec<EntityId> = self.passengers().collect();
+        let Some(pos) = all.iter().position(|&p| p == id) else {
+            return false;
+        };
+        all.remove(pos);
+        self.passenger_id = all.first().copied();
+        self.extra_passengers = [
+            all.get(1).copied(),
+            all.get(2).copied(),
+            all.get(3).copied(),
+        ];
+        true
+    }
 }
 
 /// Layer 4 species-specific state mounted only on `Creeper`.
@@ -1581,6 +1676,8 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
             | super::ai::SKELETON_HORSE
             | super::ai::LLAMA
             | super::ai::TRADER_LLAMA
+            | super::ai::CAMEL
+            | super::ai::CAMEL_HUSK
             | super::ai::SQUID
             | MobKind::GlowSquid
             | super::ai::DOLPHIN
@@ -1638,6 +1735,8 @@ pub const fn mob_has_leashable(kind: MobKind) -> bool {
             | super::ai::SKELETON_HORSE
             | super::ai::LLAMA
             | super::ai::TRADER_LLAMA
+            | super::ai::CAMEL
+            | super::ai::CAMEL_HUSK
             | super::ai::BEE
             | MobKind::IronGolem
     )
@@ -1891,6 +1990,12 @@ pub fn build_mob_entity(
         super::ai::COPPER_GOLEM => {
             builder.add(CopperState {
                 next_weather: -1,
+                ..Default::default()
+            });
+        }
+        super::ai::CAMEL | super::ai::CAMEL_HUSK => {
+            builder.add(CamelState {
+                initial_stand: true,
                 ..Default::default()
             });
         }

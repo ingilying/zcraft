@@ -1225,6 +1225,19 @@ impl ServerLevel {
         ) {
             self.squid_ink(victim_id, attacker_id);
         }
+        if !died
+            && let Some(mut c) = self
+                .entities
+                .get_comp_mut::<crate::entity::components::CopperState>(victim_id)
+            && c.phase != 0
+        {
+            c.phase = 0;
+            drop(c);
+            self.marine_sync(victim_id, (17, EntityDataValue::CopperGolemState(0)));
+        }
+        if !died && self.mob_kind(victim_id).is_some_and(MobKind::is_camel) {
+            self.camel_stand_up_instantly(victim_id);
+        }
         // Record the hit now. HurtByTargetGoal alerts others only when it starts.
         if !died && attacker_id.is_some() {
             let mob_info = self
@@ -1286,20 +1299,13 @@ impl ServerLevel {
                         self.apply_effect(victim_id, "minecraft:regeneration", 200, 0);
                     }
                 }
-                if let Some(mut c) = self
-                    .entities
-                    .get_comp_mut::<crate::entity::components::CopperState>(victim_id)
-                    && c.phase != 0
-                {
-                    c.phase = 0;
-                    drop(c);
-                    self.marine_sync(victim_id, (17, EntityDataValue::CopperGolemState(0)));
-                }
                 if matches!(
                     mob_kind,
                     crate::entity::ai::FROG
                         | crate::entity::ai::GOAT
                         | crate::entity::ai::COPPER_GOLEM
+                        | crate::entity::ai::CAMEL
+                        | crate::entity::ai::CAMEL_HUSK
                         | crate::entity::ai::ALLAY
                         | crate::entity::ai::SNIFFER
                         | crate::entity::ai::ARMADILLO

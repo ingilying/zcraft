@@ -325,6 +325,17 @@ impl ServerLevel {
             state.input = flags;
         }
         if let Some(id) = vehicle_id
+            && self
+                .entities
+                .get_comp::<crate::entity::MobMount>(id)
+                .is_some_and(|m| m.passenger_id == Some(entity_id))
+            && let Some(mut c) = self
+                .entities
+                .get_comp_mut::<crate::entity::components::CamelState>(id)
+        {
+            c.input = flags;
+        }
+        if let Some(id) = vehicle_id
             && let Some(h) = self
                 .entities
                 .query_one_mut::<&mut crate::entity::components::EquineState>(id)
@@ -413,6 +424,24 @@ impl ServerLevel {
             && state.dash == 0
         {
             state.jump = scale;
+        }
+        if let Some(scale) = horse_jump
+            && let Some(id) = self
+                .entities
+                .player(entity_id)
+                .and_then(|p| p.riding_vehicle_id)
+            && self
+                .entities
+                .get_comp::<crate::entity::MobMount>(id)
+                .is_some_and(|m| m.passenger_id == Some(entity_id))
+            && let Some(mut c) = self
+                .entities
+                .get_comp_mut::<crate::entity::components::CamelState>(id)
+            && c.saddle.is_some()
+            && c.dash_cooldown == 0
+            && !c.refuse_to_move(self.current_tick as i64)
+        {
+            c.jump = scale;
         }
         if let Some(scale) = horse_jump
             && let Some(id) = self
@@ -1411,7 +1440,11 @@ impl ServerLevel {
         }
     }
 
-    fn in_interaction_range(&self, entity_id: EntityId, target_id: EntityId) -> bool {
+    pub(in crate::server::level) fn in_interaction_range(
+        &self,
+        entity_id: EntityId,
+        target_id: EntityId,
+    ) -> bool {
         if self.entities.dimension(entity_id) != self.entities.dimension(target_id) {
             return false;
         }
@@ -1816,6 +1849,12 @@ impl ServerLevel {
             .mob_kind(target_id)
             .is_some_and(crate::entity::components::mob_has_tameable)
             && self.interact_pet(entity_id, target_id, hand, held_info)
+        {
+            return;
+        }
+        if let Some(k) = self.mob_kind(target_id)
+            && k.is_camel()
+            && self.interact_camel(entity_id, target_id, k, hand, held_info)
         {
             return;
         }
