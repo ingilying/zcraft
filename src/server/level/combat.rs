@@ -557,6 +557,11 @@ impl ServerLevel {
         amount: f32,
         projectile: Option<(Vec3, EntityId)>,
     ) -> DamageOutcome {
+        let amount = if self.armadillo_curled(victim_id) {
+            ((amount - 1.) / 2.).max(0.)
+        } else {
+            amount
+        };
         let spikes = self
             .entities
             .get_comp_mut::<crate::entity::GuardianState>(victim_id)
@@ -1135,6 +1140,13 @@ impl ServerLevel {
             }
         }
 
+        if !died && self.mob_kind(victim_id) == Some(crate::entity::ai::ARMADILLO) {
+            let living = attacker_id.is_some_and(|a| self.entities.living(a).is_some());
+            let environmental = crate::world::TagRegistry::global()
+                .has_damage_tag("minecraft:panic_environmental_causes", damage_type_id);
+            self.armadillo_hurt(victim_id, living, environmental);
+        }
+
         // PanicGoal reads the last applied damage, including environmental
         // sources without an attacker. A later non-trigger replaces that memory.
         if !died
@@ -1259,6 +1271,7 @@ impl ServerLevel {
                 if matches!(
                     mob_kind,
                     crate::entity::ai::FROG
+                        | crate::entity::ai::ARMADILLO
                         | crate::entity::ai::TADPOLE
                         | crate::entity::ai::AXOLOTL
                         | crate::entity::ai::NAUTILUS

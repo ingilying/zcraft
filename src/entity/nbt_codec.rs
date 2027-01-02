@@ -10,8 +10,8 @@ use crate::core::{BlockPos, GameRegistries, Vec3};
 use crate::nbt::{NbtCompound, NbtTag};
 
 use super::components::{
-    ArmadilloState, BatState, BoggedState, CubeMobState, CubeSize, EndermiteState, HeadEquipment,
-    PhantomState, SulfurCubeState,
+    ArmadilloState, ArmadilloTimers, BatState, BoggedState, CubeMobState, CubeSize, EndermiteState,
+    HeadEquipment, PhantomState, SulfurCubeState,
 };
 use super::{
     Ageable, Collider, CreeperState, EntityId, EntityIdentity, EntityKind, HandEquipment,
@@ -342,6 +342,9 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
     if let Some(bogged) = entity.get::<&BoggedState>() {
         tag.insert("sheared", NbtTag::Byte(i8::from(bogged.sheared)));
     }
+    if let Some(t) = entity.get::<&ArmadilloTimers>() {
+        tag.insert("scute_time", NbtTag::Int(t.scute));
+    }
     if let Some(state) = entity.get::<&ArmadilloState>() {
         let name = match *state {
             ArmadilloState::Idle => "idle",
@@ -528,6 +531,9 @@ pub fn entity_from_nbt_at(
 
     if let Some(bogged) = out.get_mut::<&mut BoggedState>() {
         bogged.sheared = tag.get_byte("sheared").unwrap_or(0) != 0;
+    }
+    if let Some(t) = out.get_mut::<&mut ArmadilloTimers>() {
+        t.scute = tag.get_int("scute_time").unwrap_or(t.scute);
     }
     if let Some(state) = out.get_mut::<&mut ArmadilloState>() {
         *state = match tag.get_string("state") {

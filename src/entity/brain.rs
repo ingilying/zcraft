@@ -2400,6 +2400,7 @@ impl MobBrain {
             }
             super::ai::FROG
             | super::ai::TADPOLE
+            | super::ai::ARMADILLO
             | super::ai::AXOLOTL
             | super::ai::NAUTILUS
             | super::ai::ZOMBIE_NAUTILUS => {
@@ -2407,7 +2408,16 @@ impl MobBrain {
                 let axolotl = kind == super::ai::AXOLOTL;
                 let shell = kind.is_nautilus();
                 let mut brain = Self::default();
-                let sensors: &[_] = if axolotl {
+                let armadillo = kind == super::ai::ARMADILLO;
+                let sensors: &[_] = if armadillo {
+                    &[
+                        SensorType::NearestLivingEntities,
+                        SensorType::HurtBy,
+                        SensorType::FoodTemptations,
+                        SensorType::NearestAdult,
+                        SensorType::ArmadilloScareDetected,
+                    ]
+                } else if axolotl {
                     &[
                         SensorType::NearestLivingEntities,
                         SensorType::NearestAdult,
@@ -2543,6 +2553,16 @@ impl MobBrain {
                         ]);
                     }
                     brain.register_activity(Activity::Fight, fight, vec![Mem::AttackTarget]);
+                } else if armadillo {
+                    brain.register_memory(MemoryModuleType::BreedTarget);
+                    brain.register_activity(
+                        Activity::Panic,
+                        vec![(
+                            MemoryModuleType::DangerDetectedRecently,
+                            MemoryStatus::ValuePresent,
+                        )],
+                        vec![],
+                    );
                 } else if !tadpole {
                     for mem in [
                         MemoryModuleType::AttackTarget,
@@ -2569,8 +2589,8 @@ impl MobBrain {
                     ));
                 }
                 brain.add_activity_behaviors(Activity::Core, core, vec![], vec![]);
-                if tadpole || shell || axolotl {
-                    if kind == super::ai::NAUTILUS || axolotl {
+                if armadillo || tadpole || shell || axolotl {
+                    if armadillo || kind == super::ai::NAUTILUS || axolotl {
                         brain.add_activity_behaviors(
                             Activity::Idle,
                             vec![(
@@ -2647,8 +2667,12 @@ impl MobBrain {
                                                     MemoryStatus::ValueAbsent,
                                                 )],
                                                 BehaviorKind::RandomStroll {
-                                                    speed_multiplier: if shell { 1.0 } else { 0.5 },
-                                                    swim: true,
+                                                    speed_multiplier: if shell || armadillo {
+                                                        1.0
+                                                    } else {
+                                                        0.5
+                                                    },
+                                                    swim: !armadillo,
                                                 },
                                             ),
                                             2,
@@ -2666,7 +2690,11 @@ impl MobBrain {
                                                     ),
                                                 ],
                                                 BehaviorKind::SetWalkTargetFromLookTarget {
-                                                    speed_multiplier: if shell { 1.0 } else { 0.5 },
+                                                    speed_multiplier: if shell || armadillo {
+                                                        1.0
+                                                    } else {
+                                                        0.5
+                                                    },
                                                     close_enough: 3,
                                                 },
                                             ),
@@ -3190,6 +3218,7 @@ pub fn mob_uses_brain(kind: MobKind) -> bool {
         MobKind::Villager
             | super::ai::FROG
             | super::ai::TADPOLE
+            | super::ai::ARMADILLO
             | super::ai::AXOLOTL
             | super::ai::NAUTILUS
             | super::ai::ZOMBIE_NAUTILUS

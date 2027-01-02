@@ -1927,6 +1927,23 @@ impl ServerLevel {
             return;
         };
 
+        if mob_kind == crate::entity::ai::ARMADILLO {
+            if item_name == "minecraft:brush" && !is_baby {
+                if self.can_act(entity_id)
+                    && self.in_interaction_range(entity_id, target_id)
+                    && matches!(hand, 0 | 1)
+                {
+                    self.drop_armadillo_scute(&target_dim, target_pos);
+                    if self.with_player(entity_id, |p| p.game_mode) != Some(GameMode::Creative) {
+                        self.damage_inventory_slot(entity_id, Some(held_slot), 16);
+                    }
+                }
+                return;
+            }
+            if self.armadillo_curled(target_id) {
+                return;
+            }
+        }
         if mob_kind == MobKind::Creeper
             && crate::core::TagRegistry::global()
                 .has_item_tag("minecraft:creeper_igniters", item_name)
@@ -2594,6 +2611,7 @@ impl ServerLevel {
             let breed_goal = matches!(
                 mob_kind,
                 crate::entity::ai::AXOLOTL
+                    | crate::entity::ai::ARMADILLO
                     | crate::entity::ai::FROG
                     | crate::entity::ai::TURTLE
                     | MobKind::Cow

@@ -2039,6 +2039,15 @@ impl ServerLevel {
                 crate::protocol::entity_data::EntityDataValue::Boolean(t.digging > 0),
             ));
         }
+        if let Some(s) = self
+            .entities
+            .get_comp::<crate::entity::components::ArmadilloState>(target_id)
+        {
+            mob_metadata.push((
+                17,
+                crate::protocol::entity_data::EntityDataValue::ArmadilloState(*s as i32),
+            ));
+        }
         if let Some(f) = self
             .entities
             .get_comp::<crate::entity::components::FireballState>(target_id)

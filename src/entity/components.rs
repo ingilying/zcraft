@@ -522,6 +522,13 @@ pub(crate) enum ArmadilloState {
     Unrolling,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ArmadilloTimers {
+    pub state_ticks: u16,
+    pub peek: u16,
+    pub scute: i32,
+}
+
 /// Slimes and magma cubes store their actual size minus one on disk.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CubeSize(pub u8);
@@ -1498,6 +1505,7 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
         kind,
         MobKind::Pig
             | MobKind::Cow
+            | super::ai::ARMADILLO
             | super::ai::MOOSHROOM
             | MobKind::Sheep
             | MobKind::Chicken
@@ -1552,6 +1560,7 @@ pub const fn mob_has_leashable(kind: MobKind) -> bool {
         kind,
         MobKind::Pig
             | MobKind::Cow
+            | super::ai::ARMADILLO
             | super::ai::MOOSHROOM
             | MobKind::Sheep
             | MobKind::Chicken
@@ -1811,6 +1820,10 @@ pub fn build_mob_entity(
         }
         super::ai::ARMADILLO => {
             builder.add(ArmadilloState::Idle);
+            builder.add(ArmadilloTimers {
+                scute: 6000 + (uuid.as_u128() % 6000) as i32,
+                ..Default::default()
+            });
         }
         MobKind::Endermite => {
             builder.add(EndermiteState::default());

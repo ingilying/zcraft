@@ -1,0 +1,14 @@
+[
+  {
+    "tick": 45,
+    "state": "scared"
+  },
+  {
+    "tick": 105,
+    "state": "unrolling"
+  },
+  {
+    "tick": 135,
+    "state": "idle"
+  }
+]

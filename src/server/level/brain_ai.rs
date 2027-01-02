@@ -1,6 +1,7 @@
 //! Server-side Paper 26.3 `Brain` runtime (`BrainExecutor`): sensors, shared behaviors,
 //! Frog AI (`TONGUE > LAY_SPAWN > LONG_JUMP > SWIM > IDLE`), and Villager schedules/POIs.
 
+mod armadillo;
 use uuid::Uuid;
 
 use crate::core::{BlockPos, GameRegistries, TagRegistry, Vec3};
@@ -717,6 +718,7 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
         let mob_pos = self.mob_pos();
         let mob_eye = self.mob_eye();
         match sensor {
+            SensorType::ArmadilloScareDetected => self.sense_danger(brain),
             SensorType::NearestAdult => {
                 let adult = match brain.get_memory(MemoryModuleType::NearestVisibleLivingEntities) {
                     Some(MemoryValue::EntityList(near)) => near.iter().copied().find(|&id| {
@@ -896,6 +898,11 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
             | SensorType::NautilusTemptations
             | SensorType::FrogTemptations => {
                 let food = match sensor {
+                    SensorType::FoodTemptations
+                        if self.mob_kind == crate::entity::ai::ARMADILLO =>
+                    {
+                        "minecraft:armadillo_food"
+                    }
                     SensorType::FoodTemptations => "minecraft:axolotl_food",
                     SensorType::NautilusTemptations => "minecraft:nautilus_food",
                     _ => "minecraft:frog_food",
@@ -1133,7 +1140,8 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
         match kind {
             BehaviorKind::Swim { .. } => self.is_in_water(),
             BehaviorKind::AnimalPanic { .. } => {
-                brain.has_memory_value(MemoryModuleType::HurtBy)
+                (self.mob_kind != crate::entity::ai::ARMADILLO
+                    && brain.has_memory_value(MemoryModuleType::HurtBy))
                     || brain.has_memory_value(MemoryModuleType::IsPanicking)
             }
             BehaviorKind::LookAtTargetSink => {
@@ -2277,7 +2285,9 @@ impl ServerLevel {
             };
             brain.tick_with(game_time, rng, &mut ctx);
 
-            if mob_kind == crate::entity::ai::AXOLOTL {
+            if mob_kind == crate::entity::ai::ARMADILLO {
+                ctx.update_armadillo(&mut brain, rng);
+            } else if mob_kind == crate::entity::ai::AXOLOTL {
                 ctx.update_axolotl(&mut brain);
             } else if mob_kind.is_nautilus() {
                 ctx.level.tick_nautilus(

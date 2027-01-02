@@ -95,7 +95,7 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 
 | 注册名 | Paper 类 | Rust | 重点验收场景 | 进度 |
 |---|---|---|---|---|
-| `armadillo` | [Armadillo](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/armadillo/Armadillo.java)★ | 通用 | 危险感知、蜷缩、解除与刷取 | 待核 |
+| `armadillo` | [Armadillo](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/armadillo/Armadillo.java)★ | 通用 | 危险感知、蜷缩、解除与刷取 | [专服状态](../tests/phase6_smoke.rs#L19100)、[刷取与减伤](../tests/phase6_smoke.rs#L19033) |
 | `goat` | [Goat](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/goat/Goat.java)★ | 通用 | 冲撞准备、失去目标、撞角与长跳 | 待核 |
 | `sniffer` | [Sniffer](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/sniffer/Sniffer.java)★ | 通用 | 嗅探选址、挖掘中断、已探索位置 | 待核 |
 | `allay` | [Allay](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/allay/Allay.java)★ | 通用 | 物品匹配、音符盒记忆、递送与跳舞 | 待核 |
@@ -103,9 +103,9 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 | `camel` | [Camel](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/camel/Camel.java)★ | 通用 | 坐起、冲刺冷却、双乘客控制 | 待核 |
 | `camel_husk` | [CamelHusk](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/camel/CamelHusk.java)★ | 通用 | 继承骆驼活动、骑手组合和卸载 | 待核 |
 | `happy_ghast` | [HappyGhast](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/happyghast/HappyGhast.java)★ | 通用 | 幼体 Brain 到成体目标切换、乘客与停留 | 待核 |
-| `blaze` | [Blaze](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Blaze.java) | 枚举 | 蓄力、连射节奏、高度控制 | 待核 |
-| `ghast` | [Ghast](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Ghast.java) | 枚举 | 漂浮、火球蓄力与视线丢失 | 待核 |
-| `zombified_piglin` | [ZombifiedPiglin](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/ZombifiedPiglin.java) | 枚举 | 群体激怒、传播范围、原谅 | [部分回归](../tests/phase6_smoke.rs#L2535) |
+| `blaze` | [Blaze](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Blaze.java) | 枚举 | 蓄力、连射节奏、高度控制 | [专服连射](../tests/phase6_smoke.rs#L18905)、[限制与反击](../tests/phase6_smoke.rs#L18957) |
+| `ghast` | [Ghast](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/Ghast.java) | 枚举 | 漂浮、火球蓄力与视线丢失 | [专服发射与预警](../tests/phase6_smoke.rs#L18905) |
+| `zombified_piglin` | [ZombifiedPiglin](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/zombie/ZombifiedPiglin.java) | 枚举 | 群体激怒、传播范围、原谅 | [切换与呼援](../tests/phase6_smoke.rs#L18992)、[仇恨](../tests/phase6_smoke.rs#L2535) |
 | `piglin` | [Piglin](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/piglin/Piglin.java)★ | 枚举 | 金甲、开箱激怒、以物易物与转化 | 待核 |
 | `piglin_brute` | [PiglinBrute](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/piglin/PiglinBrute.java)★ | 通用 | 守卫地点、群体敌意与金甲例外 | 待核 |
 | `hoglin` | [Hoglin](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/hoglin/Hoglin.java)★ | 通用 | 排斥物、群体战逃与转化 | 待核 |

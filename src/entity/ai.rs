@@ -878,6 +878,7 @@ impl MobKind {
             ],
             LLAMA | TRADER_LLAMA => &["minecraft:hay_block"],
             ZOMBIE_HORSE => &["minecraft:red_mushroom"],
+            ARMADILLO => &["minecraft:spider_eye"],
             FROG => &["minecraft:slime_ball"],
             TURTLE => &["minecraft:seagrass"],
             FOX => &["minecraft:sweet_berries", "minecraft:glow_berries"],
@@ -2287,7 +2288,7 @@ fn control_indices(mut flags: u8) -> impl Iterator<Item = usize> {
 /// Returns the ordered list of modular goals for a given `MobKind`.
 pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
     match kind {
-        MobKind::Giant | FROG | AXOLOTL | NAUTILUS | ZOMBIE_NAUTILUS => &[],
+        MobKind::Giant | ARMADILLO | FROG | AXOLOTL | NAUTILUS | ZOMBIE_NAUTILUS => &[],
         TADPOLE => &[
             MobGoal::Panic,
             MobGoal::AvoidEntity(AvoidSpecies::Player),

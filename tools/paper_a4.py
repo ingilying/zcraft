@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False, frogs=False, hunters=False, fire=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False, frogs=False, hunters=False, fire=False, armadillo=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -24,6 +24,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
     console.command("fill 0 79 -16 47 79 31 dirt")
     if parrot:
         return parrot_scene(console)
+    if armadillo:
+        return armadillo_scene(console)
     if fire:
         return fire_scene(console)
     if hunters:
@@ -582,6 +584,23 @@ def parrot_scene(console):
                    "variant": int(re.search(r"entity data: (\d+)", console.command(pet + "Variant")).group(1)),
                    "owner": "[I; 1, 2, 3, 4]" in console.command(pet + "Owner"),
                    "sitting": "entity data: 1b" in console.command(pet + "Sitting")})
+    return frames
+
+
+def armadillo_scene(console):
+    console.command("fill 6 79 6 10 82 10 stone", "fill 7 80 7 9 81 9 air",
+                    'summon armadillo 8.5 80 8.5 {scute_time:2}',
+                    'summon husk 9.5 80 8.5 {NoAI:1b}')
+    frames = []
+    last = 0
+    for tick in (45, 105, 135):
+        console.step(tick - last)
+        last = tick
+        out = console.command("data get entity @e[type=armadillo,limit=1] state")
+        state = re.search(r'entity data: "([a-z]+)"', out).group(1)
+        frames.append(dict(tick=tick, state=state))
+        if tick == 45:
+            console.command("tp @e[type=husk] 32 80 8")
     return frames
 
 
@@ -1417,4 +1436,5 @@ if __name__ == "__main__":
                 "--frogs" in sys.argv[2:],
                 "--hunters" in sys.argv[2:],
                 "--fire" in sys.argv[2:],
+                "--armadillo" in sys.argv[2:],
             ), indent=2))

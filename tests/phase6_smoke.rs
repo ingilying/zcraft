@@ -19028,3 +19028,116 @@ async fn a8_zombified_piglin_goals() {
     }
     assert!(!level.remove_mob_goal(id, MobGoal::MoveThroughVillage));
 }
+
+#[tokio::test]
+async fn a8_armadillo_danger() {
+    let (mut level, h, _rx) = a4_scene_handle().await;
+    let id = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:armadillo").unwrap(),
+            Vec3::new(12., 80., 10.),
+        )
+        .unwrap();
+    let state = |l: &ServerLevel| {
+        l.entity_to_nbt(id)
+            .unwrap()
+            .get_string("state")
+            .unwrap()
+            .to_owned()
+    };
+    level.tick().await;
+    assert_eq!(state(&level), "idle");
+    level.with_player_mut(1, |p| {
+        p.sprinting = true;
+        p.game_mode = GameMode::Survival;
+        p.inventory
+            .set(36, ItemStack::from_name("minecraft:brush", 1).unwrap());
+    });
+    for _ in 0..40 {
+        level.tick().await;
+        if state(&level) == "rolling" {
+            break;
+        }
+    }
+    assert_eq!(state(&level), "rolling");
+    for _ in 0..12 {
+        level.tick().await;
+    }
+    assert_eq!(state(&level), "scared");
+    h.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: id,
+        hand: 0,
+    });
+    level.tick().await;
+    let scute = ItemStack::from_name("minecraft:armadillo_scute", 1).unwrap();
+    assert_eq!(level.count_item_entities(|i| i.stack == scute), 1);
+    assert_eq!(
+        level.with_player(1, |p| p.inventory.get(36).components().damage),
+        Some(Some(16))
+    );
+    level.with_player_mut(1, |p| p.sprinting = false);
+    for _ in 0..55 {
+        level.tick().await;
+    }
+    assert_eq!(state(&level), "unrolling");
+    level.with_player_mut(1, |p| p.sprinting = true);
+    for _ in 0..6 {
+        level.tick().await;
+    }
+    assert_eq!(state(&level), "scared");
+    let hp = level.entity_health(id).unwrap();
+    assert!(level.hurt(id, Some(1), DamageKind::Melee, 5.));
+    assert_eq!(level.entity_health(id), Some(hp - 2.));
+    level.set_entity_position(1, Vec3::new(40., 80., 10.));
+    for _ in 0..85 {
+        level.tick().await;
+    }
+    assert_eq!(state(&level), "idle");
+}
+
+#[tokio::test]
+async fn a8_armadillo_matches_dedicated_paper() {
+    use zcraft::nbt::NbtTag;
+    let frames = paper_ai_frames(
+        include_str!("fixtures/ai/a8_armadillo.json"),
+        &["--armadillo"],
+    );
+    let (mut level, _rx) = a4_scene().await;
+    let id = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:armadillo").unwrap(),
+            Vec3::new(8.5, 80., 8.5),
+        )
+        .unwrap();
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    tag.insert("scute_time", NbtTag::Int(2));
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    let husk = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:husk").unwrap(),
+            Vec3::new(9.5, 80., 8.5),
+        )
+        .unwrap();
+    level.set_mob_no_ai(husk, true);
+    let mut tick = 0;
+    for frame in frames {
+        while tick < frame["tick"].as_u64().unwrap() {
+            level.tick().await;
+            tick += 1;
+        }
+        let tag = level.entity_to_nbt(id).unwrap();
+        assert_eq!(
+            tag.get_string("state"),
+            frame["state"].as_str(),
+            "tick {tick}"
+        );
+        if tick == 45 {
+            assert!((5957..=11956).contains(&tag.get_int("scute_time").unwrap()));
+            let scute = ItemStack::from_name("minecraft:armadillo_scute", 1).unwrap();
+            assert_eq!(level.count_item_entities(|i| i.stack == scute), 1);
+            level.set_entity_position(husk, Vec3::new(32., 80., 8.));
+        }
+    }
+}
