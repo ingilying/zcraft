@@ -1200,6 +1200,26 @@ impl ServerLevel {
                     ),
                 );
             }
+            if kind == crate::entity::ai::GOAT
+                && let Some(mut goat) = self
+                    .entities
+                    .get_comp_mut::<crate::entity::components::GoatState>(id)
+            {
+                if is_baby {
+                    goat.horns = [true; 2];
+                }
+                for (index, horn) in goat.horns.iter().enumerate() {
+                    self.marine_sync(
+                        id,
+                        (
+                            18 + index as u8,
+                            crate::protocol::entity_data::EntityDataValue::Boolean(
+                                !is_baby && *horn,
+                            ),
+                        ),
+                    );
+                }
+            }
             if kind == MobKind::Villager {
                 self.refresh_villager_brain(id);
             }

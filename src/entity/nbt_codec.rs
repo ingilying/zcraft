@@ -342,6 +342,16 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
     if let Some(bogged) = entity.get::<&BoggedState>() {
         tag.insert("sheared", NbtTag::Byte(i8::from(bogged.sheared)));
     }
+    if let Some(g) = entity.get::<&super::components::GoatState>() {
+        let adult = !entity.get::<&Ageable>().is_some_and(|a| a.is_baby);
+        for (name, flag) in [
+            ("HasLeftHorn", adult && g.horns[0]),
+            ("HasRightHorn", adult && g.horns[1]),
+            ("IsScreamingGoat", g.screaming),
+        ] {
+            tag.insert(name, NbtTag::Byte(flag as i8));
+        }
+    }
     if let Some(t) = entity.get::<&ArmadilloTimers>() {
         tag.insert("scute_time", NbtTag::Int(t.scute));
     }
@@ -531,6 +541,12 @@ pub fn entity_from_nbt_at(
 
     if let Some(bogged) = out.get_mut::<&mut BoggedState>() {
         bogged.sheared = tag.get_byte("sheared").unwrap_or(0) != 0;
+    }
+    if let Some(g) = out.get_mut::<&mut super::components::GoatState>() {
+        g.screaming = tag.get_byte("IsScreamingGoat").unwrap_or_default() != 0;
+        g.horns = ["HasLeftHorn", "HasRightHorn"].map(|k| {
+            tag.get_int("Age").unwrap_or_default() < 0 || tag.get_byte(k).unwrap_or(1) != 0
+        });
     }
     if let Some(t) = out.get_mut::<&mut ArmadilloTimers>() {
         t.scute = tag.get_int("scute_time").unwrap_or(t.scute);

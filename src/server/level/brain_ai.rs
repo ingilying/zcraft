@@ -2,6 +2,7 @@
 //! Frog AI (`TONGUE > LAY_SPAWN > LONG_JUMP > SWIM > IDLE`), and Villager schedules/POIs.
 
 mod armadillo;
+mod goat;
 use uuid::Uuid;
 
 use crate::core::{BlockPos, GameRegistries, TagRegistry, Vec3};
@@ -569,8 +570,18 @@ impl<'a> BrainTickContext<'a> {
         }
     }
 
-    fn set_frog_pose_and_tongue(&mut self, pose: Option<u8>, tongue: Option<Option<EntityId>>) {
+    fn set_pose_and_tongue(&mut self, pose: Option<u8>, tongue: Option<Option<EntityId>>) {
         let mut entries = Vec::new();
+        if let Some(pose) = pose
+            && let Some(mut g) = self
+                .level
+                .entities
+                .get_comp_mut::<crate::entity::components::GoatState>(self.mob_id)
+            && g.pose != pose
+        {
+            g.pose = pose;
+            entries.push((DATA_POSE, EntityDataValue::Pose(pose)));
+        }
         if let Some(fish) = self
             .level
             .entities
@@ -902,6 +913,9 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                         if self.mob_kind == crate::entity::ai::ARMADILLO =>
                     {
                         "minecraft:armadillo_food"
+                    }
+                    SensorType::FoodTemptations if self.mob_kind == crate::entity::ai::GOAT => {
+                        "minecraft:goat_food"
                     }
                     SensorType::FoodTemptations => "minecraft:axolotl_food",
                     SensorType::NautilusTemptations => "minecraft:nautilus_food",
@@ -1351,7 +1365,7 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                         }),
                     );
                     self.set_combat_target_mirror(Some(target_id));
-                    self.set_frog_pose_and_tongue(None, Some(Some(target_id)));
+                    self.set_pose_and_tongue(None, Some(Some(target_id)));
                     *calc_path_counter = 10;
                     *eat_timer = 0;
                     *phase = TonguePhase::MoveToTarget;
@@ -1359,7 +1373,7 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
             }
             BehaviorKind::Croak { croak_counter } => {
                 *croak_counter = 0;
-                self.set_frog_pose_and_tongue(Some(POSE_CROAKING), None);
+                self.set_pose_and_tongue(Some(POSE_CROAKING), None);
                 self.side_effects.sounds.push((
                     self.dim_id.clone(),
                     self.mob_pos(),
@@ -1397,8 +1411,9 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                             {
                                 continue;
                             }
-                            if is_frog_preferred_jump_block(s_cand)
-                                || is_frog_preferred_jump_block(s_below)
+                            if self.mob_kind == crate::entity::ai::FROG
+                                && (is_frog_preferred_jump_block(s_cand)
+                                    || is_frog_preferred_jump_block(s_below))
                             {
                                 preferred.push(cand);
                             } else if !shapes.boxes(s_below).is_empty() {
@@ -1434,11 +1449,15 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                         MemoryModuleType::LookTarget,
                         MemoryValue::LookTarget(BrainPositionTarget::Block(chosen)),
                     );
-                    self.set_frog_pose_and_tongue(Some(POSE_LONG_JUMPING), None);
+                    self.set_pose_and_tongue(Some(POSE_LONG_JUMPING), None);
                     self.side_effects.sounds.push((
                         self.dim_id.clone(),
                         from,
-                        "minecraft:entity.frog.long_jump",
+                        if self.mob_kind == crate::entity::ai::GOAT {
+                            "minecraft:entity.goat.long_jump"
+                        } else {
+                            "minecraft:entity.frog.long_jump"
+                        },
                         1.0,
                     ));
                 } else {
@@ -1687,7 +1706,7 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     return;
                 };
                 self.set_combat_target_mirror(Some(target_id));
-                self.set_frog_pose_and_tongue(None, Some(Some(target_id)));
+                self.set_pose_and_tongue(None, Some(Some(target_id)));
                 let mob_pos = self.mob_pos();
                 match *phase {
                     TonguePhase::MoveToTarget => {
@@ -1708,7 +1727,7 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                                 "minecraft:entity.frog.tongue",
                                 2.0,
                             ));
-                            self.set_frog_pose_and_tongue(
+                            self.set_pose_and_tongue(
                                 Some(POSE_USING_TONGUE),
                                 Some(Some(target_id)),
                             );
@@ -1785,7 +1804,7 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     }
                     self.level
                         .spawn_experience_orbs(&self.dim_id, self.mob_pos(), 3);
-                    // Frogs lay spawn later. Other aquatic parents produce a baby now.
+                    // Frogs lay spawn later. Other parents produce a baby now.
                     if self.mob_kind == crate::entity::ai::FROG {
                         brain.set_memory(MemoryModuleType::IsPregnant, MemoryValue::Unit);
                     } else if let Some(baby) =
@@ -1857,10 +1876,10 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                 *phase = TonguePhase::Done;
                 brain.erase_memory(MemoryModuleType::AttackTarget);
                 self.set_combat_target_mirror(None);
-                self.set_frog_pose_and_tongue(Some(POSE_STANDING), Some(None));
+                self.set_pose_and_tongue(Some(POSE_STANDING), Some(None));
             }
             BehaviorKind::Croak { .. } => {
-                self.set_frog_pose_and_tongue(Some(POSE_STANDING), None);
+                self.set_pose_and_tongue(Some(POSE_STANDING), None);
             }
             BehaviorKind::LongJumpMidJump {
                 min_cooldown,
@@ -1873,11 +1892,15 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     MemoryModuleType::LongJumpCooldownTicks,
                     MemoryValue::Int(cd),
                 );
-                self.set_frog_pose_and_tongue(Some(POSE_STANDING), None);
+                self.set_pose_and_tongue(Some(POSE_STANDING), None);
                 self.side_effects.sounds.push((
                     self.dim_id.clone(),
                     self.mob_pos(),
-                    "minecraft:entity.frog.step",
+                    if self.mob_kind == crate::entity::ai::GOAT {
+                        "minecraft:entity.goat.step"
+                    } else {
+                        "minecraft:entity.frog.step"
+                    },
                     1.0,
                 ));
             }
@@ -2285,7 +2308,9 @@ impl ServerLevel {
             };
             brain.tick_with(game_time, rng, &mut ctx);
 
-            if mob_kind == crate::entity::ai::ARMADILLO {
+            if mob_kind == crate::entity::ai::GOAT {
+                ctx.update_goat(&mut brain, rng);
+            } else if mob_kind == crate::entity::ai::ARMADILLO {
                 ctx.update_armadillo(&mut brain, rng);
             } else if mob_kind == crate::entity::ai::AXOLOTL {
                 ctx.update_axolotl(&mut brain);
@@ -2307,7 +2332,7 @@ impl ServerLevel {
                 brain.set_active_activity_to_first_valid(&FROG_ACTIVITY_ORDER);
                 if prev_activity == Some(Activity::Tongue) && !brain.is_active(Activity::Tongue) {
                     ctx.set_combat_target_mirror(None);
-                    ctx.set_frog_pose_and_tongue(Some(POSE_STANDING), Some(None));
+                    ctx.set_pose_and_tongue(Some(POSE_STANDING), Some(None));
                 }
             }
         }

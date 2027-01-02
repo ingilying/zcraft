@@ -512,6 +512,22 @@ pub struct EndermanState {
     pub target_change_tick: u64,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GoatState {
+    pub screaming: bool,
+    pub horns: [bool; 2],
+    pub ram: Option<RamCandidate>,
+    pub pose: u8,
+}
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RamCandidate {
+    pub target: EntityId,
+    pub start: BlockPos,
+    pub end: BlockPos,
+    pub ready: u8,
+    pub elapsed: u16,
+}
+
 /// Armadillo.state from Paper NBT. Only idle armadillos repel spiders.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ArmadilloState {
@@ -1505,6 +1521,7 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
         kind,
         MobKind::Pig
             | MobKind::Cow
+            | super::ai::GOAT
             | super::ai::ARMADILLO
             | super::ai::MOOSHROOM
             | MobKind::Sheep
@@ -1560,6 +1577,7 @@ pub const fn mob_has_leashable(kind: MobKind) -> bool {
         kind,
         MobKind::Pig
             | MobKind::Cow
+            | super::ai::GOAT
             | super::ai::ARMADILLO
             | super::ai::MOOSHROOM
             | MobKind::Sheep
@@ -1818,6 +1836,14 @@ pub fn build_mob_entity(
         super::ai::SILVERFISH => {
             builder.add(SilverfishState::default());
         }
+        super::ai::GOAT => {
+            builder.add(GoatState {
+                screaming: uuid.as_u128().is_multiple_of(50),
+                horns: [true; 2],
+                ram: None,
+                pose: 0,
+            });
+        }
         super::ai::ARMADILLO => {
             builder.add(ArmadilloState::Idle);
             builder.add(ArmadilloTimers {
@@ -1853,6 +1879,17 @@ pub fn build_mob_entity(
                     super::MemoryModuleType::AttackTargetCooldown,
                     super::MemoryValue::Int(2400 + rng.next_u32_bounded(1201) as i32),
                 );
+            }
+            if mob_kind == super::ai::GOAT {
+                for (memory, span) in [
+                    (super::MemoryModuleType::RamCooldownTicks, 5401),
+                    (super::MemoryModuleType::LongJumpCooldownTicks, 601),
+                ] {
+                    brain.set_memory(
+                        memory,
+                        super::MemoryValue::Int(600 + rng.next_u32_bounded(span) as i32),
+                    );
+                }
             }
             if mob_kind == super::ai::FROG {
                 brain.set_memory(

@@ -2400,6 +2400,7 @@ impl MobBrain {
             }
             super::ai::FROG
             | super::ai::TADPOLE
+            | super::ai::GOAT
             | super::ai::ARMADILLO
             | super::ai::AXOLOTL
             | super::ai::NAUTILUS
@@ -2408,8 +2409,16 @@ impl MobBrain {
                 let axolotl = kind == super::ai::AXOLOTL;
                 let shell = kind.is_nautilus();
                 let mut brain = Self::default();
-                let armadillo = kind == super::ai::ARMADILLO;
-                let sensors: &[_] = if armadillo {
+                let goat = kind == super::ai::GOAT;
+                let land = goat || kind == super::ai::ARMADILLO;
+                let sensors: &[_] = if goat {
+                    &[
+                        SensorType::NearestLivingEntities,
+                        SensorType::NearestAdult,
+                        SensorType::HurtBy,
+                        SensorType::FoodTemptations,
+                    ]
+                } else if land {
                     &[
                         SensorType::NearestLivingEntities,
                         SensorType::HurtBy,
@@ -2553,7 +2562,71 @@ impl MobBrain {
                         ]);
                     }
                     brain.register_activity(Activity::Fight, fight, vec![Mem::AttackTarget]);
-                } else if armadillo {
+                } else if goat {
+                    use MemoryModuleType as Mem;
+                    use MemoryStatus::{ValueAbsent, ValuePresent};
+                    brain.register_memory(Mem::RamTarget);
+                    brain.register_memory(Mem::LongJumpMidJump);
+                    for memory in [Mem::RamCooldownTicks, Mem::LongJumpCooldownTicks] {
+                        core.push((
+                            0,
+                            BehaviorNode::timed(
+                                vec![(memory, ValuePresent)],
+                                60,
+                                60,
+                                BehaviorKind::CountDownCooldownTicks { memory },
+                            ),
+                        ));
+                    }
+                    brain.register_activity(
+                        Activity::Ram,
+                        vec![
+                            (Mem::TemptingPlayer, ValueAbsent),
+                            (Mem::BreedTarget, ValueAbsent),
+                            (Mem::RamCooldownTicks, ValueAbsent),
+                        ],
+                        vec![],
+                    );
+                    brain.add_activity_behaviors(
+                        Activity::LongJump,
+                        vec![
+                            (
+                                0,
+                                BehaviorNode::timed(
+                                    vec![(Mem::LongJumpMidJump, ValuePresent)],
+                                    100,
+                                    100,
+                                    BehaviorKind::LongJumpMidJump {
+                                        min_cooldown: 600,
+                                        max_cooldown: 1200,
+                                    },
+                                ),
+                            ),
+                            (
+                                1,
+                                BehaviorNode::timed(
+                                    vec![(Mem::LongJumpCooldownTicks, ValueAbsent)],
+                                    200,
+                                    200,
+                                    BehaviorKind::LongJumpToPreferredBlock {
+                                        min_cooldown: 600,
+                                        max_cooldown: 1200,
+                                        max_height: 5,
+                                        max_width: 5,
+                                        speed_multiplier: 3.5714288,
+                                    },
+                                ),
+                            ),
+                        ],
+                        vec![
+                            (Mem::TemptingPlayer, ValueAbsent),
+                            (Mem::BreedTarget, ValueAbsent),
+                            (Mem::WalkTarget, ValueAbsent),
+                            (Mem::LongJumpCooldownTicks, ValueAbsent),
+                        ],
+                        vec![],
+                    );
+                } else if land {
                     brain.register_memory(MemoryModuleType::BreedTarget);
                     brain.register_activity(
                         Activity::Panic,
@@ -2589,8 +2662,8 @@ impl MobBrain {
                     ));
                 }
                 brain.add_activity_behaviors(Activity::Core, core, vec![], vec![]);
-                if armadillo || tadpole || shell || axolotl {
-                    if armadillo || kind == super::ai::NAUTILUS || axolotl {
+                if land || tadpole || shell || axolotl {
+                    if land || kind == super::ai::NAUTILUS || axolotl {
                         brain.add_activity_behaviors(
                             Activity::Idle,
                             vec![(
@@ -2667,12 +2740,12 @@ impl MobBrain {
                                                     MemoryStatus::ValueAbsent,
                                                 )],
                                                 BehaviorKind::RandomStroll {
-                                                    speed_multiplier: if shell || armadillo {
+                                                    speed_multiplier: if shell || land {
                                                         1.0
                                                     } else {
                                                         0.5
                                                     },
-                                                    swim: !armadillo,
+                                                    swim: !land,
                                                 },
                                             ),
                                             2,
@@ -2690,7 +2763,7 @@ impl MobBrain {
                                                     ),
                                                 ],
                                                 BehaviorKind::SetWalkTargetFromLookTarget {
-                                                    speed_multiplier: if shell || armadillo {
+                                                    speed_multiplier: if shell || land {
                                                         1.0
                                                     } else {
                                                         0.5
@@ -3218,6 +3291,7 @@ pub fn mob_uses_brain(kind: MobKind) -> bool {
         MobKind::Villager
             | super::ai::FROG
             | super::ai::TADPOLE
+            | super::ai::GOAT
             | super::ai::ARMADILLO
             | super::ai::AXOLOTL
             | super::ai::NAUTILUS

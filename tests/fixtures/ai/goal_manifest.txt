@@ -242,8 +242,7 @@ ghast	target	1	NearestAttackableTargetGoal	Ghast.registerGoals:61	TARGET	10	60	p
 giant	none	-	-	Giant	-	-	-	absent	test:giant_summon_has_no_goals_and_does_not_chase_or_stroll
 glow_squid	goal	0	SquidRandomMovementGoal	Squid.registerGoals:60	-	-	-	pass:SquidRandom	test:a7_squid_motion_and_ink
 glow_squid	goal	1	SquidFleeGoal	Squid.registerGoals:61	-	-	-	pass:SquidFlee	test:a7_squid_motion_and_ink
-goat	brain	-	-	Goat.makeBrain	-	-	-	pending	-
-goat	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
+goat	brain	-	-	Goat.makeBrain	-	-	-	pass:MobBrain	test:a8_goat_ram
 guardian	goal	4	guardianAttackGoal	Guardian.registerGoals:76	MOVE|LOOK	-	-	pass:GuardianBeam	test:a7_guardian_beam
 guardian	goal	5	goal	Guardian.registerGoals:77	MOVE|LOOK	-	-	pass:GuardianHome	test:a7_guardian_idle
 guardian	goal	7	randomStrollGoal	Guardian.registerGoals:78	MOVE|LOOK	-	-	pass:RandomStroll	test:a7_guardian_idle

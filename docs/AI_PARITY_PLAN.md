@@ -93,7 +93,7 @@
 
 ### A0 进度与复现
 
-- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：777 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 562 通过、64 近似、142 待办、9 无目标或未调用的父类注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
+- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：776 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 563 通过、63 近似、141 待办、9 无目标或未调用的父类注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
 - [x] 控制位。生成列 `flags` 记录每个注册目标的 `Goal.Flag` 集合：把注册表达式解析到 Paper 目标类，沿 `extends` 取最近一个在构造器中调用 `setFlags` 的类，并应用同一方法内后续对同一接收者的 `setFlags`，即 Guardian 对闲逛目标的改写。共解析 189 个目标类，41 个不占控制位。类名无法解析、重名或继承链不以 `Goal` 结尾时失败。
 - [x] Rust 侧对照。运行 `cargo test --lib goal_manifest_tracks_rust_registrations`（[测试](../src/entity/ai.rs#L3384)）：每个已建模的 Rust 注册必须有清单行认领，每个认领必须真实存在，`pass` 必须给出测试名，近似和通过行的控制位必须等于该物种在 Rust 中的声明。[mob_goal_flags](../src/entity/ai.rs#L848) 和 [target_goal_flags](../src/entity/ai.rs#L1119) 按物种取值，此项查出 14 行控制位与 Paper 不一致并已按 Paper 修正。
 - [ ] 清单仍缺触发与停止条件、其余构造参数、记忆读写和物种实际绑定测试。静态解析不处理字符串和注释中的括号。
@@ -446,9 +446,15 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 
 ### A8 第二批　犰狳
 
-- A8 已覆盖 4/15 种，22 条注册已关联回归。另 11 种仍待接入。
+- A8 已覆盖 4/15 种，22 条注册已关联回归。
 - [犰狳 Brain](../src/server/level/brain_ai/armadillo.rs)感知亡灵、攻击者、疾跑或乘坐载具的玩家，保留 80 刻危险记忆。尸壳第 45 刻移走，[Paper 快照](../tests/fixtures/ai/a8_armadillo.json)和 [Rust 回归](../tests/phase6_smoke.rs#L19100)在第 45、105、135 刻依次记录蜷缩、展开中和空闲。[交互回归](../tests/phase6_smoke.rs#L19033)另查再次受惊、蜷缩减伤、刷取、耐久和掉落。未逐刻比对随机探头、繁殖、寻路或客户端动画。
 - 运行 `cargo test --locked --test phase6_smoke -- a8_` 可重放本批和上批快照。设置 `ZCRAFT_PAPER_SERVER_JAR` 可重采专服场景。
+
+### A8 第三批　山羊
+
+- A8 已覆盖 5/15 种，23 条注册已关联回归。剩余嗅探兽、悦灵、铜傀儡、骆驼、尸骆驼、快乐恶魂、猪灵、猪灵蛮兵、疣猪兽和僵尸疣猪兽。
+- [山羊 Brain](../src/server/level/brain_ai/goat.rs)选择 4–7 格直线跑道，在起点准备 20 刻。准备期间目标换格会重新选路，目标消失会停止准备。冲出后按既定方向检查接触和折角方块。[碰撞回归](../tests/phase6_smoke.rs#L19146)在 7 格平地上使用静止牛，[Paper 专服](../tests/fixtures/ai/a8_goat.json)第 20、100 刻生命值分别为 10 和 8。设置 `ZCRAFT_PAPER_SERVER_JAR` 可重采。
+- Rust 另查[长跳与落地冷却](../tests/phase6_smoke.rs#L19235)、[山羊与犰狳成长及繁殖冷却](../tests/phase6_smoke.rs#L19266)。长跳复用现有弹道逻辑，未实测专服逐刻轨迹、复杂地形跑道选择、持盾击退或号角音色。折角当前掉落基础山羊角物品。
 
 ### A4–A10　逐族接入
 

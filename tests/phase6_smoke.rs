@@ -19141,3 +19141,153 @@ async fn a8_armadillo_matches_dedicated_paper() {
         }
     }
 }
+
+#[tokio::test]
+async fn a8_goat_ram() {
+    use zcraft::entity::{MemoryModuleType as Mem, MemoryValue};
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a8_goat.json"), &["--goat"]);
+    for case in ["impact", "lost", "horn", "moved"] {
+        let (mut level, mut rx) = a4_scene().await;
+        let goat = level
+            .spawn_mob(
+                MobKind::by_name("minecraft:goat").unwrap(),
+                Vec3::new(8.5, 80., 8.5),
+            )
+            .unwrap();
+        let cow = level
+            .spawn_mob(MobKind::Cow, Vec3::new(15.5, 80., 8.5))
+            .unwrap();
+        level.set_mob_no_ai(cow, true);
+        let hp = level.entity_health(cow).unwrap();
+        assert!(matches!(
+            level.mob_brain_memory(goat, Mem::RamCooldownTicks),
+            Some(MemoryValue::Int(600..=6000))
+        ));
+        level.erase_mob_brain_memory(goat, Mem::RamCooldownTicks);
+        let mut prepared = false;
+        for tick in 1..=160 {
+            level.tick().await;
+            drain(&mut rx);
+            if case == "impact"
+                && let Some(frame) = frames.iter().find(|f| f["tick"] == tick)
+            {
+                assert_eq!(
+                    level.entity_health(cow),
+                    frame["health"].as_f64().map(|v| v as f32)
+                );
+            }
+            if case == "moved" && tick == 15 {
+                level.set_entity_position(cow, Vec3::new(8.5, 80., 15.5));
+            }
+            if case == "lost" && tick == 15 {
+                level.remove_entity(cow);
+            }
+            if !prepared && level.mob_brain_has_memory(goat, Mem::RamTarget) {
+                assert!(tick >= 21);
+                if case == "moved" {
+                    assert!(tick >= 35);
+                    assert_eq!(
+                        level.mob_brain_memory(goat, Mem::RamTarget),
+                        Some(MemoryValue::Vec3(Vec3::new(8.5, 80., 16.)))
+                    );
+                }
+                prepared = true;
+                if case == "horn" {
+                    level
+                        .set_world_block(
+                            BlockPos::new(10, 80, 8),
+                            GameRegistries::global()
+                                .block_state_id("minecraft:stone")
+                                .unwrap(),
+                        )
+                        .await;
+                }
+            }
+            if (case != "impact" || tick >= 100)
+                && level.mob_brain_has_memory(goat, Mem::RamCooldownTicks)
+            {
+                break;
+            }
+        }
+        assert_eq!(prepared, case != "lost", "{case}");
+        assert!(
+            level.mob_brain_has_memory(goat, Mem::RamCooldownTicks),
+            "{case} {:?}",
+            level.entity_position(goat)
+        );
+        assert!(!level.mob_brain_has_memory(goat, Mem::RamTarget));
+        if matches!(case, "impact" | "moved") {
+            assert_eq!(level.entity_health(cow), Some(hp - 2.));
+        }
+        if case == "horn" {
+            let tag = level.entity_to_nbt(goat).unwrap();
+            assert_ne!(tag.get_byte("HasLeftHorn"), tag.get_byte("HasRightHorn"));
+            let horn = ItemStack::from_name("minecraft:goat_horn", 1).unwrap();
+            assert_eq!(
+                level.count_item_entities(|e| e.stack.item_id == horn.item_id),
+                1
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a8_goat_long_jump() {
+    use zcraft::entity::{MemoryModuleType as Mem, MemoryValue};
+    let (mut level, _rx) = a4_scene().await;
+    let id = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:goat").unwrap(),
+            Vec3::new(8.5, 80., 8.5),
+        )
+        .unwrap();
+    assert!(matches!(
+        level.mob_brain_memory(id, Mem::LongJumpCooldownTicks),
+        Some(MemoryValue::Int(600..=1200))
+    ));
+    level.erase_mob_brain_memory(id, Mem::LongJumpCooldownTicks);
+    let mut jumped = false;
+    for _ in 0..90 {
+        level.tick().await;
+        jumped |= level.mob_brain_has_memory(id, Mem::LongJumpMidJump)
+            && level.entity_position(id).unwrap().y > 80.;
+        if jumped && !level.mob_brain_has_memory(id, Mem::LongJumpMidJump) {
+            break;
+        }
+    }
+    assert!(jumped);
+    assert!(matches!(
+        level.mob_brain_memory(id, Mem::LongJumpCooldownTicks),
+        Some(MemoryValue::Int(599..=1200))
+    ));
+}
+
+#[tokio::test]
+async fn a8_land_brain_growth_and_cooldown() {
+    use zcraft::nbt::NbtTag;
+    for name in ["minecraft:goat", "minecraft:armadillo"] {
+        let (mut level, _rx) = a4_scene().await;
+        let id = level
+            .spawn_mob(MobKind::by_name(name).unwrap(), Vec3::new(8.5, 80., 8.5))
+            .unwrap();
+        for age in [-2, 2] {
+            let mut tag = level.entity_to_nbt(id).unwrap();
+            tag.insert("Age", NbtTag::Int(age));
+            level.remove_entity(id);
+            assert!(level.spawn_entity_from_nbt(id, &tag));
+            level.tick().await;
+            let tag = level.entity_to_nbt(id).unwrap();
+            assert_eq!(tag.get_int("Age"), Some(age.signum()));
+            if name == "minecraft:goat" {
+                assert_eq!(tag.get_byte("HasLeftHorn"), Some(i8::from(age > 0)));
+            }
+            level.tick().await;
+            assert_eq!(level.mob_is_baby(id), Some(false));
+            let tag = level.entity_to_nbt(id).unwrap();
+            assert_eq!(tag.get_int("Age").unwrap_or(0), 0);
+            if name == "minecraft:goat" {
+                assert_eq!(tag.get_byte("HasLeftHorn"), Some(1));
+            }
+        }
+    }
+}

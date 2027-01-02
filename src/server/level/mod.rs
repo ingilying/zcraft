@@ -2039,6 +2039,19 @@ impl ServerLevel {
                 crate::protocol::entity_data::EntityDataValue::Boolean(t.digging > 0),
             ));
         }
+        if let Some(g) = self
+            .entities
+            .get_comp::<crate::entity::components::GoatState>(target_id)
+        {
+            use crate::protocol::entity_data::{DATA_POSE, EntityDataValue as Data};
+            let adult = self.mob_is_baby(target_id) == Some(false);
+            mob_metadata.extend([
+                (17, Data::Boolean(g.screaming)),
+                (18, Data::Boolean(adult && g.horns[0])),
+                (19, Data::Boolean(adult && g.horns[1])),
+                (DATA_POSE, Data::Pose(g.pose)),
+            ]);
+        }
         if let Some(s) = self
             .entities
             .get_comp::<crate::entity::components::ArmadilloState>(target_id)

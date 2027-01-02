@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False, frogs=False, hunters=False, fire=False, armadillo=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False, frogs=False, hunters=False, fire=False, armadillo=False, goat=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -24,6 +24,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
     console.command("fill 0 79 -16 47 79 31 dirt")
     if parrot:
         return parrot_scene(console)
+    if goat:
+        return goat_scene(console)
     if armadillo:
         return armadillo_scene(console)
     if fire:
@@ -584,6 +586,19 @@ def parrot_scene(console):
                    "variant": int(re.search(r"entity data: (\d+)", console.command(pet + "Variant")).group(1)),
                    "owner": "[I; 1, 2, 3, 4]" in console.command(pet + "Owner"),
                    "sitting": "entity data: 1b" in console.command(pet + "Sitting")})
+    return frames
+
+
+def goat_scene(console):
+    console.command('summon cow 15.5 80 8.5 {NoAI:1b}',
+                    'summon goat 8.5 80 8.5 {Brain:{memories:{"minecraft:ram_cooldown_ticks":{value:1},"minecraft:long_jump_cooling_down":{value:900}}}}')
+    frames = []
+    last = 0
+    for tick in (20, 100):
+        console.step(tick - last)
+        last = tick
+        out = console.command("data get entity @e[type=cow,limit=1] Health")
+        frames.append(dict(tick=tick, health=float(re.search(r"entity data: ([0-9.]+)f", out).group(1))))
     return frames
 
 
@@ -1437,4 +1452,5 @@ if __name__ == "__main__":
                 "--hunters" in sys.argv[2:],
                 "--fire" in sys.argv[2:],
                 "--armadillo" in sys.argv[2:],
+                "--goat" in sys.argv[2:],
             ), indent=2))

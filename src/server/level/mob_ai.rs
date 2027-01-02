@@ -5486,6 +5486,10 @@ impl ServerLevel {
                     age.panic_ticks = age.panic_ticks.saturating_sub(1);
                     age.love_ticks = age.love_ticks.saturating_sub(1);
                     if (goals_for_mob(core.mob_kind).contains(&MobGoal::Breed)
+                        || matches!(
+                            core.mob_kind,
+                            crate::entity::ai::ARMADILLO | crate::entity::ai::GOAT
+                        )
                         || core.mob_kind.is_sulfur_cube())
                         && !age.age_locked
                         && age.age_ticks != 0
@@ -10935,7 +10939,7 @@ impl ServerLevel {
                         let age_locked = aquatic.is_some_and(|f| f.age_locked);
                         if let Some(age) = age {
                             age.panic_ticks = age.panic_ticks.saturating_sub(1);
-                            if !age_locked && age.age_ticks != 0 {
+                            if !age_locked && !age.age_locked && age.age_ticks != 0 {
                                 age.age_ticks -= age.age_ticks.signum();
                                 if age.is_baby && age.age_ticks == 0 {
                                     grown_babies.push(mob_id);
