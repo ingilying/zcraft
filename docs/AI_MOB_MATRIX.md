@@ -97,9 +97,9 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 |---|---|---|---|---|
 | `armadillo` | [Armadillo](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/armadillo/Armadillo.java)★ | 通用 | 危险感知、蜷缩、解除与刷取 | [专服状态](../tests/phase6_smoke.rs#L19100)、[刷取与减伤](../tests/phase6_smoke.rs#L19033) |
 | `goat` | [Goat](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/goat/Goat.java)★ | 通用 | 冲撞准备、失去目标、撞角与长跳 | [专服伤害、失去目标与折角](../tests/phase6_smoke.rs#L19146)、[长跳](../tests/phase6_smoke.rs#L19235) |
-| `sniffer` | [Sniffer](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/sniffer/Sniffer.java)★ | 通用 | 嗅探选址、挖掘中断、已探索位置 | 待核 |
-| `allay` | [Allay](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/allay/Allay.java)★ | 通用 | 物品匹配、音符盒记忆、递送与跳舞 | 待核 |
-| `copper_golem` | [CopperGolem](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/golem/CopperGolem.java)★ | 通用 | 开箱、分类、目标箱消失与氧化 | 待核 |
+| `sniffer` | [Sniffer](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/sniffer/Sniffer.java)★ | 通用 | 嗅探选址、挖掘中断、已探索位置 | [嗅探挖掘](../tests/phase6_smoke.rs#L19296)、[专服配对](../tests/phase6_smoke.rs#L19659) |
+| `allay` | [Allay](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/allay/Allay.java)★ | 通用 | 物品匹配、音符盒记忆、递送与跳舞 | [收集递送](../tests/phase6_smoke.rs#L19369)、[跳舞复制](../tests/phase6_smoke.rs#L19437)、[专服递送](../tests/phase6_smoke.rs#L19659) |
+| `copper_golem` | [CopperGolem](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/golem/CopperGolem.java)★ | 通用 | 开箱、分类、目标箱消失与氧化 | [分拣](../tests/phase6_smoke.rs#L19532)、[消失与氧化](../tests/phase6_smoke.rs#L19586)、[专服运输](../tests/phase6_smoke.rs#L19659) |
 | `camel` | [Camel](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/camel/Camel.java)★ | 通用 | 坐起、冲刺冷却、双乘客控制 | 待核 |
 | `camel_husk` | [CamelHusk](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/camel/CamelHusk.java)★ | 通用 | 继承骆驼活动、骑手组合和卸载 | 待核 |
 | `happy_ghast` | [HappyGhast](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/happyghast/HappyGhast.java)★ | 通用 | 幼体 Brain 到成体目标切换、乘客与停留 | 待核 |
