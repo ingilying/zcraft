@@ -174,6 +174,73 @@ impl<'a> BrainTickContext<'a> {
         crate::entity::physics::body_fluid(bb, |p| self.cache.get_block(p)).water()
     }
 
+    fn face_and_follow_mate(&self, brain: &mut MobBrain, partner: EntityId) {
+        let follow = |brain: &mut MobBrain, id| {
+            brain.set_memory(
+                MemoryModuleType::LookTarget,
+                MemoryValue::LookTarget(BrainPositionTarget::Entity {
+                    id,
+                    track_eye: true,
+                }),
+            );
+            brain.set_memory(
+                MemoryModuleType::WalkTarget,
+                MemoryValue::WalkTarget(BrainWalkTarget {
+                    target: BrainPositionTarget::Entity {
+                        id,
+                        track_eye: false,
+                    },
+                    speed_modifier: 1.,
+                    close_enough_dist: 2,
+                }),
+            );
+        };
+        follow(brain, partner);
+        if let Some(mut other) = self.level.entities.get_comp_mut::<MobBrain>(partner) {
+            follow(&mut other, self.mob_id);
+        }
+    }
+
+    fn frog_partner(&self, brain: &MobBrain, existing: Option<EntityId>) -> Option<EntityId> {
+        use MemoryModuleType as Mem;
+        let ready = |id| {
+            self.level
+                .entities
+                .get_comp::<Ageable>(id)
+                .is_some_and(|a| a.love_ticks > 0 && a.age_ticks == 0 && !a.is_baby)
+        };
+        if !ready(self.mob_id)
+            || brain.has_memory_value(Mem::IsPanicking)
+            || brain.has_memory_value(Mem::IsPregnant)
+        {
+            return None;
+        }
+        let MemoryValue::EntityList(visible) =
+            brain.get_memory(Mem::NearestVisibleLivingEntities)?
+        else {
+            return None;
+        };
+        visible.iter().copied().find(|&id| {
+            existing.is_none_or(|p| p == id)
+                && self.is_entity_alive_in_dim(id)
+                && self.level.mob_kind(id) == Some(self.mob_kind)
+                && ready(id)
+                && self
+                    .level
+                    .entities
+                    .get_comp::<MobBrain>(id)
+                    .is_some_and(|other| {
+                        !other.has_memory_value(Mem::IsPanicking)
+                            && !other.has_memory_value(Mem::IsPregnant)
+                            && if existing.is_some() {
+                                other.get_memory(Mem::BreedTarget)
+                                    == Some(&MemoryValue::Entity(self.mob_id))
+                            } else {
+                                !other.has_memory_value(Mem::BreedTarget)
+                            }
+                    })
+        })
+    }
     fn is_entity_alive_in_dim(&self, id: EntityId) -> bool {
         let Some(ident) = self.level.entities.get_comp::<EntityIdentity>(id) else {
             return false;
@@ -952,35 +1019,9 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
             BehaviorKind::LongJumpMidJump { .. } => {
                 brain.has_memory_value(MemoryModuleType::LongJumpMidJump)
             }
-            BehaviorKind::FrogMakeLove => {
-                let in_love = self
-                    .level
-                    .entities
-                    .query_handle::<&Ageable>(self.mob_handle)
-                    .get()
-                    .is_ok_and(|a| a.love_ticks > 0 && !a.is_baby);
-                if !in_love || brain.has_memory_value(MemoryModuleType::IsPregnant) {
-                    return false;
-                }
-                let mob_pos = self.mob_pos();
-                self.level
-                    .entities
-                    .query::<(
-                        &EntityIdentity,
-                        &Transform,
-                        &MobCore,
-                        &Ageable,
-                        &LivingStats,
-                    )>()
-                    .iter()
-                    .any(|(ident, tf, core, age, living)| {
-                        ident.id != self.mob_id
-                            && ident.dimension == self.dim_id
-                            && !living.dead
-                            && core.mob_kind == self.mob_kind
-                            && age.love_ticks > 0
-                            && mob_pos.distance_squared(tf.position) <= 64.0
-                    })
+            BehaviorKind::FrogMakeLove { .. } => {
+                !brain.has_memory_value(MemoryModuleType::BreedTarget)
+                    && self.frog_partner(brain, None).is_some()
             }
             BehaviorKind::VillagerPanicTrigger => {
                 brain.has_memory_value(MemoryModuleType::HurtBy)
@@ -1026,9 +1067,12 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
             BehaviorKind::AnimalPanic { speed_multiplier } => {
                 brain.set_memory(MemoryModuleType::IsPanicking, MemoryValue::Bool(true));
                 brain.erase_memory(MemoryModuleType::WalkTarget);
-                if let Some(dest) =
-                    self.find_random_stroll_block(rng, false, self.mob_pos().block_pos(), 5)
-                {
+                if let Some(dest) = self.find_random_stroll_block(
+                    rng,
+                    self.mob_kind == crate::entity::ai::TADPOLE,
+                    self.mob_pos().block_pos(),
+                    5,
+                ) {
                     brain.set_memory(
                         MemoryModuleType::WalkTarget,
                         MemoryValue::WalkTarget(BrainWalkTarget {
@@ -1168,46 +1212,18 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     );
                 }
             }
-            BehaviorKind::FrogMakeLove => {
-                let mob_pos = self.mob_pos();
-                let partner = self
-                    .level
-                    .entities
-                    .query::<(
-                        &EntityIdentity,
-                        &Transform,
-                        &MobCore,
-                        &Ageable,
-                        &LivingStats,
-                    )>()
-                    .iter()
-                    .filter(|(ident, tf, core, age, living)| {
-                        ident.id != self.mob_id
-                            && ident.dimension == self.dim_id
-                            && !living.dead
-                            && core.mob_kind == self.mob_kind
-                            && age.love_ticks > 0
-                            && mob_pos.distance_squared(tf.position) <= 64.0
-                    })
-                    .min_by(|a, b| {
-                        mob_pos
-                            .distance_squared(a.1.position)
-                            .total_cmp(&mob_pos.distance_squared(b.1.position))
-                    })
-                    .map(|(ident, _, _, _, _)| ident.id);
+            BehaviorKind::FrogMakeLove { due } => {
+                let partner = self.frog_partner(brain, None);
                 if let Some(pid) = partner {
+                    *due = game_time + 60 + i64::from(rng.next_u32_bounded(50));
                     brain.set_memory(MemoryModuleType::BreedTarget, MemoryValue::Entity(pid));
-                    brain.set_memory(
-                        MemoryModuleType::WalkTarget,
-                        MemoryValue::WalkTarget(BrainWalkTarget {
-                            target: BrainPositionTarget::Entity {
-                                id: pid,
-                                track_eye: false,
-                            },
-                            speed_modifier: 1.0,
-                            close_enough_dist: 2,
-                        }),
-                    );
+                    if let Some(mut partner) = self.level.entities.get_comp_mut::<MobBrain>(pid) {
+                        partner.set_memory(
+                            MemoryModuleType::BreedTarget,
+                            MemoryValue::Entity(self.mob_id),
+                        );
+                    }
+                    self.face_and_follow_mate(brain, pid);
                 }
             }
             BehaviorKind::VillagerPanicTrigger => {
@@ -1294,10 +1310,14 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     && !self.is_in_water()
             }
             BehaviorKind::LongJumpToPreferredBlock { .. } => false,
-            BehaviorKind::FrogMakeLove => matches!(
-                brain.get_memory(MemoryModuleType::BreedTarget),
-                Some(MemoryValue::Entity(pid)) if self.is_entity_alive_in_dim(*pid)
-            ),
+            BehaviorKind::FrogMakeLove { due } => {
+                let Some(MemoryValue::Entity(pid)) =
+                    brain.get_memory(MemoryModuleType::BreedTarget)
+                else {
+                    return false;
+                };
+                _game_time <= *due && self.frog_partner(brain, Some(*pid)).is_some()
+            }
             BehaviorKind::VillagerPanicTrigger => {
                 brain.has_memory_value(MemoryModuleType::HurtBy)
                     || brain.has_memory_value(MemoryModuleType::NearestHostile)
@@ -1498,7 +1518,7 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
             BehaviorKind::Croak { croak_counter } => {
                 *croak_counter += 1;
             }
-            BehaviorKind::FrogMakeLove => {
+            BehaviorKind::FrogMakeLove { due } => {
                 if let Some(MemoryValue::Entity(pid)) =
                     brain.get_memory(MemoryModuleType::BreedTarget).cloned()
                     && let Some(ppos) = self
@@ -1506,11 +1526,20 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                         .entities
                         .get_comp::<Transform>(pid)
                         .map(|tf| tf.position)
-                    && self.mob_pos().distance_squared(ppos) <= 9.0
                 {
+                    self.face_and_follow_mate(brain, pid);
+                    if _game_time < *due || self.mob_pos().distance_squared(ppos) >= 9. {
+                        return;
+                    }
+                    self.level
+                        .spawn_experience_orbs(&self.dim_id, self.mob_pos(), 3);
                     // Paper Frog.spawnChildFromBreeding: marks this frog pregnant (no baby frog).
                     brain.set_memory(MemoryModuleType::IsPregnant, MemoryValue::Unit);
                     brain.erase_memory(MemoryModuleType::BreedTarget);
+                    if let Some(mut other) = self.level.entities.get_comp_mut::<MobBrain>(pid) {
+                        other.erase_memory(MemoryModuleType::BreedTarget);
+                        other.erase_memory(MemoryModuleType::WalkTarget);
+                    }
                     for id in [self.mob_id, pid] {
                         if let Some(age) = self.level.entities.query_one_mut::<&mut Ageable>(id) {
                             age.love_ticks = 0;
@@ -1589,7 +1618,18 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     1.0,
                 ));
             }
-            BehaviorKind::FrogMakeLove => {
+            BehaviorKind::FrogMakeLove { .. } => {
+                if let Some(MemoryValue::Entity(pid)) =
+                    brain.get_memory(MemoryModuleType::BreedTarget)
+                    && let Some(mut other) = self.level.entities.get_comp_mut::<MobBrain>(*pid)
+                    && other.get_memory(MemoryModuleType::BreedTarget)
+                        == Some(&MemoryValue::Entity(self.mob_id))
+                {
+                    other.erase_memory(MemoryModuleType::BreedTarget);
+                    other.erase_memory(MemoryModuleType::WalkTarget);
+                }
+                brain.erase_memory(MemoryModuleType::WalkTarget);
+                brain.erase_memory(MemoryModuleType::LookTarget);
                 brain.erase_memory(MemoryModuleType::BreedTarget);
             }
             _ => {}

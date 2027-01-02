@@ -587,6 +587,13 @@ fn step_mob_inner(
                 PostMoveMode::Fish
             }
         }
+        NavigationKind::Water if kind == crate::entity::ai::TADPOLE && fluid.water() => {
+            let scale = 0.01 * 0.98_f64.min(1. / intent.length_squared().sqrt());
+            vel.x += intent.x * scale;
+            vel.y += intent.y * scale;
+            vel.z += intent.z * scale;
+            PostMoveMode::Fish
+        }
         NavigationKind::Water if kind.is_abstract_fish() && fluid.water() => {
             // FishMoveControl applies lift directly. Only forward input goes
             // through LivingEntity.aiStep damping and moveRelative(0.01F).

@@ -238,8 +238,7 @@ fox	target	6	fishTargetGoal	Fox.setTargetGoals:375	TARGET	20	60	pass:NearestFoxF
 fox	target	4	fishTargetGoal	Fox.setTargetGoals:377	TARGET	20	60	pass:NearestFoxFish	test:a6_fox_hunting
 fox	target	6	landTargetGoal	Fox.setTargetGoals:378	TARGET	10	60	pass:NearestFoxLand	test:a6_fox_hunting
 fox	target	6	turtleEggTargetGoal	Fox.setTargetGoals:379	TARGET	10	60	pass:NearestBabyTurtle	test:a6_fox_turtle_and_leap
-frog	brain	-	-	Frog.makeBrain	-	-	-	pending	-
-frog	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
+frog	brain	-	-	Frog.makeBrain	-	-	-	pass:MobBrain	test:a7_frogs_match_dedicated_paper
 ghast	goal	5	RandomFloatAroundGoal	Ghast.registerGoals:58	MOVE	-	-	approx:RandomStroll	-
 ghast	goal	7	GhastLookGoal	Ghast.registerGoals:59	LOOK	-	-	pending	-
 ghast	goal	7	GhastShootFireballGoal	Ghast.registerGoals:60	-	-	-	approx:RangedBow	-
@@ -589,11 +588,10 @@ sulfur_cube	goal	1	CubeMobFloatGoal	AbstractCubeMob.registerGoals:62	MOVE|JUMP	-
 sulfur_cube	goal	4	CubeMobRandomDirectionGoal	AbstractCubeMob.registerGoals:63	LOOK	-	-	pass:CubeMobRandomDirection	test:a5_sulfur_cube_goals_and_mechanics
 sulfur_cube	goal	5	CubeMobKeepOnJumpingGoal	AbstractCubeMob.registerGoals:64	MOVE|JUMP	-	-	pass:CubeMobKeepOnJumping	test:a5_sulfur_cube_goals_and_mechanics
 sulfur_cube	custom	-	NearestPlayer	zcraft	TARGET	-	-	pass:NearestPlayer	test:a5_sulfur_cube_goals_and_mechanics
-tadpole	goal	0	PanicGoal	AbstractFish.registerGoals:94	MOVE	-	-	pending	-
-tadpole	goal	2	AvoidEntityGoal	AbstractFish.registerGoals:95	MOVE	-	-	pending	-
-tadpole	goal	4	FishSwimGoal	AbstractFish.registerGoals:96	MOVE	-	-	pending	-
-tadpole	brain	-	-	Tadpole.makeBrain	-	-	-	pending	-
-tadpole	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
+tadpole	goal	0	PanicGoal	AbstractFish.registerGoals:94	MOVE	-	-	pass:Panic	test:a7_tadpole_brain
+tadpole	goal	2	AvoidEntityGoal	AbstractFish.registerGoals:95	MOVE	-	-	pass:AvoidPlayer	test:a7_tadpole_brain
+tadpole	goal	4	FishSwimGoal	AbstractFish.registerGoals:96	MOVE	-	-	pass:FishSwim	test:a7_tadpole_brain
+tadpole	brain	-	-	Tadpole.makeBrain	-	-	-	pass:MobBrain	test:a7_tadpole_brain
 trader_llama	goal	1	PanicGoal	TraderLlama.registerGoals:65	MOVE	-	-	pass:TraderPanic	test:a6_equine_goals
 trader_llama	target	1	TraderLlamaDefendWanderingTraderGoal	TraderLlama.registerGoals:66	TARGET	-	60	pass:OwnerHurtBy	test:a6_fox_and_trader_defense
 trader_llama	target	2	NearestAttackableTargetGoal	TraderLlama.registerGoals:67	TARGET	10	60	pass:NearestZombieFamily	test:a6_equine_caravan_and_spit

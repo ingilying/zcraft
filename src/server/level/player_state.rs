@@ -2561,7 +2561,8 @@ impl ServerLevel {
             }
             let breed_goal = matches!(
                 mob_kind,
-                crate::entity::ai::TURTLE
+                crate::entity::ai::FROG
+                    | crate::entity::ai::TURTLE
                     | MobKind::Cow
                     | crate::entity::ai::MOOSHROOM
                     | crate::entity::ai::FOX

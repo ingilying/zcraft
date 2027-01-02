@@ -325,7 +325,7 @@ impl MobKind {
     }
 
     pub(crate) fn is_abstract_fish(self) -> bool {
-        self.is_pufferfish() || self.max_school_size().is_some()
+        self == TADPOLE || self.is_pufferfish() || self.max_school_size().is_some()
     }
 
     pub(crate) fn is_pufferfish(self) -> bool {
@@ -558,6 +558,7 @@ impl MobKind {
             SKELETON_HORSE | ZOMBIE_HORSE => 0.2,
             BEE | FOX => 0.3,
             STRIDER => 0.175,
+            TADPOLE => 1.,
             TURTLE => 0.25,
             DOLPHIN => 1.2,
             Self::Guardian => 0.5,
@@ -871,6 +872,7 @@ impl MobKind {
             ],
             LLAMA | TRADER_LLAMA => &["minecraft:hay_block"],
             ZOMBIE_HORSE => &["minecraft:red_mushroom"],
+            FROG => &["minecraft:slime_ball"],
             TURTLE => &["minecraft:seagrass"],
             FOX => &["minecraft:sweet_berries", "minecraft:glow_berries"],
             STRIDER => &["minecraft:warped_fungus"],
@@ -1612,6 +1614,8 @@ pub(crate) const ZOMBIE_HORSE: MobKind = generic_kind("minecraft:zombie_horse");
 pub(crate) const SKELETON_HORSE: MobKind = generic_kind("minecraft:skeleton_horse");
 pub(crate) const LLAMA: MobKind = generic_kind("minecraft:llama");
 pub(crate) const TRADER_LLAMA: MobKind = generic_kind("minecraft:trader_llama");
+pub(crate) const FROG: MobKind = generic_kind("minecraft:frog");
+pub(crate) const TADPOLE: MobKind = generic_kind("minecraft:tadpole");
 pub(crate) const TURTLE: MobKind = generic_kind("minecraft:turtle");
 pub(crate) const ELDER: MobKind = generic_kind("minecraft:elder_guardian");
 impl MobKind {
@@ -2257,7 +2261,12 @@ fn control_indices(mut flags: u8) -> impl Iterator<Item = usize> {
 /// Returns the ordered list of modular goals for a given `MobKind`.
 pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
     match kind {
-        MobKind::Giant => &[],
+        MobKind::Giant | FROG => &[],
+        TADPOLE => &[
+            MobGoal::Panic,
+            MobGoal::AvoidEntity(AvoidSpecies::Player),
+            MobGoal::FishSwim,
+        ],
         k if k.max_school_size().is_some() => &[
             MobGoal::Panic,
             MobGoal::AvoidEntity(AvoidSpecies::Player),
@@ -4665,6 +4674,16 @@ mod tests {
             if let Some((state, goal)) = cols[8].split_once(':') {
                 assert!(matches!(state, "approx" | "pass"), "{row}");
                 assert!(state != "pass" || cols[9].starts_with("test:"), "{row}");
+                if cols[1] == "brain" {
+                    let kind = MobKind::by_name(cols[0]).unwrap();
+                    assert_eq!(goal, "MobBrain", "{row}");
+                    assert!(
+                        crate::entity::mob_uses_brain(kind)
+                            && crate::entity::MobBrain::for_species(kind, false, None).is_some(),
+                        "{row}"
+                    );
+                    continue;
+                }
                 entry.insert(goal);
                 // Paper-derived and custom rows alike must claim the Rust flags of the goal.
                 let kind =

@@ -6454,7 +6454,7 @@ impl ServerLevel {
             let mut is_stroll_path = false;
             // Stage 3: goalSelector (unified per-species definitions; odd ticks run requiresUpdateEveryTick only).
             // Brain-driven mobs run in customServerAiStep after navigation.
-            if !brain_driven {
+            if !brain_driven || mob_kind == crate::entity::ai::TADPOLE {
                 let (can_swell, avoid_ocelot, avoid_cat) =
                     if mob_kind == crate::entity::MobKind::Creeper {
                         // SwellGoal checks sight in tick, after locking MOVE and capturing its target.
@@ -8826,6 +8826,7 @@ impl ServerLevel {
                     );
                     vel
                 } else if mob_kind.is_abstract_fish()
+                    && mob_kind != crate::entity::ai::TADPOLE
                     && in_water
                     && let Some(fish) = aquatic
                 {
@@ -10617,7 +10618,7 @@ impl ServerLevel {
         // Release the old entity's chunk slot before creating the replacement.
         if self.entities.despawn(id) {
             self.untrack_and_notify_removed(&dim, &[id]);
-            self.insert_mob(&dim, kind, pos, |builder| {
+            let frog = self.insert_mob(&dim, kind, pos, |builder| {
                 builder
                     .get_mut::<&mut MobCore>()
                     .unwrap()
@@ -10625,6 +10626,7 @@ impl ServerLevel {
                 builder.get_mut::<&mut AquaticMob>().unwrap().name = name;
                 builder.add(Velocity(motion));
             });
+            self.marine_sound(frog, "minecraft:entity.tadpole.grow_up");
         }
     }
 

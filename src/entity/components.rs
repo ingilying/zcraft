@@ -1530,7 +1530,7 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
             | MobKind::Piglin
     ) || matches!(
         kind.entity_type_name(),
-        "minecraft:axolotl" | "minecraft:turtle" | "minecraft:sulfur_cube"
+        "minecraft:frog" | "minecraft:axolotl" | "minecraft:turtle" | "minecraft:sulfur_cube"
     )
 }
 
@@ -1823,7 +1823,15 @@ pub fn build_mob_entity(
     }
     if let Some(brain) = {
         let mut rng = LegacyRandomSource::new(uuid.as_u128() as i64);
-        super::brain::MobBrain::for_species(mob_kind, false, Some(&mut rng))
+        super::brain::MobBrain::for_species(mob_kind, false, Some(&mut rng)).map(|mut brain| {
+            if mob_kind == super::ai::FROG {
+                brain.set_memory(
+                    super::MemoryModuleType::LongJumpCooldownTicks,
+                    super::MemoryValue::Int(100 + rng.next_u32_bounded(41) as i32),
+                );
+            }
+            brain
+        })
     } {
         builder.add(brain);
     }

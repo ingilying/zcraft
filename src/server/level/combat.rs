@@ -1241,6 +1241,16 @@ impl ServerLevel {
                         self.apply_effect(victim_id, "minecraft:regeneration", 200, 0);
                     }
                 }
+                if matches!(
+                    mob_kind,
+                    crate::entity::ai::FROG | crate::entity::ai::TADPOLE
+                ) && let Some(c) = self
+                    .entities
+                    .query_one_mut::<&mut MobCombatTarget>(victim_id)
+                {
+                    c.hurt_by_ticks = 100;
+                    c.hurt_by_target = attacker_id;
+                }
                 if TargetGoal::registrations(mob_kind)
                     .iter()
                     .any(|d| d.goal == TargetGoal::HurtBy)
