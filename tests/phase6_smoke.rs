@@ -19291,3 +19291,62 @@ async fn a8_land_brain_growth_and_cooldown() {
         }
     }
 }
+
+#[tokio::test]
+async fn a8_sniffer_dig() {
+    use zcraft::entity::{MemoryModuleType as Mem, MemoryValue};
+    for interrupt in [false, true] {
+        let (mut level, mut rx) = a4_scene().await;
+        let id = level
+            .spawn_mob(
+                MobKind::by_name("minecraft:sniffer").unwrap(),
+                Vec3::new(16.5, 80., 8.5),
+            )
+            .unwrap();
+        let mut searching = false;
+        for _ in 0..1200 {
+            level.tick().await;
+            drain(&mut rx);
+            searching |= level.mob_brain_has_memory(id, Mem::SnifferSniffingTarget);
+            if level.mob_brain_has_memory(id, Mem::SnifferDigging) {
+                break;
+            }
+        }
+        assert!(searching);
+        assert!(level.mob_brain_has_memory(id, Mem::SnifferDigging));
+        let drops = |level: &ServerLevel| {
+            level.count_item_entities(|e| {
+                ["minecraft:pitcher_pod", "minecraft:torchflower_seeds"]
+                    .iter()
+                    .any(|n| Some(e.stack.item_id) == GameRegistries::global().item_id(n))
+            })
+        };
+        for _ in 0..119 {
+            level.tick().await;
+            drain(&mut rx);
+        }
+        assert_eq!(drops(&level), 0);
+        if interrupt {
+            assert!(level.hurt(id, Some(1), DamageKind::Melee, 1.));
+        }
+        level.tick().await;
+        assert_eq!(drops(&level), usize::from(!interrupt));
+        for _ in 0..110 {
+            level.tick().await;
+            drain(&mut rx);
+        }
+        assert_eq!(
+            level.mob_brain_has_memory(id, Mem::SniffCooldown),
+            !interrupt
+        );
+        if !interrupt {
+            let tag = level.entity_to_nbt(id).unwrap();
+            level.remove_entity(id);
+            assert!(level.spawn_entity_from_nbt(id, &tag));
+            assert!(
+                matches!(level.mob_brain_memory(id,Mem::SnifferExploredPositions),Some(MemoryValue::GlobalPosList(l)) if l.len()==1)
+            );
+            assert!(level.mob_brain_has_memory(id, Mem::SniffCooldown));
+        }
+    }
+}

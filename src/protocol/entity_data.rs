@@ -79,6 +79,7 @@ pub enum EntityDataValue {
     },
     OptionalUnsignedInt(Option<i32>),
     FrogVariant(i32),
+    SnifferState(i32),
     ArmadilloState(i32),
     Pose(u8),
     HumanoidArm(u8),
@@ -135,6 +136,7 @@ impl EntityDataValue {
             Self::OptionalUnsignedInt(_) => 19,
             Self::Pose(_) => 20,
             Self::FrogVariant(_) => 27,
+            Self::SnifferState(_) => 35,
             Self::ArmadilloState(_) => 36,
             Self::HumanoidArm(_) => 42,
         }
@@ -144,7 +146,10 @@ impl EntityDataValue {
         w.write_varint(self.serializer_id());
         match self {
             Self::Byte(v) => w.write_u8(*v),
-            Self::VarInt(v) | Self::ArmadilloState(v) | Self::FrogVariant(v) => w.write_varint(*v),
+            Self::VarInt(v)
+            | Self::SnifferState(v)
+            | Self::ArmadilloState(v)
+            | Self::FrogVariant(v) => w.write_varint(*v),
             Self::Float(v) => w.write_f32(*v),
             Self::OptionalComponent(Some(text)) => {
                 w.write_bool(true);
@@ -228,6 +233,7 @@ impl EntityDataValue {
             }),
             20 => Self::Pose(r.read_varint()?.clamp(0, 255) as u8),
             27 => Self::FrogVariant(r.read_varint()?),
+            35 => Self::SnifferState(r.read_varint()?),
             36 => Self::ArmadilloState(r.read_varint()?),
             42 => Self::HumanoidArm(r.read_varint()?.clamp(0, 255) as u8),
             other => {

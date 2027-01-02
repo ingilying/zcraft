@@ -2039,6 +2039,16 @@ impl ServerLevel {
                 crate::protocol::entity_data::EntityDataValue::Boolean(t.digging > 0),
             ));
         }
+        if let Some(s) = self
+            .entities
+            .get_comp::<crate::entity::components::SnifferState>(target_id)
+        {
+            use crate::protocol::entity_data::EntityDataValue as Data;
+            mob_metadata.extend([
+                (17, Data::SnifferState(s.phase as i32)),
+                (18, Data::VarInt(s.drop_tick)),
+            ]);
+        }
         if let Some(g) = self
             .entities
             .get_comp::<crate::entity::components::GoatState>(target_id)

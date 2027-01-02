@@ -2611,6 +2611,7 @@ impl ServerLevel {
             let breed_goal = matches!(
                 mob_kind,
                 crate::entity::ai::AXOLOTL
+                    | crate::entity::ai::SNIFFER
                     | crate::entity::ai::GOAT
                     | crate::entity::ai::ARMADILLO
                     | crate::entity::ai::FROG

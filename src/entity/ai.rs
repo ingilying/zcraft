@@ -878,6 +878,7 @@ impl MobKind {
             ],
             LLAMA | TRADER_LLAMA => &["minecraft:hay_block"],
             ZOMBIE_HORSE => &["minecraft:red_mushroom"],
+            SNIFFER => &["minecraft:torchflower_seeds"],
             ARMADILLO => &["minecraft:spider_eye"],
             FROG => &["minecraft:slime_ball"],
             TURTLE => &["minecraft:seagrass"],
@@ -1620,6 +1621,7 @@ pub(crate) const fn default_target_goal_priority(goal: TargetGoal) -> u8 {
 pub(crate) const PARROT: MobKind = generic_kind("minecraft:parrot");
 pub(crate) const OCELOT: MobKind = generic_kind("minecraft:ocelot");
 pub(crate) const MOOSHROOM: MobKind = generic_kind("minecraft:mooshroom");
+pub(crate) const SNIFFER: MobKind = generic_kind("minecraft:sniffer");
 pub(crate) const GOAT: MobKind = generic_kind("minecraft:goat");
 pub(crate) const ARMADILLO: MobKind = generic_kind("minecraft:armadillo");
 pub(crate) const CAVE_SPIDER: MobKind = generic_kind("minecraft:cave_spider");
@@ -2289,7 +2291,14 @@ fn control_indices(mut flags: u8) -> impl Iterator<Item = usize> {
 /// Returns the ordered list of modular goals for a given `MobKind`.
 pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
     match kind {
-        MobKind::Giant | GOAT | ARMADILLO | FROG | AXOLOTL | NAUTILUS | ZOMBIE_NAUTILUS => &[],
+        MobKind::Giant
+        | SNIFFER
+        | GOAT
+        | ARMADILLO
+        | FROG
+        | AXOLOTL
+        | NAUTILUS
+        | ZOMBIE_NAUTILUS => &[],
         TADPOLE => &[
             MobGoal::Panic,
             MobGoal::AvoidEntity(AvoidSpecies::Player),

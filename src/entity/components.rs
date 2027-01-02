@@ -528,6 +528,26 @@ pub(crate) struct RamCandidate {
     pub elapsed: u16,
 }
 
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+#[repr(i32)]
+pub(crate) enum SnifferPhase {
+    #[default]
+    Idle,
+    Happy,
+    Scenting,
+    Sniffing,
+    Searching,
+    Digging,
+    Rising,
+}
+#[derive(Debug, Copy, Clone, Default)]
+pub(crate) struct SnifferState {
+    pub phase: SnifferPhase,
+    pub elapsed: u16,
+    pub duration: u16,
+    pub drop_tick: i32,
+}
+
 /// Armadillo.state from Paper NBT. Only idle armadillos repel spiders.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ArmadilloState {
@@ -1521,6 +1541,7 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
         kind,
         MobKind::Pig
             | MobKind::Cow
+            | super::ai::SNIFFER
             | super::ai::GOAT
             | super::ai::ARMADILLO
             | super::ai::MOOSHROOM
@@ -1577,6 +1598,7 @@ pub const fn mob_has_leashable(kind: MobKind) -> bool {
         kind,
         MobKind::Pig
             | MobKind::Cow
+            | super::ai::SNIFFER
             | super::ai::GOAT
             | super::ai::ARMADILLO
             | super::ai::MOOSHROOM
@@ -1835,6 +1857,9 @@ pub fn build_mob_entity(
         }
         super::ai::SILVERFISH => {
             builder.add(SilverfishState::default());
+        }
+        super::ai::SNIFFER => {
+            builder.add(SnifferState::default());
         }
         super::ai::GOAT => {
             builder.add(GoatState {

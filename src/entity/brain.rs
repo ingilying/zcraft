@@ -2400,6 +2400,7 @@ impl MobBrain {
             }
             super::ai::FROG
             | super::ai::TADPOLE
+            | super::ai::SNIFFER
             | super::ai::GOAT
             | super::ai::ARMADILLO
             | super::ai::AXOLOTL
@@ -2410,8 +2411,9 @@ impl MobBrain {
                 let shell = kind.is_nautilus();
                 let mut brain = Self::default();
                 let goat = kind == super::ai::GOAT;
-                let land = goat || kind == super::ai::ARMADILLO;
-                let sensors: &[_] = if goat {
+                let sniffer = kind == super::ai::SNIFFER;
+                let land = goat || sniffer || kind == super::ai::ARMADILLO;
+                let sensors: &[_] = if goat || sniffer {
                     &[
                         SensorType::NearestLivingEntities,
                         SensorType::NearestAdult,
@@ -2562,6 +2564,35 @@ impl MobBrain {
                         ]);
                     }
                     brain.register_activity(Activity::Fight, fight, vec![Mem::AttackTarget]);
+                } else if sniffer {
+                    use MemoryModuleType as Mem;
+                    use MemoryStatus::{ValueAbsent, ValuePresent};
+                    for m in [
+                        Mem::SnifferExploredPositions,
+                        Mem::SniffCooldown,
+                        Mem::SnifferHappy,
+                        Mem::BreedTarget,
+                    ] {
+                        brain.register_memory(m);
+                    }
+                    brain.register_activity(
+                        Activity::Dig,
+                        vec![
+                            (Mem::SnifferDigging, ValuePresent),
+                            (Mem::WalkTarget, ValueAbsent),
+                            (Mem::IsPanicking, ValueAbsent),
+                        ],
+                        vec![],
+                    );
+                    brain.register_activity(
+                        Activity::Sniff,
+                        vec![
+                            (Mem::SnifferSniffingTarget, ValuePresent),
+                            (Mem::WalkTarget, ValuePresent),
+                            (Mem::IsPanicking, ValueAbsent),
+                        ],
+                        vec![],
+                    );
                 } else if goat {
                     use MemoryModuleType as Mem;
                     use MemoryStatus::{ValueAbsent, ValuePresent};
@@ -3291,6 +3322,7 @@ pub fn mob_uses_brain(kind: MobKind) -> bool {
         MobKind::Villager
             | super::ai::FROG
             | super::ai::TADPOLE
+            | super::ai::SNIFFER
             | super::ai::GOAT
             | super::ai::ARMADILLO
             | super::ai::AXOLOTL

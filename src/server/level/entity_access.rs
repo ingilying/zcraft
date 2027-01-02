@@ -1154,7 +1154,9 @@ impl ServerLevel {
             )>(id)
         {
             if age.is_baby != is_baby {
-                age.age_ticks = if is_baby && !core.mob_kind.uses_zombie_baby_nbt() {
+                age.age_ticks = if is_baby && core.mob_kind == crate::entity::ai::SNIFFER {
+                    -48000
+                } else if is_baby && !core.mob_kind.uses_zombie_baby_nbt() {
                     -24_000
                 } else {
                     0

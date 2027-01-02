@@ -536,8 +536,7 @@ slime	target	3	NearestAttackableTargetGoal	Slime.addTargetingGoals:45	TARGET	10	
 slime	goal	1	CubeMobFloatGoal	AbstractCubeMob.registerGoals:62	MOVE|JUMP	-	-	pass:CubeMobFloat	test:a5_slime_cube_goals_targeting_and_sizes
 slime	goal	4	CubeMobRandomDirectionGoal	AbstractCubeMob.registerGoals:63	LOOK	-	-	pass:CubeMobRandomDirection	test:a5_slime_cube_goals_targeting_and_sizes
 slime	goal	5	CubeMobKeepOnJumpingGoal	AbstractCubeMob.registerGoals:64	MOVE|JUMP	-	-	pass:CubeMobKeepOnJumping	test:a5_slime_cube_goals_targeting_and_sizes
-sniffer	brain	-	-	Sniffer.makeBrain	-	-	-	pending	-
-sniffer	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
+sniffer	brain	-	-	Sniffer.makeBrain	-	-	-	pass:MobBrain	test:a8_sniffer_dig
 snow_golem	goal	1	RangedAttackGoal	SnowGolem.registerGoals:56	MOVE|LOOK	-	-	pending	-
 snow_golem	goal	2	WaterAvoidingRandomStrollGoal	SnowGolem.registerGoals:57	MOVE	-	-	approx:RandomStroll	-
 snow_golem	goal	3	LookAtPlayerGoal	SnowGolem.registerGoals:58	LOOK	-	-	pending	-

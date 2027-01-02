@@ -3,6 +3,7 @@
 
 mod armadillo;
 mod goat;
+mod sniffer;
 use uuid::Uuid;
 
 use crate::core::{BlockPos, GameRegistries, TagRegistry, Vec3};
@@ -914,6 +915,9 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     {
                         "minecraft:armadillo_food"
                     }
+                    SensorType::FoodTemptations if self.mob_kind == crate::entity::ai::SNIFFER => {
+                        "minecraft:sniffer_food"
+                    }
                     SensorType::FoodTemptations if self.mob_kind == crate::entity::ai::GOAT => {
                         "minecraft:goat_food"
                     }
@@ -1807,6 +1811,13 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     // Frogs lay spawn later. Other parents produce a baby now.
                     if self.mob_kind == crate::entity::ai::FROG {
                         brain.set_memory(MemoryModuleType::IsPregnant, MemoryValue::Unit);
+                    } else if self.mob_kind == crate::entity::ai::SNIFFER {
+                        if let Some(egg) =
+                            crate::entity::ItemStack::from_name("minecraft:sniffer_egg", 1)
+                        {
+                            self.level
+                                .spawn_item_entity_in(&self.dim_id, egg, self.mob_pos(), 10);
+                        }
                     } else if let Some(baby) =
                         self.level
                             .spawn_baby_mob(&self.dim_id, self.mob_kind, self.mob_pos())
@@ -2308,7 +2319,9 @@ impl ServerLevel {
             };
             brain.tick_with(game_time, rng, &mut ctx);
 
-            if mob_kind == crate::entity::ai::GOAT {
+            if mob_kind == crate::entity::ai::SNIFFER {
+                ctx.update_sniffer(&mut brain, rng);
+            } else if mob_kind == crate::entity::ai::GOAT {
                 ctx.update_goat(&mut brain, rng);
             } else if mob_kind == crate::entity::ai::ARMADILLO {
                 ctx.update_armadillo(&mut brain, rng);

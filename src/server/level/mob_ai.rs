@@ -5488,7 +5488,9 @@ impl ServerLevel {
                     if (goals_for_mob(core.mob_kind).contains(&MobGoal::Breed)
                         || matches!(
                             core.mob_kind,
-                            crate::entity::ai::ARMADILLO | crate::entity::ai::GOAT
+                            crate::entity::ai::SNIFFER
+                                | crate::entity::ai::ARMADILLO
+                                | crate::entity::ai::GOAT
                         )
                         || core.mob_kind.is_sulfur_cube())
                         && !age.age_locked

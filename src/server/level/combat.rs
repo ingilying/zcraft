@@ -1140,6 +1140,17 @@ impl ServerLevel {
             }
         }
 
+        if !died
+            && self.mob_kind(victim_id) == Some(crate::entity::ai::SNIFFER)
+            && let Some(mut brain) = self
+                .entities
+                .get_comp_mut::<crate::entity::MobBrain>(victim_id)
+        {
+            brain.set_memory(
+                crate::entity::MemoryModuleType::IsPanicking,
+                crate::entity::MemoryValue::Bool(true),
+            );
+        }
         if !died && self.mob_kind(victim_id) == Some(crate::entity::ai::ARMADILLO) {
             let living = attacker_id.is_some_and(|a| self.entities.living(a).is_some());
             let environmental = crate::world::TagRegistry::global()
@@ -1271,6 +1282,8 @@ impl ServerLevel {
                 if matches!(
                     mob_kind,
                     crate::entity::ai::FROG
+                        | crate::entity::ai::GOAT
+                        | crate::entity::ai::SNIFFER
                         | crate::entity::ai::ARMADILLO
                         | crate::entity::ai::TADPOLE
                         | crate::entity::ai::AXOLOTL
