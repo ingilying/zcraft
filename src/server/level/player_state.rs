@@ -329,6 +329,17 @@ impl ServerLevel {
                 .entities
                 .get_comp::<crate::entity::MobMount>(id)
                 .is_some_and(|m| m.passenger_id == Some(entity_id))
+            && let Some(mut g) = self
+                .entities
+                .get_comp_mut::<crate::entity::components::HappyGhastState>(id)
+        {
+            g.input = flags;
+        }
+        if let Some(id) = vehicle_id
+            && self
+                .entities
+                .get_comp::<crate::entity::MobMount>(id)
+                .is_some_and(|m| m.passenger_id == Some(entity_id))
             && let Some(mut c) = self
                 .entities
                 .get_comp_mut::<crate::entity::components::CamelState>(id)
@@ -1849,6 +1860,11 @@ impl ServerLevel {
             .mob_kind(target_id)
             .is_some_and(crate::entity::components::mob_has_tameable)
             && self.interact_pet(entity_id, target_id, hand, held_info)
+        {
+            return;
+        }
+        if self.mob_kind(target_id) == Some(crate::entity::ai::HAPPY_GHAST)
+            && self.interact_happy_ghast(entity_id, target_id, hand, held_info)
         {
             return;
         }

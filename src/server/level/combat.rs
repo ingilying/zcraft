@@ -1306,6 +1306,7 @@ impl ServerLevel {
                         | crate::entity::ai::COPPER_GOLEM
                         | crate::entity::ai::CAMEL
                         | crate::entity::ai::CAMEL_HUSK
+                        | crate::entity::ai::HAPPY_GHAST
                         | crate::entity::ai::ALLAY
                         | crate::entity::ai::SNIFFER
                         | crate::entity::ai::ARMADILLO

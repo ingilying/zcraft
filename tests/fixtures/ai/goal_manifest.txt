@@ -245,10 +245,10 @@ guardian	goal	8	LookAtPlayerGoal	Guardian.registerGoals:79	LOOK	-	-	pass:LookAtP
 guardian	goal	8	LookAtPlayerGoal#2	Guardian.registerGoals:80	LOOK	-	-	pass:LookAtGuardian	test:a7_guardian_idle
 guardian	goal	9	RandomLookAroundGoal	Guardian.registerGoals:81	MOVE|LOOK	-	-	pass:RandomLookAround	test:a7_guardian_idle
 guardian	target	1	NearestAttackableTargetGoal	Guardian.registerGoals:84	TARGET	10	60	pass:NearestGuardianPrey	test:a7_guardian_beam
-happy_ghast	goal	3	HappyGhastFloatGoal	HappyGhast.registerGoals:103	JUMP	-	-	pending	-
-happy_ghast	goal	4	ForNonPathfinders	HappyGhast.registerGoals:104	MOVE|LOOK	-	-	pending	-
-happy_ghast	goal	5	RandomFloatAroundGoal	HappyGhast.registerGoals:117	MOVE	-	-	approx:RandomStroll	-
-happy_ghast	brain	-	-	HappyGhast.makeBrain	-	-	-	pending	-
+happy_ghast	goal	3	HappyGhastFloatGoal	HappyGhast.registerGoals:103	JUMP	-	-	pass:Float	test:a8_happy_ghast_growth_and_adult_goals
+happy_ghast	goal	4	ForNonPathfinders	HappyGhast.registerGoals:104	MOVE|LOOK	-	-	pass:TemptFood	test:a8_happy_ghast_growth_and_adult_goals
+happy_ghast	goal	5	RandomFloatAroundGoal	HappyGhast.registerGoals:117	MOVE	-	-	pass:GhastFloat	test:a8_happy_ghast_growth_and_adult_goals
+happy_ghast	brain	-	-	HappyGhast.makeBrain	-	-	-	pass:MobBrain	test:a8_happy_ghast_growth_and_adult_goals
 hoglin	brain	-	-	Hoglin.makeBrain	-	-	-	pending	-
 hoglin	custom	-	MeleeChase	zcraft	MOVE|LOOK	-	-	approx:MeleeChase	-
 hoglin	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-

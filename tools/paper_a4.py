@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False, frogs=False, hunters=False, fire=False, armadillo=False, goat=False, helpers=False, camels=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False, frogs=False, hunters=False, fire=False, armadillo=False, goat=False, helpers=False, camels=False, happy_ghast=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -28,6 +28,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
         return helper_scene(console)
     if camels:
         return camel_scene(console)
+    if happy_ghast:
+        return happy_ghast_scene(console)
     if goat:
         return goat_scene(console)
     if armadillo:
@@ -661,6 +663,32 @@ def camel_scene(console):
             wet_sitting=pose_tick("wet") < 0,
             husk_sitting=pose_tick("husk_sit") < 0,
             camels=count("minecraft:camel"),
+        ))
+    return frames
+
+
+def happy_ghast_scene(console):
+    console.command(
+        'summon happy_ghast 8.5 85 8.5 {Tags:["grow"],Age:-2}',
+        'summon happy_ghast 20.5 85 8.5 {Tags:["still"],still_timeout:10}',
+        'summon happy_ghast 32.5 192 8.5 {Tags:["heal"],Health:18.0f,still_timeout:100}',
+    )
+    def get_num(tag, field):
+        out = console.command(f"data get entity @e[tag={tag},limit=1] {field}")
+        m = re.search(r"entity data: (-?\d+(?:\.\d+)?)", out)
+        if not m:
+            raise RuntimeError(out)
+        return float(m.group(1))
+    frames = []
+    last = 0
+    for tick in (1, 2, 25, 45, 65, 75):
+        console.step(tick - last)
+        last = tick
+        frames.append(dict(
+            tick=tick,
+            grow_baby=get_num("grow", "Age") < 0,
+            still_timeout=int(get_num("still", "still_timeout")),
+            heal_hp=int(round(get_num("heal", "Health"))),
         ))
     return frames
 
@@ -1531,4 +1559,5 @@ if __name__ == "__main__":
                 "--goat" in sys.argv[2:],
                 "--helpers" in sys.argv[2:],
                 "--camels" in sys.argv[2:],
+                "--happy-ghast" in sys.argv[2:],
             ), indent=2))

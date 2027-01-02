@@ -6,6 +6,7 @@ mod armadillo;
 mod camel;
 mod copper;
 mod goat;
+mod happy_ghast;
 mod sniffer;
 use uuid::Uuid;
 
@@ -935,6 +936,11 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                         if self.mob_kind == crate::entity::ai::CAMEL_HUSK =>
                     {
                         "minecraft:camel_husk_food"
+                    }
+                    SensorType::FoodTemptations
+                        if self.mob_kind == crate::entity::ai::HAPPY_GHAST =>
+                    {
+                        "minecraft:happy_ghast_food"
                     }
                     SensorType::FoodTemptations => "minecraft:axolotl_food",
                     SensorType::NautilusTemptations => "minecraft:nautilus_food",
@@ -2349,6 +2355,8 @@ impl ServerLevel {
 
             if mob_kind == crate::entity::ai::COPPER_GOLEM {
                 ctx.update_copper(&mut brain, rng);
+            } else if mob_kind == crate::entity::ai::HAPPY_GHAST {
+                ctx.update_happy_ghast(&mut brain);
             } else if mob_kind.is_camel() {
                 ctx.update_camel(&mut brain, rng);
             } else if mob_kind == crate::entity::ai::ALLAY {

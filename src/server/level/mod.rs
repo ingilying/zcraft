@@ -2059,6 +2059,19 @@ impl ServerLevel {
                 (17, Data::Boolean(a.cooldown == 0)),
             ]);
         }
+        if let Some(g) = self
+            .entities
+            .get_comp::<crate::entity::components::HappyGhastState>(target_id)
+        {
+            use crate::protocol::entity_data::EntityDataValue as Data;
+            if let Some(stack) = &g.harness {
+                equipment.push((6, stack.clone()));
+            }
+            mob_metadata.extend([
+                (18, Data::Boolean(g.leash_holder_time > 0)),
+                (19, Data::Boolean(g.still_timeout > 0)),
+            ]);
+        }
         if let Some(c) = self
             .entities
             .get_comp::<crate::entity::components::CamelState>(target_id)

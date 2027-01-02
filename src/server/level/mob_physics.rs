@@ -570,6 +570,12 @@ fn step_mob_inner(
                 PostMoveMode::Land { friction }
             }
         }
+        NavigationKind::Air if kind == crate::entity::ai::HAPPY_GHAST => {
+            vel.x += intent.x;
+            vel.y += intent.y;
+            vel.z += intent.z;
+            PostMoveMode::FluidOrAir { drag: 0.91 }
+        }
         NavigationKind::Air if kind == crate::entity::MobKind::Ghast => {
             PostMoveMode::FluidOrAir { drag: 0.91 }
         }

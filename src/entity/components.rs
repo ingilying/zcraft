@@ -609,6 +609,28 @@ impl CamelState {
         self.initial_stand = game_time < 53;
     }
 }
+/// Layer 4 HappyGhast state (harness, still_timeout, home restriction, flight destination, input).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HappyGhastState {
+    pub harness: Option<ItemStack>,
+    pub still_timeout: i32,
+    pub tick_count: u32,
+    pub leash_holder_time: u8,
+    pub home: Option<(BlockPos, i32)>,
+    pub destination: Option<Vec3>,
+    pub input: u8,
+    pub was_baby: bool,
+    pub synced_still: bool,
+    pub synced_leash_holder: bool,
+}
+impl HappyGhastState {
+    pub fn is_on_still_timeout(&self) -> bool {
+        self.still_timeout > 0
+    }
+    pub fn has_harness(&self) -> bool {
+        self.harness.as_ref().is_some_and(|s| !s.is_empty())
+    }
+}
 /// Armadillo.state from Paper NBT. Only idle armadillos repel spiders.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ArmadilloState {
@@ -1678,6 +1700,7 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
             | super::ai::TRADER_LLAMA
             | super::ai::CAMEL
             | super::ai::CAMEL_HUSK
+            | super::ai::HAPPY_GHAST
             | super::ai::SQUID
             | MobKind::GlowSquid
             | super::ai::DOLPHIN
@@ -1737,6 +1760,7 @@ pub const fn mob_has_leashable(kind: MobKind) -> bool {
             | super::ai::TRADER_LLAMA
             | super::ai::CAMEL
             | super::ai::CAMEL_HUSK
+            | super::ai::HAPPY_GHAST
             | super::ai::BEE
             | MobKind::IronGolem
     )
@@ -1998,6 +2022,9 @@ pub fn build_mob_entity(
                 initial_stand: true,
                 ..Default::default()
             });
+        }
+        super::ai::HAPPY_GHAST => {
+            builder.add(HappyGhastState::default());
         }
         super::ai::ALLAY => {
             builder.add(AllayState {

@@ -1,0 +1,38 @@
+[
+  {
+    "tick": 1,
+    "grow_baby": true,
+    "still_timeout": 10,
+    "heal_hp": 18
+  },
+  {
+    "tick": 2,
+    "grow_baby": false,
+    "still_timeout": 10,
+    "heal_hp": 18
+  },
+  {
+    "tick": 25,
+    "grow_baby": false,
+    "still_timeout": 10,
+    "heal_hp": 19
+  },
+  {
+    "tick": 45,
+    "grow_baby": false,
+    "still_timeout": 10,
+    "heal_hp": 20
+  },
+  {
+    "tick": 65,
+    "grow_baby": false,
+    "still_timeout": 5,
+    "heal_hp": 20
+  },
+  {
+    "tick": 75,
+    "grow_baby": false,
+    "still_timeout": 0,
+    "heal_hp": 20
+  }
+]

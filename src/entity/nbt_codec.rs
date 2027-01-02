@@ -163,6 +163,16 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
     if let Some(c) = entity.get::<&super::components::CamelState>() {
         tag.insert("LastPoseTick", NbtTag::Long(c.last_pose_tick));
     }
+    if let Some(g) = entity.get::<&super::components::HappyGhastState>() {
+        tag.insert("still_timeout", NbtTag::Int(g.still_timeout));
+        if let Some(harness) = &g.harness
+            && !harness.is_empty()
+        {
+            let mut equipment = tag.get_compound("equipment").cloned().unwrap_or_default();
+            equipment.insert("body", NbtTag::Compound(harness.to_nbt()));
+            tag.insert("equipment", NbtTag::Compound(equipment));
+        }
+    }
     if let Some(a) = entity.get::<&super::components::AllayState>() {
         tag.insert("DuplicationCooldown", NbtTag::Long(a.cooldown));
         tag.insert(
@@ -591,6 +601,37 @@ pub fn entity_from_nbt_at(
             .filter(|v| v.get_string("id") == Some("minecraft:saddle"))
             .and_then(ItemStack::from_nbt)
             .filter(|i| !i.is_empty());
+    }
+    if let Some(g) = out.get_mut::<&mut super::components::HappyGhastState>() {
+        g.still_timeout = tag.get_int("still_timeout").unwrap_or(0).max(0);
+        g.synced_still = g.still_timeout > 0;
+        g.harness = tag
+            .get_compound("equipment")
+            .and_then(|e| e.get_compound("body"))
+            .and_then(ItemStack::from_nbt)
+            .filter(|i| {
+                !i.is_empty()
+                    && crate::core::GameRegistries::global()
+                        .items
+                        .get_key_by_id(i.item_id)
+                        .is_some_and(|n| {
+                            crate::core::TagRegistry::global()
+                                .has_item_tag("minecraft:harnesses", &n.to_string())
+                        })
+            });
+    }
+    if mob_kind == super::ai::HAPPY_GHAST {
+        let is_baby = out.get::<&super::Ageable>().is_some_and(|a| a.is_baby);
+        if let Some(g) = out.get_mut::<&mut super::components::HappyGhastState>() {
+            g.was_baby = is_baby;
+            if is_baby {
+                g.still_timeout = 0;
+                g.synced_still = false;
+            }
+        }
+        if is_baby && let Some(nav) = out.get_mut::<&mut super::MobNavigation>() {
+            nav.removed_goal_slots = u32::MAX;
+        }
     }
     if mob_kind == super::ai::CAMEL_HUSK
         && let Some(age) = out.get_mut::<&mut super::Ageable>()

@@ -575,6 +575,7 @@ impl MobKind {
             DONKEY | MULE | LLAMA | TRADER_LLAMA => 0.175,
             COPPER_GOLEM | GOAT | SKELETON_HORSE | ZOMBIE_HORSE => 0.2,
             CAMEL | CAMEL_HUSK => 0.09,
+            HAPPY_GHAST => 0.05,
             BEE | FOX => 0.3,
             STRIDER => 0.175,
             TADPOLE => 1.,
@@ -896,6 +897,7 @@ impl MobKind {
             ZOMBIE_HORSE => &["minecraft:red_mushroom"],
             CAMEL => &["minecraft:cactus"],
             CAMEL_HUSK => &["minecraft:rabbit_foot"],
+            HAPPY_GHAST => &["minecraft:snowball"],
             SNIFFER => &["minecraft:torchflower_seeds"],
             ARMADILLO => &["minecraft:spider_eye"],
             FROG => &["minecraft:slime_ball"],
@@ -1523,7 +1525,6 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
             | "minecraft:cow"
             | "minecraft:creeper"
             | "minecraft:ghast"
-            | "minecraft:happy_ghast"
             | "minecraft:mooshroom"
             | "minecraft:parched"
             | "minecraft:polar_bear"
@@ -1612,6 +1613,8 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
         // Illusioner.registerGoals:70 at 6.
         ("minecraft:illusioner", MobGoal::RangedBow) => 6,
 
+        ("minecraft:happy_ghast", MobGoal::Float) => 3,
+        ("minecraft:happy_ghast", MobGoal::TemptFood) => 4,
         // Pig.registerGoals:83 BreedGoal at 3 (TemptGoal rows sit at 4).
         ("minecraft:pig", MobGoal::Breed) => 3,
         ("minecraft:pig", MobGoal::TemptFood | MobGoal::TemptStick) => 4,
@@ -2051,7 +2054,7 @@ impl TargetGoal {
             FOX => &FOX_TABLE,
             MobKind::Guardian | ELDER => &GUARDIANS,
             DOLPHIN => &DOLPHIN_TABLE,
-            SQUID | MobKind::GlowSquid | ZOMBIE_NAUTILUS | CAMEL | CAMEL_HUSK => &[],
+            SQUID | MobKind::GlowSquid | ZOMBIE_NAUTILUS | CAMEL | CAMEL_HUSK | HAPPY_GHAST => &[],
             BEE => &BEE_TABLE,
             POLAR_BEAR => &POLAR_BEAR_TABLE,
             RABBIT => &RABBIT_TABLE,
@@ -2326,6 +2329,7 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
         | AXOLOTL
         | NAUTILUS
         | ZOMBIE_NAUTILUS => &[],
+        HAPPY_GHAST => &[MobGoal::Float, MobGoal::TemptFood, MobGoal::GhastFloat],
         TADPOLE => &[
             MobGoal::Panic,
             MobGoal::AvoidEntity(AvoidSpecies::Player),

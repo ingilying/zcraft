@@ -2403,6 +2403,7 @@ impl MobBrain {
             | super::ai::COPPER_GOLEM
             | super::ai::CAMEL
             | super::ai::CAMEL_HUSK
+            | super::ai::HAPPY_GHAST
             | super::ai::ALLAY
             | super::ai::SNIFFER
             | super::ai::GOAT
@@ -2417,7 +2418,8 @@ impl MobBrain {
                 let goat = kind == super::ai::GOAT;
                 let sniffer = kind == super::ai::SNIFFER;
                 let camel = kind.is_camel();
-                let land = goat || sniffer || camel || kind == super::ai::ARMADILLO;
+                let happy_ghast = kind == super::ai::HAPPY_GHAST;
+                let land = goat || sniffer || camel || happy_ghast || kind == super::ai::ARMADILLO;
                 let allay = kind == super::ai::ALLAY;
                 let copper = kind == super::ai::COPPER_GOLEM;
                 let sensors: &[_] = if copper {
@@ -2427,6 +2429,14 @@ impl MobBrain {
                         SensorType::NearestLivingEntities,
                         SensorType::NearestItems,
                         SensorType::HurtBy,
+                    ]
+                } else if happy_ghast {
+                    &[
+                        SensorType::NearestLivingEntities,
+                        SensorType::HurtBy,
+                        SensorType::FoodTemptations,
+                        SensorType::NearestAdult,
+                        SensorType::NearestPlayers,
                     ]
                 } else if goat || sniffer || camel {
                     &[
@@ -2720,6 +2730,12 @@ impl MobBrain {
                         ],
                         vec![],
                     );
+                } else if happy_ghast {
+                    brain.register_activity(
+                        Activity::Panic,
+                        vec![(MemoryModuleType::IsPanicking, MemoryStatus::ValuePresent)],
+                        vec![],
+                    );
                 } else if camel {
                     brain.register_memory(MemoryModuleType::BreedTarget);
                     brain.register_memory(MemoryModuleType::GazeCooldownTicks);
@@ -2774,7 +2790,7 @@ impl MobBrain {
                 }
                 brain.add_activity_behaviors(Activity::Core, core, vec![], vec![]);
                 if land || tadpole || shell || axolotl {
-                    if (land && kind != super::ai::CAMEL_HUSK)
+                    if (land && kind != super::ai::CAMEL_HUSK && kind != super::ai::HAPPY_GHAST)
                         || kind == super::ai::NAUTILUS
                         || axolotl
                     {
@@ -3413,6 +3429,7 @@ pub fn mob_uses_brain(kind: MobKind) -> bool {
             | super::ai::COPPER_GOLEM
             | super::ai::CAMEL
             | super::ai::CAMEL_HUSK
+            | super::ai::HAPPY_GHAST
             | super::ai::ALLAY
             | super::ai::SNIFFER
             | super::ai::GOAT

@@ -20116,3 +20116,239 @@ async fn a8_camels_match_dedicated_paper() {
         assert_eq!(actual, frame);
     }
 }
+
+#[tokio::test]
+async fn a8_happy_ghast_growth_and_adult_goals() {
+    use zcraft::nbt::NbtTag;
+    let (mut level, h, mut rx) = a4_scene_handle().await;
+    let kind = MobKind::by_name("minecraft:happy_ghast").unwrap();
+    let id = level.spawn_mob(kind, Vec3::new(14.5, 86., 10.5)).unwrap();
+    // Spawn as baby -> Brain runs (FoodTemptations -> TemptingPlayer), adult goals removed.
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    tag.insert("Age", NbtTag::Int(-200));
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    level.with_player_mut(1, |p| {
+        p.game_mode = GameMode::Survival;
+        p.inventory
+            .set(36, ItemStack::from_name("minecraft:snowball", 2).unwrap());
+    });
+    level.set_entity_transform(1, Vec3::new(14.5, 86., 15.5), None, None, true);
+    for _ in 0..25 {
+        level.tick().await;
+        drain(&mut rx);
+    }
+    assert!(level.mob_brain_has_memory(id, MemoryModuleType::TemptingPlayer));
+    assert!(!level.mob_is_goal_running(id, MobGoal::TemptFood));
+    assert!(!level.mob_is_goal_running(id, MobGoal::GhastFloat));
+
+    // Feed snowball near baby -> ages up to adult, Brain memories cleared, adult goals restored!
+    level.set_entity_transform(1, Vec3::new(14.5, 86., 11.5), None, None, true);
+    h.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: id,
+        hand: 0,
+    });
+    level.tick().await;
+    assert_eq!(level.mob_is_baby(id), Some(false));
+    assert!(!level.mob_brain_has_memory(id, MemoryModuleType::TemptingPlayer));
+
+    // Adult without harness is tempted by a harness item via TemptFood goal!
+    level.with_player_mut(1, |p| {
+        p.inventory.set(
+            36,
+            ItemStack::from_name("minecraft:blue_harness", 1).unwrap(),
+        );
+    });
+    level.set_entity_transform(1, Vec3::new(14.5, 86., 22.5), None, None, true);
+    let mut tempted = false;
+    for _ in 0..20 {
+        level.tick().await;
+        drain(&mut rx);
+        tempted |= level.mob_is_goal_running(id, MobGoal::TemptFood);
+    }
+    assert!(tempted);
+
+    // Clear player item -> adult runs GhastFloat goal.
+    level.with_player_mut(1, |p| p.inventory.set(36, ItemStack::empty()));
+    let mut floated = false;
+    for _ in 0..20 {
+        level.tick().await;
+        drain(&mut rx);
+        floated |= level.mob_is_goal_running(id, MobGoal::GhastFloat);
+    }
+    assert!(floated);
+
+    // Adult in water runs Float goal (unless stays still).
+    let water = GameRegistries::global()
+        .block_state_id("minecraft:water")
+        .unwrap();
+    for dx in -2..=2 {
+        for dz in -2..=2 {
+            for dy in 0..=2 {
+                level
+                    .set_world_block(BlockPos::new(14 + dx, 80 + dy, 10 + dz), water)
+                    .await;
+            }
+        }
+    }
+    level.set_entity_position(id, Vec3::new(14.5, 80., 10.5));
+    let mut floated_water = false;
+    for _ in 0..10 {
+        level.tick().await;
+        drain(&mut rx);
+        floated_water |= level.mob_is_goal_running(id, MobGoal::Float);
+    }
+    assert!(floated_water);
+}
+
+#[tokio::test]
+async fn a8_happy_ghast_passengers_and_stay_still() {
+    let (mut level, h, mut rx) = a4_scene_handle().await;
+    let _rx2 = join(&mut level, &h, 2, "Rider2").await;
+    let _rx3 = join(&mut level, &h, 3, "Rider3").await;
+    let _rx4 = join(&mut level, &h, 4, "Rider4").await;
+    let _rx5 = join(&mut level, &h, 5, "Rider5").await;
+    for pid in 1..=5 {
+        level.with_player_mut(pid, |p| p.game_mode = GameMode::Survival);
+        level.set_entity_transform(pid, Vec3::new(14.5, 86., 10.5), Some(0.), Some(0.), true);
+    }
+    let kind = MobKind::by_name("minecraft:happy_ghast").unwrap();
+    let id = level.spawn_mob(kind, Vec3::new(14.5, 86., 10.5)).unwrap();
+
+    // Equip harness -> allows up to 4 passengers, rejects 5th.
+    level.with_player_mut(1, |p| {
+        p.inventory.set(
+            36,
+            ItemStack::from_name("minecraft:red_harness", 1).unwrap(),
+        );
+    });
+    h.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: id,
+        hand: 0,
+    });
+    level.tick().await;
+    drain(&mut rx);
+    for pid in 1..=4 {
+        assert!(level.mount_entity(pid, id));
+    }
+    assert!(!level.mount_entity(5, id));
+    // Move player 5 far away so they don't stand on top of the ghast.
+    level.set_entity_transform(5, Vec3::new(30., 80., 30.), None, None, true);
+
+    // Seat 1 steers the harnessed ghast forward in 3D flight!
+    let before = level.entity_position(id).unwrap();
+    h.send(LevelAction::PlayerInput {
+        entity_id: 1,
+        flags: 0x01 | 0x10,
+    });
+    for _ in 0..10 {
+        level.tick().await;
+        drain(&mut rx);
+    }
+    let moved = level.entity_position(id).unwrap();
+    assert!(moved.z > before.z + 0.5 && moved.y > before.y + 0.2);
+
+    // Player 5 stands on top of ghast -> triggers still_timeout = 10, blocks movement & snaps yaw.
+    level.set_entity_transform(
+        5,
+        Vec3::new(moved.x, moved.y + 4.1, moved.z),
+        None,
+        None,
+        true,
+    );
+    level.tick().await;
+    assert_eq!(
+        level.entity_to_nbt(id).unwrap().get_int("still_timeout"),
+        Some(10)
+    );
+    let frozen = level.entity_position(id).unwrap();
+    for _ in 0..5 {
+        level.tick().await;
+    }
+    assert!((level.entity_position(id).unwrap().z - frozen.z).abs() < 0.01);
+
+    // Dismount all passengers -> triggers still_timeout = 10 and places on top; shears removes harness.
+    level.set_entity_transform(5, Vec3::new(30., 80., 30.), None, None, true);
+    for pid in 1..=4 {
+        assert!(level.dismount_entity(pid));
+    }
+    assert_eq!(
+        level.entity_to_nbt(id).unwrap().get_int("still_timeout"),
+        Some(10)
+    );
+    level.set_entity_transform(1, Vec3::new(frozen.x, frozen.y, frozen.z), None, None, true);
+    level.with_player_mut(1, |p| {
+        p.inventory
+            .set(36, ItemStack::from_name("minecraft:shears", 1).unwrap());
+    });
+    h.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: id,
+        hand: 0,
+    });
+    level.tick().await;
+    assert_eq!(
+        level
+            .count_item_entities(|e| Some(e.stack.item_id)
+                == GameRegistries::global().item_id("minecraft:red_harness")),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a8_happy_ghast_matches_dedicated_paper() {
+    use zcraft::nbt::NbtTag;
+    let frames = paper_ai_frames(
+        include_str!("fixtures/ai/a8_happy_ghast.json"),
+        &["--happy-ghast"],
+    );
+    let (mut level, mut rx) = a4_scene().await;
+    level
+        .dimensions
+        .get_mut("minecraft:overworld")
+        .unwrap()
+        .entity_activation
+        .animals = 0;
+    let kind = MobKind::by_name("minecraft:happy_ghast").unwrap();
+    let spawn_with = |level: &mut ServerLevel, pos, k: &str, v: NbtTag| {
+        let id = level.spawn_mob(kind, pos).unwrap();
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        tag.insert(k, v);
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+        id
+    };
+    let grow = spawn_with(&mut level, Vec3::new(8.5, 85., 8.5), "Age", NbtTag::Int(-2));
+    let still = spawn_with(
+        &mut level,
+        Vec3::new(20.5, 85., 8.5),
+        "still_timeout",
+        NbtTag::Int(10),
+    );
+    let heal = level.spawn_mob(kind, Vec3::new(32.5, 192., 8.5)).unwrap();
+    {
+        let mut tag = level.entity_to_nbt(heal).unwrap();
+        tag.insert("Health", NbtTag::Float(18.0));
+        tag.insert("still_timeout", NbtTag::Int(100));
+        level.remove_entity(heal);
+        assert!(level.spawn_entity_from_nbt(heal, &tag));
+    }
+    let mut tick = 0;
+    for frame in frames {
+        let target = frame["tick"].as_u64().unwrap();
+        while tick < target {
+            level.tick().await;
+            drain(&mut rx);
+            tick += 1;
+        }
+        let actual = serde_json::json!({
+            "tick": tick,
+            "grow_baby": level.mob_is_baby(grow) == Some(true),
+            "still_timeout": level.entity_to_nbt(still).unwrap().get_int("still_timeout").unwrap_or(0),
+            "heal_hp": level.entity_health(heal).unwrap().round() as i64,
+        });
+        assert_eq!(actual, frame);
+    }
+}

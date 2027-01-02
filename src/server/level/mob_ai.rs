@@ -2198,14 +2198,18 @@ impl ServerLevel {
                         last.yaw = now.yaw;
                         last.pitch = now.pitch;
                     }
-                    let range = if goal == MobGoal::SulfurCubeTempt {
+                    let range = if kind == crate::entity::ai::HAPPY_GHAST {
+                        16.0
+                    } else if goal == MobGoal::SulfurCubeTempt {
                         8.0
                     } else {
                         10.0
                     };
                     let target = inputs.perception.players.get(inputs.dim).and_then(|grid| {
                         grid.nearest_matching(kind, inputs.pos, inputs.pos, range, |player, _| {
-                            if goal == MobGoal::SulfurCubeTempt {
+                            if kind == crate::entity::ai::HAPPY_GHAST {
+                                self.player_holds_happy_ghast_tempt(player, id, baby)
+                            } else if goal == MobGoal::SulfurCubeTempt {
                                 self.player_holds_sulfur_tempt(player, kind, baby)
                             } else {
                                 self.player_holds_tempt_item(player, kind, goal)
@@ -2731,7 +2735,11 @@ impl ServerLevel {
                             .is_some_and(|m| m.vehicle_id.is_some());
                         !is_passenger && can_wander
                     }
-                    MobGoal::Float => inputs.can_float,
+                    MobGoal::Float => {
+                        inputs.can_float
+                            && (kind != crate::entity::ai::HAPPY_GHAST
+                                || !self.happy_ghast_stays_still(id))
+                    }
                     MobGoal::ClimbPowderSnow => inputs.can_climb_snow,
                     MobGoal::SilverfishWakeUpFriends => self
                         .entities
@@ -3327,15 +3335,30 @@ impl ServerLevel {
                     }
                     MobGoal::GhastLook => true,
                     MobGoal::GhastFloat => {
-                        !running
-                            && self
-                                .entities
-                                .get_comp::<crate::entity::components::FireballState>(id)
-                                .is_some_and(|s| {
-                                    s.destination.is_none_or(|p| {
-                                        !(1.0..=3600.0).contains(&p.distance_squared(inputs.pos))
+                        if kind == crate::entity::ai::HAPPY_GHAST {
+                            !running
+                                && !self.happy_ghast_stays_still(id)
+                                && self
+                                    .entities
+                                    .get_comp::<crate::entity::components::HappyGhastState>(id)
+                                    .is_some_and(|g| {
+                                        g.destination.is_none_or(|p| {
+                                            !(1.0..=3600.0)
+                                                .contains(&p.distance_squared(inputs.pos))
+                                        })
                                     })
-                                })
+                        } else {
+                            !running
+                                && self
+                                    .entities
+                                    .get_comp::<crate::entity::components::FireballState>(id)
+                                    .is_some_and(|s| {
+                                        s.destination.is_none_or(|p| {
+                                            !(1.0..=3600.0)
+                                                .contains(&p.distance_squared(inputs.pos))
+                                        })
+                                    })
+                        }
                     }
                     MobGoal::GuardianHome => {
                         if running {
@@ -5491,6 +5514,8 @@ impl ServerLevel {
                             crate::entity::ai::SNIFFER
                                 | crate::entity::ai::ARMADILLO
                                 | crate::entity::ai::GOAT
+                                | crate::entity::ai::CAMEL
+                                | crate::entity::ai::HAPPY_GHAST
                         )
                         || core.mob_kind.is_sulfur_cube())
                         && !age.age_locked
@@ -5766,6 +5791,14 @@ impl ServerLevel {
             if mob_kind.is_camel() {
                 self.tick_camel(mob_id);
             }
+            if mob_kind == crate::entity::ai::HAPPY_GHAST {
+                self.tick_happy_ghast(
+                    mob_id,
+                    &dim_id,
+                    dim_cache.for_dim(&dim_id),
+                    &mut target_random,
+                );
+            }
             if mob_kind == STRIDER {
                 self.tick_strider(mob_id, &dim_id, mob_pos, collider);
             }
@@ -5892,7 +5925,9 @@ impl ServerLevel {
             }
             // Stage 1: Sensing.tick() — clear per-mob per-tick line-of-sight cache.
             sensing.tick();
-            let brain_driven = mob_uses_brain(mob_kind);
+            let brain_driven = mob_uses_brain(mob_kind)
+                && (mob_kind != crate::entity::ai::HAPPY_GHAST
+                    || self.mob_is_baby(mob_id) == Some(true));
             let mut nearest: Option<(EntityId, Vec3)> = None;
             let spider_in_light = mob_kind.is_spider()
                 && self.spider_in_light(&dim_id, eye, dim_cache.for_dim(&dim_id));
@@ -9144,6 +9179,9 @@ impl ServerLevel {
             }
             let sulfur = self.mob_kind(id).is_some_and(MobKind::is_sulfur_cube);
             self.set_mob_baby(id, false);
+            if self.mob_kind(id) == Some(crate::entity::ai::HAPPY_GHAST) {
+                self.happy_ghast_sync_age_mode(id);
+            }
             if sulfur {
                 self.set_mob_cube_size(id, 2, true);
             }
@@ -10619,6 +10657,10 @@ impl ServerLevel {
                     .get_comp::<crate::entity::components::NautilusState>(mount_id)
                     .is_some_and(|n| n.saddle.is_some());
         }
+        if mount_kind == crate::entity::ai::HAPPY_GHAST {
+            return self.happy_ghast_has_harness(mount_id)
+                && !self.happy_ghast_stays_still(mount_id);
+        }
         if mount_kind.is_camel() {
             return self
                 .entities
@@ -10866,6 +10908,7 @@ impl ServerLevel {
             } else if self.player_controls_mob_mount(passenger_id, mount_id, mount_kind)
                 && (mount_kind.is_equine()
                     || mount_kind.is_camel()
+                    || mount_kind == crate::entity::ai::HAPPY_GHAST
                     || mount_kind.is_nautilus()
                     || matches!(mount_kind, MobKind::Pig | STRIDER))
                 && let Some((yaw, pitch)) = self
@@ -10873,6 +10916,10 @@ impl ServerLevel {
                     .transform(passenger_id)
                     .map(|tf| (tf.yaw, tf.pitch))
             {
+                if mount_kind == crate::entity::ai::HAPPY_GHAST {
+                    self.steer_happy_ghast(mount_id, yaw, pitch);
+                    continue;
+                }
                 if mount_kind.is_camel() {
                     self.steer_camel(mount_id, mount_kind, passenger_id, yaw, pitch);
                     continue;

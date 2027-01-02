@@ -705,6 +705,7 @@ impl ServerLevel {
             existing.vehicle_id = Some(vehicle_id);
             self.entities.insert_one(passenger_id, existing);
         }
+        let mut hg_was_empty = false;
         let all_passengers = if v_kind == EntityKind::Mob {
             let max_passengers = self
                 .mob_kind(vehicle_id)
@@ -714,6 +715,7 @@ impl ServerLevel {
                 .get_comp::<crate::entity::MobMount>(vehicle_id)
                 .map(|m| *m)
                 .unwrap_or_default();
+            hg_was_empty = existing.passenger_id.is_none();
             if !existing.push_passenger(passenger_id, max_passengers) {
                 return false;
             }
@@ -727,6 +729,9 @@ impl ServerLevel {
         self.entities
             .set_transform(passenger_id, rider_pos, None, None, false);
         self.entities.set_velocity(passenger_id, Vec3::ZERO);
+        if self.mob_kind(vehicle_id) == Some(crate::entity::ai::HAPPY_GHAST) {
+            self.happy_ghast_on_add_passenger(vehicle_id, hg_was_empty);
+        }
 
         self.refresh_mob_control_flags(passenger_id);
         self.refresh_mob_control_flags(vehicle_id);
@@ -793,6 +798,12 @@ impl ServerLevel {
                 c.jump = 0.;
                 c.input = 0;
             }
+            if let Some(mut g) = self
+                .entities
+                .get_comp_mut::<crate::entity::components::HappyGhastState>(vehicle_id)
+            {
+                g.input = 0;
+            }
             if let Some(h) = self
                 .entities
                 .query_one_mut::<&mut crate::entity::components::EquineState>(vehicle_id)
@@ -819,6 +830,9 @@ impl ServerLevel {
         } else {
             Vec::new()
         };
+        if self.mob_kind(vehicle_id) == Some(crate::entity::ai::HAPPY_GHAST) {
+            self.happy_ghast_on_remove_passenger(vehicle_id, passenger_id, remaining.is_empty());
+        }
         self.refresh_mob_control_flags(passenger_id);
         self.refresh_mob_control_flags(vehicle_id);
         let pkt = super::OutboundPacket::new(
