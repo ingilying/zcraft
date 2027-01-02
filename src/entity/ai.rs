@@ -581,6 +581,7 @@ impl MobKind {
             CAMEL | CAMEL_HUSK => 0.09,
             HAPPY_GHAST => 0.05,
             PIGLIN_BRUTE => 0.35,
+            HOGLIN | ZOGLIN => 0.3,
             BEE | FOX => 0.3,
             STRIDER => 0.175,
             TADPOLE => 1.,
@@ -886,6 +887,7 @@ impl MobKind {
                     | "minecraft:zombified_piglin"
                     | "minecraft:piglin"
                     | "minecraft:husk"
+                    | "minecraft:zoglin"
             ),
             _ => false,
         }
@@ -904,6 +906,7 @@ impl MobKind {
             CAMEL => &["minecraft:cactus"],
             CAMEL_HUSK => &["minecraft:rabbit_foot"],
             HAPPY_GHAST => &["minecraft:snowball"],
+            HOGLIN => &["minecraft:crimson_fungus"],
             SNIFFER => &["minecraft:torchflower_seeds"],
             ARMADILLO => &["minecraft:spider_eye"],
             FROG => &["minecraft:slime_ball"],
@@ -2070,7 +2073,9 @@ impl TargetGoal {
             | CAMEL_HUSK
             | HAPPY_GHAST
             | MobKind::Piglin
-            | PIGLIN_BRUTE => &[],
+            | PIGLIN_BRUTE
+            | HOGLIN
+            | ZOGLIN => &[],
             BEE => &BEE_TABLE,
             POLAR_BEAR => &POLAR_BEAR_TABLE,
             RABBIT => &RABBIT_TABLE,
@@ -2339,6 +2344,8 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
         | CAMEL_HUSK
         | MobKind::Piglin
         | PIGLIN_BRUTE
+        | HOGLIN
+        | ZOGLIN
         | ALLAY
         | SNIFFER
         | GOAT

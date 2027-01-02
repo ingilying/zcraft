@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False, frogs=False, hunters=False, fire=False, armadillo=False, goat=False, helpers=False, camels=False, happy_ghast=False, piglins=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False, frogs=False, hunters=False, fire=False, armadillo=False, goat=False, helpers=False, camels=False, happy_ghast=False, piglins=False, hoglins=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -32,6 +32,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
         return happy_ghast_scene(console)
     if piglins:
         return piglins_scene(console)
+    if hoglins:
+        return hoglins_scene(console)
     if goat:
         return goat_scene(console)
     if armadillo:
@@ -726,6 +728,47 @@ def piglins_scene(console):
             zpiglins=count("@e[type=zombified_piglin]"),
             barter_items=count('@e[type=item,x=22.5,y=80,z=8.5,distance=..8,nbt=!{Item:{id:"minecraft:gold_ingot"}}]'),
             nem_hurt=nem_hp() < 20.0,
+        ))
+    return frames
+
+
+def hoglins_scene(console):
+    console.command(
+        "setblock 20 79 -10 warped_nylium",
+        "setblock 20 80 -10 warped_fungus",
+        'summon hoglin 6.5 80 8.5 {Tags:["conv_h"],TimeInOverworld:295}',
+        'summon hoglin 20.5 80 -10.5 {Tags:["rep_h"],IsImmuneToZombification:1b}',
+        'summon zoglin 34.5 80 12.5 {Tags:["zog"]}',
+        'summon zoglin 32.5 80 12.5 {Tags:["other_zog"],NoAI:1b}',
+        'summon creeper 36.5 80 12.5 {Tags:["creeper"],NoAI:1b}',
+        'summon cow 42.5 80 12.5 {Tags:["cow"],NoAI:1b}',
+    )
+    def count(sel):
+        out = console.command(
+            "data modify storage zcraft:a8 h set value {n:0}",
+            f"execute store result storage zcraft:a8 h.n int 1 if entity {sel}",
+            "data get storage zcraft:a8 h",
+        )
+        return int(re.search(r"\bn: (\d+)", out).group(1))
+    def hp(tag):
+        out = console.command(f"data get entity @e[tag={tag},limit=1] Health")
+        m = re.search(r"entity data: (\d+(?:\.\d+)?)", out)
+        return float(m.group(1)) if m else 0.0
+    def rep_dist():
+        pos = probe_position(console, "rep_h")
+        return ((pos[0] - 20.5) ** 2 + (pos[2] + 10.5) ** 2) ** 0.5
+    frames = []
+    last = 0
+    for tick in (1, 10, 90):
+        console.step(tick - last)
+        last = tick
+        frames.append(dict(
+            tick=tick,
+            zoglins=count("@e[type=zoglin]"),
+            rep_far=rep_dist() >= 4.5,
+            cow_hurt=hp("cow") < 10.0,
+            creeper_hurt=hp("creeper") < 20.0,
+            other_zog_hurt=hp("other_zog") < 40.0,
         ))
     return frames
 
@@ -1598,4 +1641,5 @@ if __name__ == "__main__":
                 "--camels" in sys.argv[2:],
                 "--happy-ghast" in sys.argv[2:],
                 "--piglins" in sys.argv[2:],
+                "--hoglins" in sys.argv[2:],
             ), indent=2))

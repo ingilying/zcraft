@@ -650,7 +650,16 @@ pub(crate) struct PiglinState {
 /// Layer 4 Hoglin state.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct HoglinState {
+    pub immune_to_zombification: bool,
+    pub time_in_overworld: i32,
     pub cannot_be_hunted: bool,
+    pub attack_cooldown: u8,
+    pub synced_immune: bool,
+}
+/// Layer 4 Zoglin state.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ZoglinState {
+    pub attack_cooldown: u8,
 }
 /// Armadillo.state from Paper NBT. Only idle armadillos repel spiders.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1734,6 +1743,8 @@ pub fn mob_has_ageable(kind: MobKind) -> bool {
             | MobKind::Drowned
             | MobKind::ZombifiedPiglin
             | MobKind::Piglin
+            | super::ai::HOGLIN
+            | super::ai::ZOGLIN
     ) || matches!(
         kind.entity_type_name(),
         "minecraft:nautilus"
@@ -1782,6 +1793,8 @@ pub const fn mob_has_leashable(kind: MobKind) -> bool {
             | super::ai::CAMEL
             | super::ai::CAMEL_HUSK
             | super::ai::HAPPY_GHAST
+            | super::ai::HOGLIN
+            | super::ai::ZOGLIN
             | super::ai::BEE
             | MobKind::IronGolem
     )
@@ -2053,6 +2066,12 @@ pub fn build_mob_entity(
         }
         MobKind::Piglin | super::ai::PIGLIN_BRUTE => {
             builder.add(PiglinState::default());
+        }
+        super::ai::HOGLIN => {
+            builder.add(HoglinState::default());
+        }
+        super::ai::ZOGLIN => {
+            builder.add(ZoglinState::default());
         }
         super::ai::ALLAY => {
             builder.add(AllayState {

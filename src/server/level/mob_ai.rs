@@ -5398,6 +5398,7 @@ impl ServerLevel {
         let mut cube_attacks: Vec<(EntityId, EntityId, f32)> = Vec::new();
         let mut enderman_teleports: Vec<(EntityId, Option<Vec3>)> = Vec::new();
         let mut piglin_zombifications: Vec<EntityId> = Vec::new();
+        let mut hoglin_zombifications: Vec<EntityId> = Vec::new();
         for &(mob_id, mob_handle) in &perception.active_mobs {
             let (
                 mob_kind,
@@ -5517,6 +5518,7 @@ impl ServerLevel {
                                 | crate::entity::ai::GOAT
                                 | crate::entity::ai::CAMEL
                                 | crate::entity::ai::HAPPY_GHAST
+                                | crate::entity::ai::HOGLIN
                         )
                         || core.mob_kind.is_sulfur_cube())
                         && !age.age_locked
@@ -5802,6 +5804,9 @@ impl ServerLevel {
             }
             if mob_kind.is_abstract_piglin() && self.tick_abstract_piglin_zombification(mob_id) {
                 piglin_zombifications.push(mob_id);
+            }
+            if mob_kind == crate::entity::ai::HOGLIN && self.tick_hoglin_zombification(mob_id) {
+                hoglin_zombifications.push(mob_id);
             }
             if mob_kind == STRIDER {
                 self.tick_strider(mob_id, &dim_id, mob_pos, collider);
@@ -9225,6 +9230,9 @@ impl ServerLevel {
         for id in piglin_zombifications {
             self.convert_piglin_to_zombified(id);
         }
+        for id in hoglin_zombifications {
+            self.convert_hoglin_to_zoglin(id);
+        }
         for (id, dim, target_pos) in brain_side_effects.piglin_barter_finish {
             self.finish_piglin_barter(id, &dim, target_pos);
         }
@@ -9347,6 +9355,9 @@ impl ServerLevel {
                         }
                     }
                     Some(BEE) => self.bee_sting(mob_id, target_id),
+                    Some(crate::entity::ai::HOGLIN | crate::entity::ai::ZOGLIN) => {
+                        self.hoglin_post_melee_hit(mob_id, target_id);
+                    }
                     Some(MobKind::WitherSkeleton) => {
                         self.apply_effect(target_id, "minecraft:wither", 200, 0)
                     }

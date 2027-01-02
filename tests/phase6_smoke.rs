@@ -20641,3 +20641,350 @@ async fn a8_piglins_match_dedicated_paper() {
         assert_eq!(actual, frame);
     }
 }
+
+#[tokio::test]
+async fn a8_hoglin_repellent_group_fight_flee_and_conversion() {
+    use zcraft::nbt::NbtTag;
+    let (mut level, h, mut rx) = a4_scene_handle().await;
+    let hoglin_kind = MobKind::by_name("minecraft:hoglin").unwrap();
+    let zoglin_kind = MobKind::by_name("minecraft:zoglin").unwrap();
+    let spawn_nbt = |level: &mut ServerLevel, kind, pos, fields: &[(&str, NbtTag)]| {
+        let id = level.spawn_mob(kind, pos).unwrap();
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        for (k, v) in fields {
+            tag.insert(*k, v.clone());
+        }
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+        id
+    };
+    // 1. Immune Hoglin attacks nearby Survival player, then warped_fungus pacifies & repels it
+    //    and blocks crimson_fungus breeding while pacified!
+    let hog = spawn_nbt(
+        &mut level,
+        hoglin_kind,
+        Vec3::new(14.5, 80., 10.5),
+        &[("IsImmuneToZombification", NbtTag::Byte(1))],
+    );
+    level.with_player_mut(1, |p| {
+        p.game_mode = GameMode::Survival;
+        p.inventory.set(
+            36,
+            ItemStack::from_name("minecraft:crimson_fungus", 4).unwrap(),
+        );
+    });
+    level.set_entity_transform(1, Vec3::new(18.5, 80., 10.5), None, None, true);
+    for _ in 0..30 {
+        level.tick().await;
+        drain(&mut rx);
+        if level.mob_target(hog) == Some(Some(1)) {
+            break;
+        }
+    }
+    assert_eq!(level.mob_target(hog), Some(Some(1)));
+
+    // Place warped_fungus beside Hoglin -> Pacified + drops AttackTarget + cannot be fed into love!
+    let pos_now = level.entity_position(hog).unwrap();
+    let fungus_bp = pos_now.block_pos();
+    let fungus = GameRegistries::global()
+        .block_state_id("minecraft:warped_fungus")
+        .unwrap();
+    level.set_world_block(fungus_bp, fungus).await;
+    for _ in 0..30 {
+        level.tick().await;
+        drain(&mut rx);
+        if level.mob_brain_has_memory(hog, MemoryModuleType::Pacified) {
+            break;
+        }
+    }
+    assert!(level.mob_brain_has_memory(hog, MemoryModuleType::Pacified));
+    assert_eq!(level.mob_target(hog), Some(None));
+    // Feeding crimson_fungus while Pacified must NOT put it in love.
+    let hog_pos = level.entity_position(hog).unwrap();
+    level.set_entity_transform(
+        1,
+        Vec3::new(hog_pos.x + 1.5, hog_pos.y, hog_pos.z),
+        None,
+        None,
+        true,
+    );
+    h.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: hog,
+        hand: 0,
+    });
+    level.tick().await;
+    assert_eq!(
+        level.entity_to_nbt(hog).unwrap().get_int("InLove"),
+        None,
+        "pacified hoglin must not fall in love"
+    );
+    level.set_world_block(fungus_bp, 0).await;
+
+    // 2. Non-pacified adult Hoglin accepts crimson_fungus -> sets InLove and PersistenceRequired.
+    let breeder = spawn_nbt(
+        &mut level,
+        hoglin_kind,
+        Vec3::new(30.5, 80., 22.5),
+        &[("IsImmuneToZombification", NbtTag::Byte(1))],
+    );
+    level.set_entity_transform(1, Vec3::new(32.0, 80., 22.5), None, None, true);
+    h.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: breeder,
+        hand: 0,
+    });
+    level.tick().await;
+    let btag = level.entity_to_nbt(breeder).unwrap();
+    assert!(btag.get_int("InLove").unwrap_or(0) > 0);
+    assert_eq!(btag.get_byte("PersistenceRequired"), Some(1));
+
+    // 3. Hurting an adult Hoglin broadcasts AttackTarget to nearby adult Hoglin; hurting a baby
+    //    Hoglin makes the baby retreat (AvoidTarget)!
+    let ally1 = spawn_nbt(
+        &mut level,
+        hoglin_kind,
+        Vec3::new(6.5, 80., 24.5),
+        &[("IsImmuneToZombification", NbtTag::Byte(1))],
+    );
+    let ally2 = spawn_nbt(
+        &mut level,
+        hoglin_kind,
+        Vec3::new(9.5, 80., 24.5),
+        &[("IsImmuneToZombification", NbtTag::Byte(1))],
+    );
+    let baby = spawn_nbt(
+        &mut level,
+        hoglin_kind,
+        Vec3::new(12.5, 80., 24.5),
+        &[
+            ("IsImmuneToZombification", NbtTag::Byte(1)),
+            ("Age", NbtTag::Int(-12000)),
+        ],
+    );
+    let attacker = level
+        .spawn_mob(MobKind::Cow, Vec3::new(8.0, 80., 26.5))
+        .unwrap();
+    assert!(level.hurt(ally1, Some(attacker), DamageKind::Melee, 1.0));
+    assert!(level.hurt(baby, Some(attacker), DamageKind::Melee, 1.0));
+    level.tick().await;
+    assert_eq!(level.mob_target(ally1), Some(Some(attacker)));
+    assert_eq!(level.mob_target(ally2), Some(Some(attacker)));
+    assert!(level.mob_brain_has_memory(baby, MemoryModuleType::AvoidTarget));
+
+    // 4. Outnumbered adult Hoglin hitting a Piglin retreats (AvoidTarget) instead of chasing.
+    level.with_player_mut(1, |p| p.game_mode = GameMode::Creative);
+    level.set_entity_transform(1, Vec3::new(22.5, 80., -4.5), None, None, true);
+    let lone = spawn_nbt(
+        &mut level,
+        hoglin_kind,
+        Vec3::new(22.5, 80., -10.5),
+        &[("IsImmuneToZombification", NbtTag::Byte(1))],
+    );
+    let p1 = spawn_nbt(
+        &mut level,
+        MobKind::Piglin,
+        Vec3::new(23.8, 80., -10.5),
+        &[
+            ("IsImmuneToZombification", NbtTag::Byte(1)),
+            ("CannotHunt", NbtTag::Byte(1)),
+        ],
+    );
+    let p2 = spawn_nbt(
+        &mut level,
+        MobKind::Piglin,
+        Vec3::new(24.5, 80., -10.5),
+        &[
+            ("IsImmuneToZombification", NbtTag::Byte(1)),
+            ("CannotHunt", NbtTag::Byte(1)),
+        ],
+    );
+    assert!(level.set_mob_no_ai(p1, true));
+    assert!(level.set_mob_no_ai(p2, true));
+    for _ in 0..45 {
+        level.tick().await;
+        drain(&mut rx);
+        if matches!(
+            level.mob_brain_memory(lone, MemoryModuleType::VisibleAdultPiglinCount),
+            Some(MemoryValue::Int(n)) if n >= 2
+        ) {
+            break;
+        }
+    }
+    level.set_entity_position(lone, Vec3::new(22.5, 80., -10.5));
+    assert!(level.hurt(lone, Some(p1), DamageKind::Melee, 1.0));
+    for _ in 0..10 {
+        level.tick().await;
+        drain(&mut rx);
+        if level.mob_brain_has_memory(lone, MemoryModuleType::AvoidTarget) {
+            break;
+        }
+    }
+    assert!(level.mob_brain_has_memory(lone, MemoryModuleType::AvoidTarget));
+
+    // 5. Non-immune Hoglin in Overworld converts to Zoglin after 300 ticks with Nausea,
+    //    preserving baby state (`IsBaby: 1b`) and CannotBeHunted NBT round-trip!
+    let conv = spawn_nbt(
+        &mut level,
+        hoglin_kind,
+        Vec3::new(38.5, 80., -10.5),
+        &[
+            ("TimeInOverworld", NbtTag::Int(298)),
+            ("Age", NbtTag::Int(-6000)),
+            ("CannotBeHunted", NbtTag::Byte(1)),
+        ],
+    );
+    assert_eq!(
+        level
+            .entity_to_nbt(conv)
+            .unwrap()
+            .get_byte("CannotBeHunted"),
+        Some(1)
+    );
+    for _ in 0..5 {
+        level.tick().await;
+        drain(&mut rx);
+    }
+    assert!(level.entity_position(conv).is_none());
+    let zogs = level.find_mobs_by_kind(zoglin_kind);
+    assert_eq!(zogs.len(), 1);
+    assert!(level.has_effect(zogs[0], "minecraft:nausea"));
+    assert_eq!(level.mob_is_baby(zogs[0]), Some(true));
+    assert_eq!(
+        level.entity_to_nbt(zogs[0]).unwrap().get_byte("IsBaby"),
+        Some(1)
+    );
+}
+
+#[tokio::test]
+async fn a8_zoglin_targeting_exclusions_and_knockback() {
+    let (mut level, _h, mut rx) = a4_scene_handle().await;
+    let zoglin_kind = MobKind::by_name("minecraft:zoglin").unwrap();
+    // Place Zoglin beside another Zoglin and a Creeper (both ignored!), plus a Cow to attack.
+    let zog = level
+        .spawn_mob(zoglin_kind, Vec3::new(14.5, 80., 10.5))
+        .unwrap();
+    let other_zog = level
+        .spawn_mob(zoglin_kind, Vec3::new(13.0, 80., 10.5))
+        .unwrap();
+    let creeper = level
+        .spawn_mob(MobKind::Creeper, Vec3::new(16.0, 80., 10.5))
+        .unwrap();
+    assert!(level.set_mob_no_ai(other_zog, true));
+    assert!(level.set_mob_no_ai(creeper, true));
+    for _ in 0..30 {
+        level.tick().await;
+        drain(&mut rx);
+    }
+    assert_eq!(
+        level.mob_target(zog),
+        Some(None),
+        "zoglin must ignore creepers and other zoglins"
+    );
+
+    // Spawn a Cow within melee range -> Zoglin attacks and launches it upward (`HoglinBase.throwTarget`).
+    let zpos = level.entity_position(zog).unwrap();
+    let cow = level
+        .spawn_mob(MobKind::Cow, Vec3::new(zpos.x + 1.5, zpos.y, zpos.z))
+        .unwrap();
+    assert!(level.set_mob_no_ai(cow, true));
+    let mut launched = false;
+    for _ in 0..40 {
+        level.tick().await;
+        drain(&mut rx);
+        if level.entity_health(cow).is_none_or(|hp| hp < 10.0) {
+            if level.entity_velocity(cow).is_some_and(|v| v.y > 0.0)
+                || level.entity_position(cow).is_some_and(|p| p.y > 80.05)
+            {
+                launched = true;
+            }
+            break;
+        }
+    }
+    assert!(
+        level.entity_health(cow).is_none_or(|hp| hp < 10.0),
+        "zoglin must attack cow"
+    );
+    assert!(launched, "adult zoglin hit must throw target upward");
+    assert_eq!(level.entity_health(creeper), Some(20.0));
+    assert_eq!(level.entity_health(other_zog), Some(40.0));
+}
+
+#[tokio::test]
+async fn a8_hoglins_match_dedicated_paper() {
+    use zcraft::nbt::NbtTag;
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a8_hoglins.json"), &["--hoglins"]);
+    let (mut level, _h, mut rx) = a4_scene_handle().await;
+    let hoglin_kind = MobKind::by_name("minecraft:hoglin").unwrap();
+    let zoglin_kind = MobKind::by_name("minecraft:zoglin").unwrap();
+    let warped_nylium = GameRegistries::global()
+        .block_state_id("minecraft:warped_nylium")
+        .unwrap();
+    let warped_fungus = GameRegistries::global()
+        .block_state_id("minecraft:warped_fungus")
+        .unwrap();
+    level
+        .set_world_block(BlockPos::new(20, 79, -10), warped_nylium)
+        .await;
+    level
+        .set_world_block(BlockPos::new(20, 80, -10), warped_fungus)
+        .await;
+    let spawn_nbt = |level: &mut ServerLevel, kind, pos, fields: &[(&str, NbtTag)]| {
+        let id = level.spawn_mob(kind, pos).unwrap();
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        for (k, v) in fields {
+            tag.insert(*k, v.clone());
+        }
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+        id
+    };
+    let _conv_h = spawn_nbt(
+        &mut level,
+        hoglin_kind,
+        Vec3::new(6.5, 80., 8.5),
+        &[("TimeInOverworld", NbtTag::Int(295))],
+    );
+    let rep_h = spawn_nbt(
+        &mut level,
+        hoglin_kind,
+        Vec3::new(20.5, 80., -10.5),
+        &[("IsImmuneToZombification", NbtTag::Byte(1))],
+    );
+    let _zog = level
+        .spawn_mob(zoglin_kind, Vec3::new(34.5, 80., 12.5))
+        .unwrap();
+    let other_zog = level
+        .spawn_mob(zoglin_kind, Vec3::new(32.5, 80., 12.5))
+        .unwrap();
+    let creeper = level
+        .spawn_mob(MobKind::Creeper, Vec3::new(36.5, 80., 12.5))
+        .unwrap();
+    let cow = level
+        .spawn_mob(MobKind::Cow, Vec3::new(42.5, 80., 12.5))
+        .unwrap();
+    assert!(level.set_mob_no_ai(other_zog, true));
+    assert!(level.set_mob_no_ai(creeper, true));
+    assert!(level.set_mob_no_ai(cow, true));
+
+    let mut tick = 0;
+    for frame in frames {
+        let target = frame["tick"].as_u64().unwrap();
+        while tick < target {
+            level.tick().await;
+            drain(&mut rx);
+            tick += 1;
+        }
+        let rpos = level.entity_position(rep_h).unwrap();
+        let rep_far = ((rpos.x - 20.5).hypot(rpos.z + 10.5)) >= 4.5;
+        let actual = serde_json::json!({
+            "tick": tick,
+            "zoglins": level.find_mobs_by_kind(zoglin_kind).len(),
+            "rep_far": rep_far,
+            "cow_hurt": level.entity_health(cow).is_none_or(|hp| hp < 10.0),
+            "creeper_hurt": level.entity_health(creeper).is_none_or(|hp| hp < 20.0),
+            "other_zog_hurt": level.entity_health(other_zog).is_none_or(|hp| hp < 40.0),
+        });
+        assert_eq!(actual, frame);
+    }
+}

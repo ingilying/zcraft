@@ -818,6 +818,14 @@ impl SensorType {
             Self::AxolotlAttackables => &[NearestAttackable],
             Self::IsInWater => &[IsInWater],
             Self::NearestAdult | Self::NearestAdultAnyType => &[NearestVisibleAdult],
+            Self::HoglinSpecificSensor => &[
+                NearestVisibleLivingEntities,
+                NearestRepellent,
+                NearestVisibleAdultPiglin,
+                NearestVisibleAdultHoglins,
+                VisibleAdultPiglinCount,
+                VisibleAdultHoglinCount,
+            ],
             _ => &[],
         }
     }
@@ -2563,6 +2571,189 @@ impl MobBrain {
                 brain.use_default_activity();
                 Some(brain)
             }
+            super::ai::HOGLIN | super::ai::ZOGLIN => {
+                use MemoryModuleType as Mem;
+                use MemoryStatus::{ValueAbsent, ValuePresent};
+                let zoglin = kind == super::ai::ZOGLIN;
+                let mut brain = Self::default();
+                let sensors: &[_] = if zoglin {
+                    &[
+                        SensorType::NearestLivingEntities,
+                        SensorType::NearestPlayers,
+                    ]
+                } else {
+                    &[
+                        SensorType::NearestLivingEntities,
+                        SensorType::NearestPlayers,
+                        SensorType::NearestAdult,
+                        SensorType::HoglinSpecificSensor,
+                    ]
+                };
+                for &sensor in sensors {
+                    brain.add_sensor(sensor, random.as_deref_mut());
+                }
+                for mem in [
+                    Mem::WalkTarget,
+                    Mem::LookTarget,
+                    Mem::Path,
+                    Mem::CantReachWalkTargetSince,
+                    Mem::AttackTarget,
+                ] {
+                    brain.register_memory(mem);
+                }
+                if !zoglin {
+                    for mem in [Mem::AvoidTarget, Mem::BreedTarget, Mem::Pacified] {
+                        brain.register_memory(mem);
+                    }
+                }
+                brain.add_activity_behaviors(
+                    Activity::Core,
+                    vec![
+                        (
+                            0,
+                            BehaviorNode::timed(
+                                vec![(Mem::LookTarget, ValuePresent)],
+                                45,
+                                90,
+                                BehaviorKind::LookAtTargetSink,
+                            ),
+                        ),
+                        (
+                            0,
+                            BehaviorNode::timed(
+                                vec![
+                                    (Mem::CantReachWalkTargetSince, MemoryStatus::Registered),
+                                    (Mem::Path, ValueAbsent),
+                                    (Mem::WalkTarget, ValuePresent),
+                                ],
+                                150,
+                                250,
+                                BehaviorKind::MoveToTargetSink {
+                                    remaining_cooldown: 0,
+                                    last_target: None,
+                                    speed_modifier: 1.0,
+                                },
+                            ),
+                        ),
+                    ],
+                    vec![],
+                    vec![],
+                );
+                let mut fight = Vec::new();
+                if !zoglin {
+                    fight.push((
+                        0,
+                        BehaviorNode::timed(
+                            vec![(Mem::NearestVisibleLivingEntities, ValuePresent)],
+                            110,
+                            110,
+                            BehaviorKind::AnimalMakeLove { due: 0 },
+                        ),
+                    ));
+                }
+                brain.add_activity_behaviors(
+                    Activity::Fight,
+                    fight,
+                    vec![(Mem::AttackTarget, ValuePresent)],
+                    vec![],
+                );
+                if !zoglin {
+                    brain.add_activity_behaviors(
+                        Activity::Avoid,
+                        vec![(
+                            2,
+                            BehaviorNode::run_one(
+                                vec![(Mem::WalkTarget, ValueAbsent)],
+                                vec![
+                                    (
+                                        BehaviorNode::one_shot(
+                                            vec![(Mem::WalkTarget, ValueAbsent)],
+                                            BehaviorKind::RandomStroll {
+                                                speed_multiplier: 0.4,
+                                                swim: false,
+                                            },
+                                        ),
+                                        2,
+                                    ),
+                                    (
+                                        BehaviorNode::timed(
+                                            vec![],
+                                            30,
+                                            60,
+                                            BehaviorKind::DoNothing,
+                                        ),
+                                        1,
+                                    ),
+                                ],
+                            ),
+                        )],
+                        vec![(Mem::AvoidTarget, ValuePresent)],
+                        vec![],
+                    );
+                }
+                let mut idle = Vec::new();
+                if !zoglin {
+                    idle.push((
+                        0,
+                        BehaviorNode::timed(
+                            vec![(Mem::NearestVisibleLivingEntities, ValuePresent)],
+                            110,
+                            110,
+                            BehaviorKind::AnimalMakeLove { due: 0 },
+                        ),
+                    ));
+                }
+                idle.push((
+                    1,
+                    BehaviorNode::one_shot(
+                        vec![(Mem::LookTarget, ValueAbsent)],
+                        BehaviorKind::SetEntityLookTargetSometimes {
+                            max_dist: 8.0,
+                            min_interval: 30,
+                            max_interval: 60,
+                            ticks_until_next: 0,
+                        },
+                    ),
+                ));
+                idle.push((
+                    2,
+                    BehaviorNode::run_one(
+                        vec![(Mem::WalkTarget, ValueAbsent)],
+                        vec![
+                            (
+                                BehaviorNode::one_shot(
+                                    vec![(Mem::WalkTarget, ValueAbsent)],
+                                    BehaviorKind::RandomStroll {
+                                        speed_multiplier: 0.4,
+                                        swim: false,
+                                    },
+                                ),
+                                2,
+                            ),
+                            (
+                                BehaviorNode::one_shot(
+                                    vec![
+                                        (Mem::WalkTarget, ValueAbsent),
+                                        (Mem::LookTarget, ValuePresent),
+                                    ],
+                                    BehaviorKind::SetWalkTargetFromLookTarget {
+                                        speed_multiplier: 0.4,
+                                        close_enough: 3,
+                                    },
+                                ),
+                                2,
+                            ),
+                            (
+                                BehaviorNode::timed(vec![], 30, 60, BehaviorKind::DoNothing),
+                                1,
+                            ),
+                        ],
+                    ),
+                ));
+                brain.add_activity_behaviors(Activity::Idle, idle, vec![], vec![]);
+                brain.use_default_activity();
+                Some(brain)
+            }
             super::ai::FROG
             | super::ai::TADPOLE
             | super::ai::COPPER_GOLEM
@@ -3591,6 +3782,8 @@ pub fn mob_uses_brain(kind: MobKind) -> bool {
         MobKind::Villager
             | MobKind::Piglin
             | super::ai::PIGLIN_BRUTE
+            | super::ai::HOGLIN
+            | super::ai::ZOGLIN
             | super::ai::FROG
             | super::ai::TADPOLE
             | super::ai::COPPER_GOLEM

@@ -1304,6 +1304,16 @@ impl ServerLevel {
                 {
                     self.piglin_was_hurt_by(victim_id, attacker);
                 }
+                if mob_kind == crate::entity::ai::HOGLIN
+                    && let Some(attacker) = attacker_id
+                {
+                    self.hoglin_was_hurt_by(victim_id, attacker);
+                }
+                if mob_kind == crate::entity::ai::ZOGLIN
+                    && let Some(attacker) = attacker_id
+                {
+                    self.zoglin_was_hurt_by(victim_id, attacker);
+                }
                 if matches!(
                     mob_kind,
                     crate::entity::ai::FROG
@@ -1314,6 +1324,8 @@ impl ServerLevel {
                         | crate::entity::ai::HAPPY_GHAST
                         | MobKind::Piglin
                         | crate::entity::ai::PIGLIN_BRUTE
+                        | crate::entity::ai::HOGLIN
+                        | crate::entity::ai::ZOGLIN
                         | crate::entity::ai::ALLAY
                         | crate::entity::ai::SNIFFER
                         | crate::entity::ai::ARMADILLO

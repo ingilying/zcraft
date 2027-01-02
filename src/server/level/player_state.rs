@@ -2325,6 +2325,11 @@ impl ServerLevel {
         {
             return;
         }
+        if mob_kind == crate::entity::ai::HOGLIN
+            && self.interact_hoglin(entity_id, target_id, hand, held_info)
+        {
+            return;
+        }
 
         if mob_kind == crate::entity::ai::OCELOT && mob_kind.tempt_item_names().contains(&item_name)
         {

@@ -2072,6 +2072,13 @@ impl ServerLevel {
                 ]);
             }
         }
+        if let Some(h) = self
+            .entities
+            .get_comp::<crate::entity::components::HoglinState>(target_id)
+        {
+            use crate::protocol::entity_data::EntityDataValue as Data;
+            mob_metadata.push((18, Data::Boolean(h.immune_to_zombification)));
+        }
         if let Some(g) = self
             .entities
             .get_comp::<crate::entity::components::HappyGhastState>(target_id)

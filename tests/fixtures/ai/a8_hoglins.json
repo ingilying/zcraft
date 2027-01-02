@@ -1,0 +1,26 @@
+[
+  {
+    "tick": 1,
+    "zoglins": 2,
+    "rep_far": false,
+    "cow_hurt": false,
+    "creeper_hurt": false,
+    "other_zog_hurt": false
+  },
+  {
+    "tick": 10,
+    "zoglins": 3,
+    "rep_far": false,
+    "cow_hurt": false,
+    "creeper_hurt": false,
+    "other_zog_hurt": false
+  },
+  {
+    "tick": 90,
+    "zoglins": 3,
+    "rep_far": true,
+    "cow_hurt": true,
+    "creeper_hurt": false,
+    "other_zog_hurt": false
+  }
+]

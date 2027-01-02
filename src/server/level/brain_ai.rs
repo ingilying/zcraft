@@ -7,6 +7,7 @@ mod camel;
 mod copper;
 mod goat;
 mod happy_ghast;
+mod hoglin;
 mod piglin;
 mod sniffer;
 use uuid::Uuid;
@@ -1151,6 +1152,9 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
             SensorType::PiglinBruteSpecificSensor => {
                 self.sense_piglin_specific(brain, true);
             }
+            SensorType::HoglinSpecificSensor => {
+                self.sense_hoglin_specific(brain);
+            }
             SensorType::NearestItems if self.mob_kind == crate::entity::ai::ALLAY => {
                 self.sense_allay_item(brain)
             }
@@ -1859,12 +1863,18 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                     } else if let Some(baby) =
                         self.level
                             .spawn_baby_mob(&self.dim_id, self.mob_kind, self.mob_pos())
-                        && self.mob_kind.is_nautilus()
                     {
-                        self.level.set_mob_owner_uuid(
-                            baby,
-                            self.level.mob_owner_uuid(self.mob_id).flatten(),
-                        );
+                        if self.mob_kind.is_nautilus() {
+                            self.level.set_mob_owner_uuid(
+                                baby,
+                                self.level.mob_owner_uuid(self.mob_id).flatten(),
+                            );
+                        } else if self.mob_kind == crate::entity::ai::HOGLIN
+                            && let Some(mut core) =
+                                self.level.entities.get_comp_mut::<MobCore>(baby)
+                        {
+                            core.persistence_required = true;
+                        }
                     }
                     brain.erase_memory(MemoryModuleType::BreedTarget);
                     if let Some(mut other) = self.level.entities.get_comp_mut::<MobBrain>(pid) {
@@ -2369,6 +2379,10 @@ impl ServerLevel {
                 ctx.update_piglin(&mut brain, rng, false);
             } else if mob_kind == crate::entity::ai::PIGLIN_BRUTE {
                 ctx.update_piglin(&mut brain, rng, true);
+            } else if mob_kind == crate::entity::ai::HOGLIN {
+                ctx.update_hoglin(&mut brain, rng);
+            } else if mob_kind == crate::entity::ai::ZOGLIN {
+                ctx.update_zoglin(&mut brain, rng);
             } else if mob_kind == crate::entity::ai::HAPPY_GHAST {
                 ctx.update_happy_ghast(&mut brain);
             } else if mob_kind.is_camel() {

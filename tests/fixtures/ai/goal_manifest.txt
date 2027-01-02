@@ -249,10 +249,7 @@ happy_ghast	goal	3	HappyGhastFloatGoal	HappyGhast.registerGoals:103	JUMP	-	-	pas
 happy_ghast	goal	4	ForNonPathfinders	HappyGhast.registerGoals:104	MOVE|LOOK	-	-	pass:TemptFood	test:a8_happy_ghast_growth_and_adult_goals
 happy_ghast	goal	5	RandomFloatAroundGoal	HappyGhast.registerGoals:117	MOVE	-	-	pass:GhastFloat	test:a8_happy_ghast_growth_and_adult_goals
 happy_ghast	brain	-	-	HappyGhast.makeBrain	-	-	-	pass:MobBrain	test:a8_happy_ghast_growth_and_adult_goals
-hoglin	brain	-	-	Hoglin.makeBrain	-	-	-	pending	-
-hoglin	custom	-	MeleeChase	zcraft	MOVE|LOOK	-	-	approx:MeleeChase	-
-hoglin	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
-hoglin	custom	-	NearestPlayer	zcraft	TARGET	-	-	approx:NearestPlayer	-
+hoglin	brain	-	-	Hoglin.makeBrain	-	-	-	pass:MobBrain	test:a8_hoglin_repellent_group_fight_flee_and_conversion
 horse	goal	1	RunAroundLikeCrazyGoal	AbstractHorse.registerGoals:136	MOVE	-	-	pass:RunWild	test:a6_equine_taming_riding_and_trap
 horse	goal	2	BreedGoal	AbstractHorse.registerGoals:137	MOVE|LOOK	-	-	pass:Breed	test:a6_equines_matches_dedicated_paper
 horse	goal	4	FollowParentGoal	AbstractHorse.registerGoals:138	-	-	-	pass:FollowParent	test:a6_equine_goals
@@ -712,10 +709,7 @@ wolf	target	5	NonTameRandomTargetGoal	Wolf.registerGoals:146	TARGET	10	60	pass:N
 wolf	target	6	NonTameRandomTargetGoal	Wolf.registerGoals:147	TARGET	10	60	pass:NearestBabyTurtle	test:a6_wolf_matches_dedicated_paper
 wolf	target	7	NearestAttackableTargetGoal	Wolf.registerGoals:148	TARGET	10	60	pass:NearestAbstractSkeleton	test:a6_wolf_matches_dedicated_paper
 wolf	target	8	ResetUniversalAngerTargetGoal	Wolf.registerGoals:149	-	-	-	pass:ResetUniversalAnger	test:universal_anger_targets_bystanders_and_alerts_same_type_packs
-zoglin	brain	-	-	Zoglin.makeBrain	-	-	-	pending	-
-zoglin	custom	-	MeleeChase	zcraft	MOVE|LOOK	-	-	approx:MeleeChase	-
-zoglin	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
-zoglin	custom	-	NearestPlayer	zcraft	TARGET	-	-	approx:NearestPlayer	-
+zoglin	brain	-	-	Zoglin.makeBrain	-	-	-	pass:MobBrain	test:a8_zoglin_targeting_exclusions_and_knockback
 zombie	goal	4	ZombieAttackTurtleEggGoal	Zombie.registerGoals:129	MOVE|JUMP	-	-	pass:AttackTurtleEgg	test:a4_zombie_turtle_egg_uses_paper_spiral_sounds_and_fall_distance
 zombie	goal	8	LookAtPlayerGoal	Zombie.registerGoals:130	LOOK	-	-	pass:LookAtPlayer	test:a4_look_goals_track_and_release_players
 zombie	goal	8	RandomLookAroundGoal	Zombie.registerGoals:131	MOVE|LOOK	-	-	pass:RandomLookAround	test:a4_look_goals_track_and_release_players

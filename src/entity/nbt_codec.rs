@@ -196,6 +196,14 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
             );
         }
     }
+    if let Some(h) = entity.get::<&super::components::HoglinState>() {
+        tag.insert(
+            "IsImmuneToZombification",
+            NbtTag::Byte(i8::from(h.immune_to_zombification)),
+        );
+        tag.insert("TimeInOverworld", NbtTag::Int(h.time_in_overworld));
+        tag.insert("CannotBeHunted", NbtTag::Byte(i8::from(h.cannot_be_hunted)));
+    }
     if let Some(a) = entity.get::<&super::components::AllayState>() {
         tag.insert("DuplicationCooldown", NbtTag::Long(a.cooldown));
         tag.insert(
@@ -693,6 +701,12 @@ pub fn entity_from_nbt_at(
                 }
             }
         }
+    }
+    if let Some(h) = out.get_mut::<&mut super::components::HoglinState>() {
+        h.immune_to_zombification = tag.get_byte("IsImmuneToZombification") == Some(1);
+        h.synced_immune = h.immune_to_zombification;
+        h.time_in_overworld = tag.get_int("TimeInOverworld").unwrap_or(0).max(0);
+        h.cannot_be_hunted = tag.get_byte("CannotBeHunted") == Some(1);
     }
     if let Some(a) = out.get_mut::<&mut super::components::AllayState>() {
         a.cooldown = tag.get_long("DuplicationCooldown").unwrap_or(0).max(0);
