@@ -71,11 +71,13 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 
 ## A7
 
+15 种生物的 66 条注册均已关联回归。各批专服采样范围与待验项目见[计划](AI_PARITY_PLAN.md#L435)。
+
 | 注册名 | Paper 类 | Rust | 重点验收场景 | 进度 |
 |---|---|---|---|---|
 | `cod` | [Cod](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fish/Cod.java) | 通用 | 鱼群首领丢失与重新结群 | [专服重组](../tests/phase6_smoke.rs#L17371)、[容量](../tests/phase6_smoke.rs#L17474) |
 | `salmon` | [Salmon](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fish/Salmon.java) | 通用 | 体型与鱼群穿越狭道 | [三种体型通行性](../tests/phase6_smoke.rs#L17518)、[超距脱离](../tests/phase6_smoke.rs#L17428)、[专服重组](../tests/phase6_smoke.rs#L17371) |
-| `tropical_fish` | [TropicalFish](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fish/TropicalFish.java) | 通用 | 入桶放回后重新结群 | [装桶放生](../tests/physics_fluid_p3.rs#L1597)、[专服重组](../tests/phase6_smoke.rs#L17371) |
+| `tropical_fish` | [TropicalFish](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fish/TropicalFish.java) | 通用 | 入桶放回后重新结群 | [装桶放生](../tests/physics_fluid_p3.rs#L1629)、[专服重组](../tests/phase6_smoke.rs#L17371) |
 | `pufferfish` | [Pufferfish](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/fish/Pufferfish.java) | 通用 | 威胁距离、膨胀回落与毒刺 | [专服时序](../tests/phase6_smoke.rs#L17186)、[游泳与避让](../tests/phase6_smoke.rs#L17245)、[毒刺](../tests/phase6_smoke.rs#L17301) |
 | `squid` | [Squid](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/squid/Squid.java) | 通用 | 随机游动、逃逸和喷墨 | [游动、逃逸与喷墨](../tests/phase6_smoke.rs#L17671)、[专服生命值](../tests/phase6_smoke.rs#L17594) |
 | `glow_squid` | [GlowSquid](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/squid/GlowSquid.java) | 枚举 | 继承游动、受伤熄光再恢复 | [逃逸与暗淡读档](../tests/phase6_smoke.rs#L17671)、[专服恢复计时](../tests/phase6_smoke.rs#L17594) |
@@ -85,9 +87,9 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 | `elder_guardian` | [ElderGuardian](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/monster/ElderGuardian.java) | 通用 | 继承光束、疲劳范围与周期 | [近身充能](../tests/phase6_smoke.rs#L18046)、[返家](../tests/phase6_smoke.rs#L18089)、[专服伤害](../tests/phase6_smoke.rs#L18138)、[反伤与疲劳](../tests/phase6_smoke.rs#L18174) |
 | `frog` | [Frog](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/frog/Frog.java)★ | 通用 | 舌击不可达记忆、长跳、产卵与蛙明灯 | [活动与长跳](../tests/phase6_smoke.rs#L3954)、[不可达记忆](../tests/phase6_smoke.rs#L4086)、[舌击](../tests/phase6_smoke.rs#L4166)、[专服配对](../tests/phase6_smoke.rs#L18442)、[产卵与孵化](../tests/phase6_smoke.rs#L18536) |
 | `tadpole` | [Tadpole](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/frog/Tadpole.java)★ | 通用 | 逃逸、诱食、成长后切换 Brain | [鱼类目标与诱食](../tests/phase6_smoke.rs#L18404)、[专服变形](../tests/phase6_smoke.rs#L18442) |
-| `axolotl` | [Axolotl](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/axolotl/Axolotl.java)★ | 通用 | 捕猎冷却、装死中断与助攻 | 待核 |
-| `nautilus` | [Nautilus](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/nautilus/Nautilus.java)★ | 通用 | 驯服、潜水骑乘、冲刺与目标切换 | 待核 |
-| `zombie_nautilus` | [ZombieNautilus](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/nautilus/ZombieNautilus.java)★ | 通用 | 骑手变化、敌对条件与水下目标 | 待核 |
+| `axolotl` | [Axolotl](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/axolotl/Axolotl.java)★ | 通用 | 捕猎冷却、装死中断与助攻 | [专服捕猎](../tests/phase6_smoke.rs#L18587)、[装死](../tests/physics_fluid_p3.rs#L1215)、[助攻](../tests/physics_fluid_p3.rs#L1461)、[跟亲](../tests/phase6_smoke.rs#L18829)、[繁殖](../tests/physics_fluid_p3.rs#L1086) |
+| `nautilus` | [Nautilus](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/nautilus/Nautilus.java)★ | 通用 | 驯服、潜水骑乘、冲刺与目标切换 | [专服反击](../tests/phase6_smoke.rs#L18587)、[驯服与骑乘](../tests/phase6_smoke.rs#L18676)、[冲锋中止](../tests/phase6_smoke.rs#L18783)、[繁殖](../tests/phase6_smoke.rs#L18858) |
+| `zombie_nautilus` | [ZombieNautilus](../Paper/paper-server/src/minecraft/java/net/minecraft/world/entity/animal/nautilus/ZombieNautilus.java)★ | 通用 | 骑手变化、敌对条件与水下目标 | [专服反击](../tests/phase6_smoke.rs#L18587)、[驯服与骑乘](../tests/phase6_smoke.rs#L18676)、[冲锋中止](../tests/phase6_smoke.rs#L18783) |
 
 ## A8
 

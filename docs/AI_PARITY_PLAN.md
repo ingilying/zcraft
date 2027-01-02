@@ -93,7 +93,7 @@
 
 ### A0 进度与复现
 
-- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：786 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 538 通过、82 近似、157 待办、9 无目标或未调用的父类注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
+- [x] 目标注册清单。运行 `python3 tools/check_ai_parity.py --source-only` 核对 [goal_manifest.txt](../tests/fixtures/ai/goal_manifest.txt)：781 行，覆盖 90 种的 717 处 `addGoal`、`makeBrain`、自定义项和无目标注册的物种，状态为 541 通过、77 近似、154 待办、9 无目标或未调用的父类注册。[goal_rows](../tools/check_ai_parity.py#L454) 按 Mob 继承链扫描，未调用 `super` 的覆写会遮蔽父类注册，嵌套目标的方法名记为 `?`。`--write-goals` 只重写生成列，状态和证据列手工维护。生成列与 Paper 不一致、重复、行号过期或顺序不规范都会失败。
 - [x] 控制位。生成列 `flags` 记录每个注册目标的 `Goal.Flag` 集合：把注册表达式解析到 Paper 目标类，沿 `extends` 取最近一个在构造器中调用 `setFlags` 的类，并应用同一方法内后续对同一接收者的 `setFlags`，即 Guardian 对闲逛目标的改写。共解析 189 个目标类，41 个不占控制位。类名无法解析、重名或继承链不以 `Goal` 结尾时失败。
 - [x] Rust 侧对照。运行 `cargo test --lib goal_manifest_tracks_rust_registrations`（[测试](../src/entity/ai.rs#L3384)）：每个已建模的 Rust 注册必须有清单行认领，每个认领必须真实存在，`pass` 必须给出测试名，近似和通过行的控制位必须等于该物种在 Rust 中的声明。[mob_goal_flags](../src/entity/ai.rs#L848) 和 [target_goal_flags](../src/entity/ai.rs#L1119) 按物种取值，此项查出 14 行控制位与 Paper 不一致并已按 Paper 修正。
 - [ ] 清单仍缺触发与停止条件、其余构造参数、记忆读写和物种实际绑定测试。静态解析不处理字符串和注释中的括号。
@@ -120,7 +120,7 @@
 
 - [x] 按物种注册类型化记忆，区分未注册、已注册为空和有值。对齐 TTL 边界、传感器初始相位与扫描周期、编解码和实体引用失效。仅持久化 Paper 可保存的字段，加载后重建瞬态缓存。实现见 [brain.rs](../src/entity/brain.rs#L1626)，回归见 [brain.rs 测试](../src/entity/brain.rs#L3018) 与 [该行](../src/entity/brain.rs#L3092)。
 - [x] 按 Brain.tick 先清过期记忆，再运行传感器、启动行为、更新运行中行为。实现核心与非核心活动、进入条件、退出擦除、日程、行为时限、组合、权重及一次性行为。活动切换位置按各物种调用点确定。实现见 [brain.rs tick_with](../src/entity/brain.rs#L1727) 与 [brain_ai.rs](../src/server/level/brain_ai.rs#L1927)，行为顺序回归见 [brain.rs 测试](../src/entity/brain.rs#L3357)。
-- [x] 先迁移青蛙验证闭环。按 animal/frog/FrogAi 的 TONGUE、LAY_SPAWN、LONG_JUMP、SWIM、IDLE 顺序测试活动竞争，验证不可达猎物、舌头同步和掉落只触发一次。再用村民验证跨日程和读档。A7、A9 负责逐种最终验收。运行时入口见 [mob_ai.rs](../src/server/level/mob_ai.rs#L2765) 与 [brain_ai.rs](../src/server/level/brain_ai.rs#L1927)；回归见 [phase6_smoke.rs 活动竞争](../tests/phase6_smoke.rs#L3836)、[不可达猎物](../tests/phase6_smoke.rs#L3968)、[舌头同步与单次掉落](../tests/phase6_smoke.rs#L4090)、[村民日程与读档](../tests/phase6_smoke.rs#L4154) 和 [physics_fluid_p3.rs 舌头延迟](../tests/physics_fluid_p3.rs#L1471)。验证命令：`cargo test --lib`、`cargo test --test phase6_smoke`、`cargo test --test physics_fluid_p3`、`cargo test`、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --all -- --check`。
+- [x] 先迁移青蛙验证闭环。按 animal/frog/FrogAi 的 TONGUE、LAY_SPAWN、LONG_JUMP、SWIM、IDLE 顺序测试活动竞争，验证不可达猎物、舌头同步和掉落只触发一次。再用村民验证跨日程和读档。A7、A9 负责逐种最终验收。运行时入口见 [mob_ai.rs](../src/server/level/mob_ai.rs#L2765) 与 [brain_ai.rs](../src/server/level/brain_ai.rs#L1927)；回归见 [phase6_smoke.rs 活动竞争](../tests/phase6_smoke.rs#L3836)、[不可达猎物](../tests/phase6_smoke.rs#L3968)、[舌头同步与单次掉落](../tests/phase6_smoke.rs#L4090)、[村民日程与读档](../tests/phase6_smoke.rs#L4154) 和 [physics_fluid_p3.rs 舌头延迟](../tests/physics_fluid_p3.rs#L1511)。验证命令：`cargo test --lib`、`cargo test --test phase6_smoke`、`cargo test --test physics_fluid_p3`、`cargo test`、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --all -- --check`。
 
 ### A4 第一批　浮水
 
@@ -402,13 +402,13 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 
 - 河豚的 4 条目标注册已关联测试。优先级依次为恐慌 0、膨胀 1、避开玩家 2、随机游泳 4。膨胀不占用移动控制。[水中移动](../tests/phase6_smoke.rs#L17245)检查水中寻路、避让抢占游泳、恐慌抢占避让。随机选点分布和逐刻游速尚未对照。
 - [Paper 专服场景](../tests/phase6_smoke.rs#L17186)用石墙隔开河豚和两格外的猪，第 44 刻采样后移走猪。[12 个采样点](../tests/fixtures/ai/a7_pufferfish.json)中第 1 刻未膨胀，第 41 刻半膨胀，第 42 刻完全膨胀，第 108 刻回到半膨胀，第 148 刻恢复原状。设置 `ZCRAFT_PAPER_SERVER_JAR` 后运行 `cargo test --locked --test phase6_smoke a7_pufferfish_matches_dedicated_paper` 可复测。
-- [威胁与毒刺](../tests/phase6_smoke.rs#L17301)检查鳕鱼豁免、距离、动态移除膨胀目标和禁用 AI 的满膨胀河豚读档后仍可刺伤生物。[玩家接触](../tests/physics_fluid_p3.rs#L1179)检查伤害被免疫时不施毒。运行 `cargo test --locked --test phase6_smoke --test physics_fluid_p3 pufferfish`。
+- [威胁与毒刺](../tests/phase6_smoke.rs#L17301)检查鳕鱼豁免、距离、动态移除膨胀目标和禁用 AI 的满膨胀河豚读档后仍可刺伤生物。[玩家接触](../tests/physics_fluid_p3.rs#L1189)检查伤害被免疫时不施毒。运行 `cargo test --locked --test phase6_smoke --test physics_fluid_p3 pufferfish`。
 
 ### A7 第二批　鳕鱼、鲑鱼和热带鱼
 
 - 三种鱼各有 4 条目标注册。共用[游泳、避让和恐慌测试](../tests/phase6_smoke.rs#L17348)，[跟随首领](../src/server/level/mob_ai/school.rs)不占用移动控制。首领搜索使用鱼群空间索引，按物种、维度、距离和空位过滤。运行时的首领关系不写入存档或桶。
 - [临时 Paper 插件](../tools/PaperSchoolProbe.java)读取每条鱼的群体上限、当前群体大小和跟随状态。[专服对照](../tests/phase6_smoke.rs#L17371)按[快照](../tests/fixtures/ai/a7_schools.json)检查第 100 刻独游、第 240 刻各自三条成群、移除首领后第 480 刻各自两条重新结群。设置 `ZCRAFT_PAPER_SERVER_JAR` 后运行 `cargo test --locked --test phase6_smoke a7_schools_matches_dedicated_paper` 可重新采样。
-- [容量与动态移除](../tests/phase6_smoke.rs#L17474)验证鳕鱼与热带鱼上限 8、鲑鱼上限 5，跟随目标移除后释放空位。[小型鲑鱼狭道](../tests/phase6_smoke.rs#L17428)验证沿一格宽水道跟进、超出 11 格后脱离。[体型对照](../tests/phase6_smoke.rs#L17518)在两个水池间设置一格宽通道，小型和中型鲑鱼能跟过去，宽 1.05 格的大型鲑鱼留在原侧。[热带鱼装桶放生](../tests/physics_fluid_p3.rs#L1597)验证原群体释放空位、放生标志和重新结群。
+- [容量与动态移除](../tests/phase6_smoke.rs#L17474)验证鳕鱼与热带鱼上限 8、鲑鱼上限 5，跟随目标移除后释放空位。[小型鲑鱼狭道](../tests/phase6_smoke.rs#L17428)验证沿一格宽水道跟进、超出 11 格后脱离。[体型对照](../tests/phase6_smoke.rs#L17518)在两个水池间设置一格宽通道，小型和中型鲑鱼能跟过去，宽 1.05 格的大型鲑鱼留在原侧。[热带鱼装桶放生](../tests/physics_fluid_p3.rs#L1629)验证原群体释放空位、放生标志和重新结群。
 - 四种鱼接入水中转向、速度插值、浮力和阻力。运行 `cargo test --locked --lib --test phase6_smoke --test physics_fluid_p3 -- a7_ pufferfish goal_manifest`。狭道、装桶和移动控制使用 Rust 回归。未验证自然生成时的整群初始化、逐刻速度及随机分布。
 
 ### A7 第三批　鱿鱼、发光鱿鱼和海豚
@@ -428,9 +428,16 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 ### A7 第五批　蝌蚪和青蛙
 
 - A7 已覆盖 12/15 种。清单分别验证蝌蚪继承的 3 条鱼类目标和两种生物的 `makeBrain`，删除两条通用闲逛占位。注册测试检查 `MobBrain` 能否实际创建，行为验收由下列场景覆盖。
-- [蝌蚪](../tests/phase6_smoke.rs#L18404)保留恐慌、避开玩家和游动目标，同时运行 CORE 和 IDLE，感知黏液球与攻击者。已有[喂食和锁龄](../tests/physics_fluid_p3.rs#L1358)及[放生后变形](../tests/physics_fluid_p3.rs#L1051)覆盖年龄、名称和持久化。
+- [蝌蚪](../tests/phase6_smoke.rs#L18404)保留恐慌、避开玩家和游动目标，同时运行 CORE 和 IDLE，感知黏液球与攻击者。已有[喂食和锁龄](../tests/physics_fluid_p3.rs#L1383)及[放生后变形](../tests/physics_fluid_p3.rs#L1051)覆盖年龄、名称和持久化。
 - [专服对照](../tests/phase6_smoke.rs#L18442)从年龄 23998 开始，第 1 刻仍为蝌蚪，第 2 刻变为持久化青蛙。另一组成年青蛙在第 50 刻仍未完成配对，第 150 刻已完成。[快照](../tests/fixtures/ai/a7_frogs.json)由 `tools/paper_a4.py --frogs` 采集。Paper 直接设置繁殖状态，ZCraft 通过玩家喂食触发。Rust 另查双亲冷却、单只携卵和新青蛙的长跳冷却。
 - [蛙卵测试](../tests/phase6_smoke.rs#L18536)检查岸边产卵、水源消失后移除、定时孵化 2–5 只持久化蝌蚪和防止重复孵化。通过推进服务器时钟验证时间边界。运行 `cargo test --locked --test phase6_smoke --test physics_fluid_p3 -- frog tadpole`。设置 `ZCRAFT_PAPER_SERVER_JAR` 可重采专服快照。孵化、逐刻游动、配对路线和长跳轨迹未做实时专服对照。
+
+### A7 第六批　美西螈、鹦鹉螺和僵尸鹦鹉螺
+
+- A7 已覆盖 15/15 种，清单的 66/66 条注册均关联回归。本批接入 3 个 Brain，移除 5 条通用占位注册，包括僵尸鹦鹉螺无条件追击玩家的目标。注册及下列固定场景已覆盖，完整行为验收仍按 A11 跟踪。
+- [美西螈](../src/server/level/brain_ai.rs#L151)按装死、战斗、空闲的优先级切换活动，感知 8 格内的水中猎物，退出战斗后保留 2400 刻捕猎冷却。回归检查[装死与再生](../tests/physics_fluid_p3.rs#L1215)、[助攻](../tests/physics_fluid_p3.rs#L1461)、[入桶与放生](../tests/physics_fluid_p3.rs#L946)、[幼体跟随](../tests/phase6_smoke.rs#L18829)和[配对延迟、归还水桶与繁殖冷却](../tests/physics_fluid_p3.rs#L1086)。
+- [两种鹦鹉螺](../src/server/level/mob_ai/nautilus.rs)共享 400 刻仇恨和 80 刻冲锋冷却。[反击与中止](../tests/phase6_smoke.rs#L18783)检查野生成年个体受击后冲锋、诱食中断和驯服后的目标清理。[水下骑乘](../tests/phase6_smoke.rs#L18676)覆盖河豚桶驯服、装鞍、重载、潜游、冲刺冷却、氧气保持和下马后效果到期。[普通种繁殖](../tests/phase6_smoke.rs#L18858)检查幼体继承主人。两项繁殖测试固定亲本位置。
+- [Paper 专服对照](../tests/phase6_smoke.rs#L18587)将每种生物与无 AI 鱿鱼分别放在单格水室，双方关闭水生激活距离限制。第 1 刻均未命中，第 45 刻仅美西螈已造成伤害，此时让鱿鱼攻击两种鹦鹉螺，第 65 刻其各自的鱿鱼生命值均从 10 降到 7。传感器初相位随机，[快照](../tests/fixtures/ai/a7_hunters.json)只比较美西螈是否已命中。运行 `cargo test --locked --test phase6_smoke --test physics_fluid_p3 -- a7_ axolotl`，设置 `ZCRAFT_PAPER_SERVER_JAR` 可重采。水下骑乘仅验证服务端输入和状态，真实客户端、多人抢乘、自由游动轨迹及随机捕猎分布尚未对照。
 
 ### A4–A10　逐族接入
 
