@@ -802,8 +802,10 @@ impl MobCore {
             aware: true,
             attack_cooldown: 0,
             no_action_ticks: 0,
-            persistence_required: matches!(mob_kind, MobKind::Villager | MobKind::IronGolem)
-                || mob_kind.entity_type_name() == "minecraft:ender_dragon",
+            persistence_required: matches!(
+                mob_kind,
+                super::ai::ELDER | MobKind::Villager | MobKind::IronGolem
+            ) || mob_kind.entity_type_name() == "minecraft:ender_dragon",
             attack_goal_ticks: 0,
             aggressive: false,
             stroll_cooldown: 40,
@@ -1432,10 +1434,16 @@ impl SkeletonRangedState {
 }
 
 /// Layer 4 laser beam charge state mounted only on `Guardian`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct GuardianState {
+    pub(crate) speed: f64,
     pub(crate) beam_target: Option<EntityId>,
     pub beam_ticks: u16,
+    pub(crate) warmup: u8,
+    pub(crate) home: Option<crate::core::BlockPos>,
+    pub(crate) age: u32,
+    pub(crate) moving: bool,
+    pub(crate) force_stroll: bool,
 }
 
 /// Layer 4 trade profession/level/XP/uses state mounted on `Villager` and `ZombieVillager`.
@@ -1799,7 +1807,7 @@ pub fn build_mob_entity(
         MobKind::Sheep => {
             builder.add(SheepState::default());
         }
-        MobKind::Guardian => {
+        MobKind::Guardian | super::ai::ELDER => {
             builder.add(GuardianState::default());
         }
         _ => {}

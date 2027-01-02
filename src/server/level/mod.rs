@@ -2026,6 +2026,20 @@ impl ServerLevel {
                 crate::protocol::entity_data::EntityDataValue::Boolean(b.standing),
             ));
         }
+        if let Some(g) = self
+            .entities
+            .get_comp::<crate::entity::GuardianState>(target_id)
+        {
+            mob_metadata.push((
+                16,
+                crate::protocol::entity_data::EntityDataValue::Boolean(g.moving),
+            ));
+            if g.warmup == 0
+                && let Some(v) = g.beam_target
+            {
+                mob_metadata.push((17, crate::protocol::entity_data::EntityDataValue::VarInt(v)));
+            }
+        }
         if let Some(d) = self
             .entities
             .get_comp::<crate::entity::aquatic::DolphinState>(target_id)

@@ -553,7 +553,18 @@ fn step_mob_inner(
         {
             PostMoveMode::FluidOrAir { drag: 1. }
         }
-        NavigationKind::Water if kind == crate::entity::ai::DOLPHIN && !fluid.water() => {
+        NavigationKind::Water if kind.is_guardian() && fluid.water() => {
+            vel.x += intent.x * 0.098;
+            vel.z += intent.z * 0.098;
+            if has_target || intent.length_squared() > 0. {
+                PostMoveMode::FluidOrAir { drag: 0.9 }
+            } else {
+                PostMoveMode::Fish
+            }
+        }
+        NavigationKind::Water
+            if (kind.is_guardian() || kind == crate::entity::ai::DOLPHIN) && !fluid.water() =>
+        {
             let (friction, _) = land_parameters(cache);
             PostMoveMode::Land { friction }
         }

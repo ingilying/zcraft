@@ -557,6 +557,21 @@ impl ServerLevel {
         amount: f32,
         projectile: Option<(Vec3, EntityId)>,
     ) -> DamageOutcome {
+        let spikes = self
+            .entities
+            .get_comp_mut::<crate::entity::GuardianState>(victim_id)
+            .is_some_and(|mut g| {
+                g.force_stroll = true;
+                !g.moving
+            });
+        if spikes
+            && kind == DamageKind::Melee
+            && let Some(source) = attacker_id
+            && source != victim_id
+            && self.entity_health(source).is_some()
+        {
+            self.hurt(source, Some(victim_id), DamageKind::Magic, 2.);
+        }
         let (can_hurt, victim_pos) = {
             let mut q = self.entities.query_one::<(
                 &Transform,

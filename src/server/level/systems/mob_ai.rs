@@ -265,6 +265,7 @@ pub(in crate::server::level) struct Perception {
     zombie_prey: MobGrid,
     illagers: MobGrid,
     fox_land: MobGrid,
+    guardian_prey: MobGrid,
     fox_fish: MobGrid,
     wolf_prey: MobGrid,
     farm_animals: MobGrid,
@@ -322,6 +323,7 @@ impl Perception {
         let mut zombie_prey = MobGrid::new();
         let mut illagers = MobGrid::new();
         let mut fox_land = MobGrid::new();
+        let mut guardian_prey = MobGrid::new();
         let mut fox_fish = MobGrid::new();
         let mut wolf_prey = MobGrid::new();
         let mut turtles = MobGrid::new();
@@ -360,6 +362,15 @@ impl Perception {
                 }
             }
             if !living.dead {
+                if matches!(
+                    core.mob_kind.entity_type_name(),
+                    "minecraft:squid" | "minecraft:glow_squid" | "minecraft:axolotl"
+                ) {
+                    guardian_prey
+                        .entry(spatial_cell(tf.position))
+                        .or_default()
+                        .push((seq, handle));
+                }
                 if matches!(
                     core.mob_kind.entity_type_name(),
                     "minecraft:cod" | "minecraft:salmon" | "minecraft:tropical_fish"
@@ -569,6 +580,7 @@ impl Perception {
             zombie_prey,
             illagers,
             fox_land,
+            guardian_prey,
             fox_fish,
             wolf_prey,
             farm_animals,
@@ -753,6 +765,7 @@ impl Perception {
             TargetClass::ZombieFamily => &self.zombie_prey,
             TargetClass::Illager => &self.illagers,
             TargetClass::FoxLand => &self.fox_land,
+            TargetClass::GuardianPrey => &self.guardian_prey,
             TargetClass::FoxFish => &self.fox_fish,
             TargetClass::WolfPrey => &self.wolf_prey,
             TargetClass::Chicken => &self.farm_animals,
@@ -764,8 +777,17 @@ impl Perception {
             TargetClass::Hostile => &self.hostile_grid,
             TargetClass::Player => unreachable!("players use PlayerGrid"),
         };
+        let player = if class == TargetClass::GuardianPrey {
+            self.players.get(dimension).and_then(|g| {
+                g.nearest_attackable_player(MobKind::Guardian, pos, origin, range, |id, p, _| {
+                    pos.distance_squared(p) > 9. && eligible(id, p)
+                })
+            })
+        } else {
+            None
+        };
         if grid.is_empty() {
-            return None;
+            return player;
         }
         let search_box = Aabb {
             min_x: mob_box.min_x - range,
@@ -777,7 +799,8 @@ impl Perception {
         };
         let cell_range =
             range + (mob_box.max_x - mob_box.min_x).max(mob_box.max_z - mob_box.min_z) * 0.5 + 1.0;
-        let mut best: Option<(f64, usize, EntityId, Vec3)> = None;
+        let mut best: Option<(f64, usize, EntityId, Vec3)> =
+            player.map(|(id, p)| (origin.distance_squared(p), 0, id, p));
         for nx in cells(pos.x, cell_range) {
             for nz in cells(pos.z, cell_range) {
                 let Some(bucket) = grid.get(&(nx, nz)) else {
@@ -803,6 +826,8 @@ impl Perception {
                     }
                     let d2 = tf.position.distance_squared(origin);
                     if tf.position.distance_squared(pos) <= range * range
+                        && (class != TargetClass::GuardianPrey
+                            || tf.position.distance_squared(pos) > 9.)
                         && best.is_none_or(|(d, s, _, _)| {
                             d2.total_cmp(&d).then_with(|| seq.cmp(&s)).is_lt()
                         })

@@ -13,7 +13,7 @@ impl ServerLevel {
             );
         }
     }
-    fn marine_event(&self, id: EntityId, event: u8) {
+    pub(super) fn marine_event(&self, id: EntityId, event: u8) {
         self.broadcast_to_observers(
             &self.entity_dimension(id),
             id,

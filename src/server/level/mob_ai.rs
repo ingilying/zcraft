@@ -1626,7 +1626,8 @@ impl ServerLevel {
             if stopped_any
                 && matches!(
                     goal,
-                    MobGoal::LookAtStrider
+                    MobGoal::LookAtGuardian
+                        | MobGoal::LookAtStrider
                         | MobGoal::Beg
                         | MobGoal::LookAtPlayer
                         | MobGoal::RandomLookAround
@@ -2149,6 +2150,11 @@ impl ServerLevel {
             let baby = age.as_ref().is_some_and(|a| a.is_baby);
             let evaluate = |def: &GoalDefinition<MobGoal>, running: bool| {
                 let goal = def.goal;
+                let range = if goal == MobGoal::LookAtGuardian {
+                    12.
+                } else {
+                    range
+                };
                 if let Some(slot) = goal.tempt_slot() {
                     if (inputs.has_target && !kind.is_feline()) || pet {
                         return false;
@@ -2247,7 +2253,12 @@ impl ServerLevel {
                         sulfur_items.set(found);
                         found.is_some()
                     }
-                    MobGoal::LookAtStrider | MobGoal::Beg | MobGoal::LookAtPlayer if running => {
+                    MobGoal::LookAtGuardian
+                    | MobGoal::LookAtStrider
+                    | MobGoal::Beg
+                    | MobGoal::LookAtPlayer
+                        if running =>
+                    {
                         if kind == crate::entity::ai::PANDADATA && !self.panda_can_perform(id) {
                             return false;
                         }
@@ -2271,12 +2282,28 @@ impl ServerLevel {
                             })
                         })
                     }
-                    MobGoal::LookAtStrider | MobGoal::Beg | MobGoal::LookAtPlayer => {
+                    MobGoal::LookAtGuardian
+                    | MobGoal::LookAtStrider
+                    | MobGoal::Beg
+                    | MobGoal::LookAtPlayer => {
                         if goal == MobGoal::LookAtPlayer
                             && kind == crate::entity::ai::PANDADATA
                             && !self.panda_can_perform(id)
                         {
                             return false;
+                        }
+                        if goal == MobGoal::LookAtGuardian {
+                            if rng.borrow_mut().next_f32() >= 0.01 {
+                                return false;
+                            }
+                            let other=self.entities.query::<(&EntityIdentity,&LivingStats,&Transform,&GuardianState)>().iter().filter_map(|(e,l,t,_)|{
+ let dist=t.position.distance_squared(inputs.pos);
+ if e.id==id || l.dead || e.dimension!=inputs.dim || dist>=144. {return None;}
+ let p=Vec3::new(t.position.x,t.position.y+self.entities.get_comp::<Collider>(e.id)?.height*0.5,t.position.z);
+ BlockCollisionTable::global().clear_ray(eye,p,|b|self.get_world_block_sync(inputs.dim,b)).then_some((e.id,dist))
+ }).min_by(|a,b|a.1.total_cmp(&b.1));
+                            watching.set(other.map(|p| p.0));
+                            return other.is_some();
                         }
                         if goal != MobGoal::Beg && !try_look(&mut rng.borrow_mut()) {
                             return false;
@@ -3271,6 +3298,62 @@ impl ServerLevel {
                     }
                     MobGoal::PufferfishPuff => inputs.puffer_threat,
                     MobGoal::FollowFlockLeader => leader.is_some(),
+                    MobGoal::GuardianBeam => inputs.has_target,
+                    MobGoal::GuardianHome => {
+                        if running {
+                            return look.stroll.is_some()
+                                && (!look.admitted || self.active_block_goal(id).is_some());
+                        }
+                        let Some(home) = self
+                            .entities
+                            .get_comp::<GuardianState>(id)
+                            .and_then(|g| g.home)
+                        else {
+                            return false;
+                        };
+                        let center = Vec3::new(
+                            home.x as f64 + 0.5,
+                            home.y as f64 + 0.5,
+                            home.z as f64 + 0.5,
+                        );
+                        if inputs.pos.distance_squared(center) < 256. {
+                            return false;
+                        }
+                        stroll.set(Some(home));
+                        true
+                    }
+                    MobGoal::RandomStroll if kind.is_guardian() => {
+                        if running {
+                            return look.stroll.is_some()
+                                && (!look.admitted || self.active_block_goal(id).is_some());
+                        }
+                        let Some(mut g) = self.entities.get_comp_mut::<GuardianState>(id) else {
+                            return false;
+                        };
+                        if !g.force_stroll
+                            && (no_action >= 100
+                                || rng.borrow_mut().next_u32_bounded(reduced_tick_delay(
+                                    if kind == MobKind::Guardian { 80 } else { 400 },
+                                )) != 0)
+                        {
+                            return false;
+                        }
+                        let mut cache =
+                            OwnedChunkReadCache::new(self.chunks_for_dimension(inputs.dim));
+                        let dest = swim_destination(
+                            &mut cache,
+                            inputs.pos,
+                            &mut rng.borrow_mut(),
+                            10,
+                            7,
+                            None,
+                        );
+                        if dest.is_some() {
+                            g.force_stroll = false;
+                        }
+                        stroll.set(dest);
+                        dest.is_some()
+                    }
                     MobGoal::FishSwim => {
                         if !running && leader.is_some() {
                             return false;
@@ -3880,7 +3963,9 @@ impl ServerLevel {
                     MobGoal::AvoidEntity(_) if started => {
                         look.escape = escape.get().map(|(target, goal)| (target, goal, false));
                     }
-                    MobGoal::FishSwim | MobGoal::RandomStroll if farm_or_hostile => {
+                    MobGoal::GuardianHome | MobGoal::FishSwim | MobGoal::RandomStroll
+                        if farm_or_hostile =>
+                    {
                         look.stroll = if started { stroll.get() } else { None };
                         look.admitted = false;
                     }
@@ -3935,13 +4020,19 @@ impl ServerLevel {
                             }
                         }
                     }
-                    MobGoal::LookAtStrider | MobGoal::Beg | MobGoal::LookAtPlayer if started => {
+                    MobGoal::LookAtGuardian
+                    | MobGoal::LookAtStrider
+                    | MobGoal::Beg
+                    | MobGoal::LookAtPlayer
+                        if started =>
+                    {
                         look.look_player = watching.get();
                         look.look_ticks = watch_duration(rng);
                     }
-                    MobGoal::LookAtStrider | MobGoal::Beg | MobGoal::LookAtPlayer => {
-                        look.look_player = None
-                    }
+                    MobGoal::LookAtGuardian
+                    | MobGoal::LookAtStrider
+                    | MobGoal::Beg
+                    | MobGoal::LookAtPlayer => look.look_player = None,
                     MobGoal::RandomLookAround if started => {
                         (look.look_angle, look.look_ticks) = turn_duration(rng);
                     }
@@ -4082,7 +4173,8 @@ impl ServerLevel {
                     state.idle_goal = Some(def.goal);
                     state.shelter = look.shelter;
                 }
-                MobGoal::LookAtStrider
+                MobGoal::LookAtGuardian
+                | MobGoal::LookAtStrider
                 | MobGoal::Beg
                 | MobGoal::LookAtPlayer
                 | MobGoal::RandomLookAround
@@ -4090,11 +4182,20 @@ impl ServerLevel {
                 {
                     let target = if matches!(
                         def.goal,
-                        MobGoal::LookAtStrider | MobGoal::Beg | MobGoal::LookAtPlayer
+                        MobGoal::LookAtGuardian
+                            | MobGoal::LookAtStrider
+                            | MobGoal::Beg
+                            | MobGoal::LookAtPlayer
                     ) {
                         look.look_player.and_then(|pid| {
                             let p = self.entities.position(pid)?;
-                            if def.goal == MobGoal::LookAtStrider {
+                            if def.goal == MobGoal::LookAtGuardian {
+                                Some(Vec3::new(
+                                    p.x,
+                                    p.y + self.entities.get_comp::<Collider>(pid)?.height * 0.5,
+                                    p.z,
+                                ))
+                            } else if def.goal == MobGoal::LookAtStrider {
                                 // MobCore is already borrowed by the goal selector for this archetype.
                                 let col = self.entities.get_comp::<Collider>(pid)?;
                                 Some(super::strider_ai::eye(p, &col))
@@ -4435,6 +4536,7 @@ impl ServerLevel {
                 | MobGoal::SulfurCubeSearchForItems
                 | MobGoal::FollowOwner
                 | MobGoal::FollowMob
+                | MobGoal::GuardianHome
                 | MobGoal::FishSwim
                 | MobGoal::RandomStroll
                     if state.idle_goal.is_none() =>
@@ -5589,6 +5691,9 @@ impl ServerLevel {
             // skip AI unless Paper's `spawnerNerfedMobsShouldJump` runs `goalFloat` + `jumpControl`.
             if no_ai {
                 continue;
+            }
+            if aware && mob_kind == crate::entity::ai::ELDER {
+                self.elder_tick(mob_id, &dim_id, mob_pos);
             }
             if mob_kind == STRIDER {
                 self.tick_strider(mob_id, &dim_id, mob_pos, collider);
@@ -7544,7 +7649,8 @@ impl ServerLevel {
                     let stroll_goal = matches!(
                         active_goal,
                         Some(
-                            MobGoal::FishSwim
+                            MobGoal::GuardianHome
+                                | MobGoal::FishSwim
                                 | MobGoal::RandomStroll
                                 | MobGoal::SilverfishMergeWithStone
                         )
@@ -8404,7 +8510,7 @@ impl ServerLevel {
                     controls.move_control.set_wait();
                 }
             }
-            if mob_kind == MobKind::Guardian
+            if mob_kind.is_guardian()
                 && self.tick_guardian_beam(
                     mob_id,
                     &dim_id,
@@ -8501,6 +8607,7 @@ impl ServerLevel {
                 sulfur_opt,
                 phantom_opt,
                 aquatic,
+                guardian,
             )) = self.entities.query_handle_mut::<(
                 &mut Transform,
                 &MobNavigation,
@@ -8512,6 +8619,7 @@ impl ServerLevel {
                 Option<&SulfurCubeState>,
                 Option<&mut PhantomState>,
                 Option<&mut crate::entity::aquatic::AquaticMob>,
+                Option<&mut GuardianState>,
             )>(mob_handle)
             {
                 let old_yaw = tf.yaw;
@@ -8520,7 +8628,28 @@ impl ServerLevel {
                 let old_body_yaw = controls.body_yaw;
                 let bb_width = collider.half_width * 2.0;
                 let cube_size = size_opt.map(|s| s.0);
-                let velocity = if let (Some(cube), Some(size)) = (cube_opt, cube_size) {
+                let velocity = if let Some(g) = guardian {
+                    let old = g.moving;
+                    let v = g.steer(mob_id, tf, controls, nav.is_done(), ent_vel, move_speed);
+                    if g.moving != old {
+                        metadata_broadcasts.push((
+                            dim_id.clone(),
+                            mob_id,
+                            vec![(16, EntityDataValue::Boolean(g.moving))],
+                        ));
+                    }
+                    controls.look_control.tick(
+                        mob_pos,
+                        eye.y,
+                        nav.is_done(),
+                        controls.body_yaw,
+                        &mut controls.head_yaw,
+                        &mut tf.pitch,
+                        LookControl::DEFAULT_MAX_HEAD_Y_ROT,
+                        false,
+                    );
+                    v
+                } else if let (Some(cube), Some(size)) = (cube_opt, cube_size) {
                     if sulfur_opt.is_some_and(|s| s.has_body_item()) {
                         let mut wrapped = tf.yaw % 90.0;
                         if wrapped >= 45.0 {
@@ -8995,7 +9124,30 @@ impl ServerLevel {
         }
         for (guardian_id, target_id) in beam_attacks {
             if self.valid_mob_attack(guardian_id, target_id) {
-                self.hurt(target_id, Some(guardian_id), DamageKind::Generic, 7.0);
+                let elder = self.mob_kind(guardian_id) == Some(crate::entity::ai::ELDER);
+                let magic = 1.
+                    + if elder { 2. } else { 0. }
+                    + if self.level_data.difficulty == 3 {
+                        2.
+                    } else {
+                        0.
+                    };
+                // Paper applies the larger second hit only for the excess during invulnerability.
+                if self.hurt(target_id, Some(guardian_id), DamageKind::Magic, magic)
+                    && self.entity_health(target_id).is_some_and(|h| h > 0.)
+                {
+                    let delay = self
+                        .with_living_mut(target_id, |l| std::mem::take(&mut l.invulnerable_ticks))
+                        .unwrap_or_default();
+                    if !self.hurt(
+                        target_id,
+                        Some(guardian_id),
+                        DamageKind::Melee,
+                        if elder { 8. } else { 6. } - magic,
+                    ) {
+                        self.with_living_mut(target_id, |l| l.invulnerable_ticks = delay);
+                    }
+                }
             }
         }
         for (eid, damage) in fall_damage {
@@ -9810,7 +9962,10 @@ impl ServerLevel {
         beam_attacks: &mut Vec<(EntityId, EntityId)>,
     ) -> bool {
         let beam_target = nearest.filter(|&(target_id, pos)| {
-            if mob_pos.distance_squared(pos) <= 9.0 {
+            if !self.mob_is_goal_running(mob_id, MobGoal::GuardianBeam)
+                || (self.mob_kind(mob_id) == Some(MobKind::Guardian)
+                    && mob_pos.distance_squared(pos) <= 9.)
+            {
                 return false;
             }
             let target_eye = self.target_eye(target_id, pos);
@@ -9823,20 +9978,33 @@ impl ServerLevel {
             .get_comp::<GuardianState>(mob_id)
             .and_then(|g| g.beam_target);
         if let Some((target, _)) = beam_target {
+            let duration = if self.mob_kind(mob_id) == Some(MobKind::Guardian) {
+                80
+            } else {
+                60
+            };
             let mut fired = false;
+            let mut started = false;
             if let Some(guardian) = self.entities.query_one_mut::<&mut GuardianState>(mob_id) {
                 if previous != Some(target) {
                     guardian.beam_ticks = 0;
+                    guardian.warmup = 10;
                     guardian.beam_target = Some(target);
                 }
-                guardian.beam_ticks += 1;
-                fired = guardian.beam_ticks >= 80;
+                if guardian.warmup > 0 {
+                    guardian.warmup -= 1;
+                    started = guardian.warmup == 0;
+                } else {
+                    guardian.beam_ticks += 1;
+                }
+                fired = guardian.beam_ticks >= duration;
                 if fired {
                     guardian.beam_ticks = 0;
                     guardian.beam_target = None;
                 }
             }
-            if previous != Some(target) {
+            if started {
+                self.marine_event(mob_id, 21);
                 metadata_broadcasts.push((
                     dim_id.to_owned(),
                     mob_id,
@@ -9845,6 +10013,7 @@ impl ServerLevel {
             }
             if fired {
                 beam_attacks.push((mob_id, target));
+                self.stop_guardian_attack(mob_id);
                 metadata_broadcasts.push((
                     dim_id.to_owned(),
                     mob_id,
@@ -9854,6 +10023,7 @@ impl ServerLevel {
             return true;
         }
         if previous.is_some() {
+            self.stop_guardian_attack(mob_id);
             if let Some(guardian) = self.entities.query_one_mut::<&mut GuardianState>(mob_id) {
                 guardian.beam_ticks = 0;
                 guardian.beam_target = None;
@@ -14302,5 +14472,6 @@ pub(super) fn sample_ground_weighted(
 mod bee;
 mod equine;
 mod fox;
+mod guardian;
 mod marine;
 mod school;

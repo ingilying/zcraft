@@ -559,6 +559,8 @@ impl MobKind {
             BEE | FOX => 0.3,
             STRIDER => 0.175,
             DOLPHIN => 1.2,
+            Self::Guardian => 0.5,
+            ELDER => 0.3,
             k if k.is_abstract_fish() => 0.7,
             Self::Generic(_) => 0.10,
             Self::Enderman | Self::Spider | Self::Piglin => 0.16,
@@ -571,7 +573,6 @@ impl MobKind {
             | Self::Blaze
             | Self::WitherSkeleton
             | Self::Drowned
-            | Self::Guardian
             | Self::Phantom
             | Self::Giant
             | Self::Illusioner => 0.14,
@@ -996,6 +997,9 @@ pub enum MobGoal {
     BeeWander,
     FoxSleep,
     GoToLava,
+    GuardianBeam,
+    GuardianHome,
+    LookAtGuardian,
     LookAtStrider,
     RaidGarden,
     PandaSit,
@@ -1042,7 +1046,8 @@ impl MobGoal {
     pub const fn requires_update_every_tick(self) -> bool {
         matches!(
             self,
-            Self::SquidFlee
+            Self::GuardianBeam
+                | Self::SquidFlee
                 | Self::RandomStand
                 | Self::CatLieOnBlock
                 | Self::CatSitOnBlock
@@ -1100,7 +1105,10 @@ pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
         MobGoal::MoveThroughVillage => GOAL_MOVE,
         MobGoal::RestrictSun => 0,
         MobGoal::FleeSun => GOAL_MOVE,
-        MobGoal::LookAtStrider | MobGoal::Beg | MobGoal::LookAtPlayer => GOAL_LOOK,
+        MobGoal::GuardianBeam | MobGoal::GuardianHome => GOAL_MOVE | GOAL_LOOK,
+        MobGoal::LookAtGuardian | MobGoal::LookAtStrider | MobGoal::Beg | MobGoal::LookAtPlayer => {
+            GOAL_LOOK
+        }
         MobGoal::RandomLookAround => GOAL_MOVE | GOAL_LOOK,
         MobGoal::EatBlock => GOAL_MOVE | GOAL_LOOK | GOAL_JUMP,
         MobGoal::RunWild => GOAL_MOVE,
@@ -1271,6 +1279,9 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
         MobGoal::BeeWander => 8,
         MobGoal::FoxSleep => 7,
         MobGoal::GoToLava => 4,
+        MobGoal::GuardianBeam => 4,
+        MobGoal::GuardianHome => 5,
+        MobGoal::LookAtGuardian => 8,
         MobGoal::LookAtStrider => 9,
         MobGoal::RaidGarden => 5,
         MobGoal::PandaSit => 7,
@@ -1418,6 +1429,8 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
         ("minecraft:ocelot", MobGoal::Breed) => 9,
         ("minecraft:ocelot", MobGoal::LookAtPlayer) => 11,
         ("minecraft:witch", MobGoal::LookAtPlayer | MobGoal::RandomLookAround) => 3,
+        ("minecraft:guardian" | "minecraft:elder_guardian", MobGoal::RandomLookAround) => 9,
+        ("minecraft:guardian" | "minecraft:elder_guardian", MobGoal::LookAtPlayer) => 8,
         ("minecraft:dolphin", MobGoal::RandomLookAround) => 4,
         ("minecraft:dolphin", MobGoal::LookAtPlayer) => 5,
         ("minecraft:dolphin", MobGoal::MeleeChase) => 6,
@@ -1579,6 +1592,12 @@ pub(crate) const ZOMBIE_HORSE: MobKind = generic_kind("minecraft:zombie_horse");
 pub(crate) const SKELETON_HORSE: MobKind = generic_kind("minecraft:skeleton_horse");
 pub(crate) const LLAMA: MobKind = generic_kind("minecraft:llama");
 pub(crate) const TRADER_LLAMA: MobKind = generic_kind("minecraft:trader_llama");
+pub(crate) const ELDER: MobKind = generic_kind("minecraft:elder_guardian");
+impl MobKind {
+    pub(crate) fn is_guardian(self) -> bool {
+        matches!(self, Self::Guardian | ELDER)
+    }
+}
 pub(crate) const DOLPHIN: MobKind = generic_kind("minecraft:dolphin");
 pub(crate) const SQUID: MobKind = generic_kind("minecraft:squid");
 pub(crate) const BEE: MobKind = generic_kind("minecraft:bee");
@@ -1591,6 +1610,7 @@ pub(crate) const PANDADATA: MobKind = generic_kind("minecraft:panda");
 /// Registration priority of target `goal` on `kind`, per the Paper `addGoal` priority.
 pub(crate) const fn target_goal_priority(kind: MobKind, goal: TargetGoal) -> u8 {
     match (kind, goal) {
+        (_, TargetGoal::Nearest(TargetClass::GuardianPrey)) => 1,
         (FOX, TargetGoal::OwnerHurtBy) => 3,
         (FOX, TargetGoal::Nearest(_)) => 4,
         (LLAMA | TRADER_LLAMA, TargetGoal::Nearest(_)) => 2,
@@ -1679,6 +1699,7 @@ pub(crate) const fn target_goal_flags(kind: MobKind, goal: TargetGoal) -> u8 {
 /// in registration order, and the incumbent keeps TARGET while it is valid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetClass {
+    GuardianPrey,
     FoxFish,
     FoxLand,
     Illager,
@@ -1807,6 +1828,8 @@ impl TargetGoal {
             ResetUniversalAnger.register(MobKind::IronGolem);
         const PIGLIN_ZOMBIE_RESET_ANGER: GoalDefinition<TargetGoal> =
             ResetUniversalAnger.register(MobKind::ZombifiedPiglin);
+        const GUARDIANS: [GoalDefinition<TargetGoal>; 1] =
+            TargetGoal::with_slots([Nearest(GuardianPrey).register(MobKind::Guardian)]);
         const DOLPHIN_TABLE: [GoalDefinition<TargetGoal>; 1] =
             TargetGoal::with_slots([HurtBy.register(DOLPHIN)]);
         const BEE_HURT: GoalDefinition<TargetGoal> = HurtBy.register(BEE);
@@ -1948,6 +1971,7 @@ impl TargetGoal {
             LLAMA => &LLAMA_TABLE,
             TRADER_LLAMA => &TRADER_LLAMA_TABLE,
             FOX => &FOX_TABLE,
+            MobKind::Guardian | ELDER => &GUARDIANS,
             DOLPHIN => &DOLPHIN_TABLE,
             SQUID | MobKind::GlowSquid => &[],
             BEE => &BEE_TABLE,
@@ -2446,7 +2470,9 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::FollowParent,
             MobGoal::RandomStroll,
         ],
-        MobKind::Generic(_) if kind.is_hostile() && kind.attack_damage() > 0.0 => {
+        MobKind::Generic(_)
+            if !kind.is_guardian() && kind.is_hostile() && kind.attack_damage() > 0.0 =>
+        {
             &[MobGoal::MeleeChase, MobGoal::RandomStroll]
         }
         SQUID | MobKind::GlowSquid => &[MobGoal::SquidRandom, MobGoal::SquidFlee],
@@ -2465,6 +2491,14 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::FollowBoat,
             MobGoal::FollowNautilus,
             MobGoal::AvoidGuardian,
+        ],
+        MobKind::Guardian | ELDER => &[
+            MobGoal::GuardianBeam,
+            MobGoal::GuardianHome,
+            MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::LookAtGuardian,
+            MobGoal::RandomLookAround,
         ],
         MobKind::Generic(_) => &[MobGoal::RandomStroll],
         MobKind::Pig => &[
@@ -2558,7 +2592,7 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::CubeMobRandomDirection,
             MobGoal::CubeMobKeepOnJumping,
         ],
-        MobKind::Guardian => &[MobGoal::MeleeChase, MobGoal::RandomStroll],
+
         MobKind::Phantom => &[
             MobGoal::PhantomAttackStrategy,
             MobGoal::PhantomSweepAttack,
@@ -4290,6 +4324,9 @@ mod tests {
             MobGoal::BeeWander => "BeeWander",
             MobGoal::FoxSleep => "FoxSleep",
             MobGoal::GoToLava => "GoToLava",
+            MobGoal::GuardianBeam => "GuardianBeam",
+            MobGoal::GuardianHome => "GuardianHome",
+            MobGoal::LookAtGuardian => "LookAtGuardian",
             MobGoal::LookAtStrider => "LookAtStrider",
             MobGoal::RaidGarden => "RaidGarden",
             MobGoal::PandaSit => "PandaSit",
@@ -4404,6 +4441,9 @@ mod tests {
             MobGoal::PufferfishPuff,
             MobGoal::FoxSleep,
             MobGoal::GoToLava,
+            MobGoal::GuardianBeam,
+            MobGoal::GuardianHome,
+            MobGoal::LookAtGuardian,
             MobGoal::LookAtStrider,
             MobGoal::RaidGarden,
             MobGoal::PandaSit,
@@ -4466,6 +4506,7 @@ mod tests {
             TargetGoal::Nearest(TargetClass::ZombieFamily),
             TargetGoal::Nearest(TargetClass::Illager),
             TargetGoal::Nearest(TargetClass::FoxLand),
+            TargetGoal::Nearest(TargetClass::GuardianPrey),
             TargetGoal::Nearest(TargetClass::FoxFish),
             TargetGoal::Nearest(TargetClass::Rabbit),
             TargetGoal::Nearest(TargetClass::Chicken),
@@ -4518,6 +4559,7 @@ mod tests {
             TargetGoal::Nearest(TargetClass::ZombieFamily) => "NearestZombieFamily",
             TargetGoal::Nearest(TargetClass::Illager) => "NearestIllager",
             TargetGoal::Nearest(TargetClass::FoxLand) => "NearestFoxLand",
+            TargetGoal::Nearest(TargetClass::GuardianPrey) => "NearestGuardianPrey",
             TargetGoal::Nearest(TargetClass::FoxFish) => "NearestFoxFish",
             TargetGoal::Nearest(TargetClass::Rabbit) => "NearestRabbit",
             TargetGoal::Nearest(TargetClass::Chicken) => "NearestChicken",
