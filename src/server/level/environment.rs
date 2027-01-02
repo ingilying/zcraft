@@ -323,9 +323,15 @@ impl ServerLevel {
                     let has_water_breathing =
                         crate::entity::has_effect(active_effects, "minecraft:water_breathing")
                             || crate::entity::has_effect(active_effects, "minecraft:conduit_power");
+                    // Breath of the Nautilus prevents air loss without refilling the supply.
                     if has_water_breathing {
                         living.air_supply = (living.air_supply + 4).min(MAX_AIR_SUPPLY);
-                    } else if !breathes_underwater(ident.entity_type_id) {
+                    } else if !breathes_underwater(ident.entity_type_id)
+                        && !crate::entity::has_effect(
+                            active_effects,
+                            "minecraft:breath_of_the_nautilus",
+                        )
+                    {
                         let respiration_lvl = player_opt
                             .and_then(|p| {
                                 crate::entity::mining::enchantment_level(

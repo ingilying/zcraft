@@ -759,6 +759,13 @@ impl ServerLevel {
         let Some(vehicle_id) = vehicle_id else {
             return false;
         };
+        if let Some(mut n) = self
+            .entities
+            .get_comp_mut::<crate::entity::components::NautilusState>(vehicle_id)
+        {
+            n.jump = 0.;
+            n.input = 0;
+        }
         if let Some(h) = self
             .entities
             .query_one_mut::<&mut crate::entity::components::EquineState>(vehicle_id)

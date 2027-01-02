@@ -2028,5 +2028,9 @@ pub(crate) struct SpearEngagement {
 
 #[derive(Default)]
 pub(crate) struct NautilusState {
+    pub saddle: Option<ItemStack>,
+    pub input: u8,
+    pub jump: f32,
+    pub dash: u8,
     pub charge: Option<(Vec3, Vec3)>,
 }

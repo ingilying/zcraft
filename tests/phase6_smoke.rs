@@ -18673,6 +18673,113 @@ async fn a7_hunters_match_dedicated_paper() {
 }
 
 #[tokio::test]
+async fn a7_nautilus_ride() {
+    for name in ["nautilus", "zombie_nautilus"] {
+        let (mut level, h, mut rx) = a4_scene_handle().await;
+        marine_pool(&level, 96);
+        let pos = Vec3::new(10.5, 85., 8.5);
+        let id = level
+            .spawn_mob(MobKind::by_name(name).unwrap(), pos)
+            .unwrap();
+        level.set_entity_position(1, Vec3::new(11.5, 85., 8.5));
+        level.with_player_mut(1, |p| p.game_mode = GameMode::Survival);
+        level.set_ai_random_seed(0);
+        for _ in 0..35 {
+            level.with_player_mut(1, |p| {
+                p.inventory.set(
+                    36,
+                    ItemStack::from_name("minecraft:pufferfish_bucket", 1).unwrap(),
+                )
+            });
+            h.send(LevelAction::PlayerInteract {
+                entity_id: 1,
+                target_id: id,
+                hand: 0,
+            });
+            level.tick().await;
+            drain(&mut rx);
+            assert_eq!(
+                level.with_player(1, |p| p.inventory.get(36).clone()),
+                ItemStack::from_name("minecraft:water_bucket", 1)
+            );
+            if level.mob_owner_uuid(id).flatten().is_some() {
+                break;
+            }
+        }
+        assert_eq!(level.mob_owner_uuid(id), Some(level.entity_uuid(1)));
+        level.with_player_mut(1, |p| {
+            p.inventory
+                .set(36, ItemStack::from_name("minecraft:saddle", 1).unwrap())
+        });
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: id,
+            hand: 0,
+        });
+        level.tick().await;
+        let tag = level.entity_to_nbt(id).unwrap();
+        assert!(
+            tag.get_compound("equipment")
+                .unwrap()
+                .get_compound("saddle")
+                .is_some()
+        );
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+        assert_eq!(level.mob_owner_uuid(id), Some(level.entity_uuid(1)));
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: id,
+            hand: 0,
+        });
+        level.tick().await;
+        assert_eq!(
+            level.with_player(1, |p| p.riding_vehicle_id),
+            Some(Some(id))
+        );
+        level.set_entity_transform(1, pos, Some(0.), Some(-60.), false);
+        level.with_living_mut(1, |l| l.air_supply = 100);
+        h.send(LevelAction::PlayerInput {
+            entity_id: 1,
+            flags: 1,
+        });
+        h.send(LevelAction::PlayerCommandState {
+            entity_id: 1,
+            action: 3,
+            data: 90,
+        });
+        level.tick().await;
+        assert!(level.has_effect(1, "minecraft:breath_of_the_nautilus"));
+        assert_eq!(level.entity_living(1).unwrap().air_supply, 100);
+        assert!(
+            level.entity_velocity(id).unwrap().y > 0.7,
+            "{name} {:?}",
+            level.entity_velocity(id)
+        );
+        level.set_entity_velocity(id, Vec3::ZERO);
+        h.send(LevelAction::PlayerCommandState {
+            entity_id: 1,
+            action: 3,
+            data: 90,
+        });
+        level.tick().await;
+        let y = level.entity_velocity(id).unwrap().y;
+        assert!(y > 0. && y < 0.1, "{name} {y}");
+        h.send(LevelAction::PlayerInput {
+            entity_id: 1,
+            flags: 32,
+        });
+        level.tick().await;
+        assert_eq!(level.with_player(1, |p| p.riding_vehicle_id), Some(None));
+        for _ in 0..65 {
+            level.tick().await;
+            drain(&mut rx);
+        }
+        assert!(!level.has_effect(1, "minecraft:breath_of_the_nautilus"));
+    }
+}
+
+#[tokio::test]
 async fn a7_nautilus_interrupts_charge() {
     for name in ["nautilus", "zombie_nautilus"] {
         let (mut level, mut rx) = a4_scene().await;
@@ -18745,4 +18852,45 @@ async fn a7_axolotl_follows_adult() {
     level.remove_entity(adult);
     level.tick().await;
     assert!(!level.mob_brain_has_memory(baby, MemoryModuleType::NearestVisibleAdult));
+}
+
+#[tokio::test]
+async fn a7_nautilus_breeding_inherits_owner() {
+    let (mut level, h, mut rx) = a4_scene_handle().await;
+    marine_pool(&level, 90);
+    let kind = MobKind::by_name("nautilus").unwrap();
+    let parents = [10., 11.].map(|x| level.spawn_mob(kind, Vec3::new(x, 84., 8.5)).unwrap());
+    let owner = level.entity_uuid(1);
+    level.set_entity_position(1, Vec3::new(10.5, 84., 10.));
+    level.with_player_mut(1, |p| {
+        p.game_mode = GameMode::Survival;
+        p.inventory
+            .set(36, ItemStack::from_name("minecraft:cod", 2).unwrap());
+    });
+    for id in parents {
+        level.set_mob_owner_uuid(id, owner);
+        h.send(LevelAction::PlayerInteract {
+            entity_id: 1,
+            target_id: id,
+            hand: 0,
+        });
+    }
+    for tick in 1..=150 {
+        for (id, x) in parents.into_iter().zip([10., 11.]) {
+            level.set_entity_position(id, Vec3::new(x, 84., 8.5));
+        }
+        level.tick().await;
+        drain(&mut rx);
+        let family = level.find_mobs_by_kind(kind);
+        if tick < 60 {
+            assert_eq!(family.len(), 2);
+        }
+        if family.len() == 3 {
+            let baby = family.into_iter().find(|id| !parents.contains(id)).unwrap();
+            assert_eq!(level.mob_is_baby(baby), Some(true));
+            assert_eq!(level.mob_owner_uuid(baby), Some(owner));
+            return;
+        }
+    }
+    panic!("no nautilus offspring");
 }

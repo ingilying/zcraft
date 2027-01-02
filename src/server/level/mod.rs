@@ -2109,6 +2109,24 @@ impl ServerLevel {
         {
             mob_metadata.extend(fox.metadata());
         }
+        if let Some(n) = self
+            .entities
+            .get_comp::<crate::entity::components::NautilusState>(target_id)
+        {
+            if let Some(stack) = &n.saddle {
+                equipment.push((7, stack.clone()));
+            }
+            if self.mob_owner_uuid(target_id).flatten().is_some() {
+                mob_metadata.push((
+                    crate::protocol::entity_data::DATA_TAME_FLAGS,
+                    crate::protocol::entity_data::EntityDataValue::Byte(4),
+                ));
+            }
+            mob_metadata.push((
+                20,
+                crate::protocol::entity_data::EntityDataValue::Boolean(n.dash >= 34),
+            ));
+        }
         if let Some(s) = self
             .entities
             .get_comp::<crate::entity::components::StriderState>(target_id)

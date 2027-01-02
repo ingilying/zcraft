@@ -218,8 +218,13 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
         }
     }
     if let Some(saddle) = entity
-        .get::<&super::components::EquineState>()
-        .and_then(|h| h.saddle.clone())
+        .get::<&super::components::NautilusState>()
+        .and_then(|n| n.saddle.clone())
+        .or_else(|| {
+            entity
+                .get::<&super::components::EquineState>()
+                .and_then(|h| h.saddle.clone())
+        })
         .or_else(|| {
             entity
                 .get::<&super::components::StriderState>()
@@ -765,6 +770,14 @@ pub fn entity_from_nbt_at(
         h.trap = tag.get_byte("SkeletonTrap") == Some(1);
         h.trap_time = tag.get_int("SkeletonTrapTime").unwrap_or_default();
         h.saddle = tag
+            .get_compound("equipment")
+            .and_then(|e| e.get_compound("saddle"))
+            .filter(|v| v.get_string("id") == Some("minecraft:saddle"))
+            .and_then(ItemStack::from_nbt)
+            .filter(|i| !i.is_empty());
+    }
+    if let Some(s) = out.get_mut::<&mut super::components::NautilusState>() {
+        s.saddle = tag
             .get_compound("equipment")
             .and_then(|e| e.get_compound("saddle"))
             .filter(|v| v.get_string("id") == Some("minecraft:saddle"))

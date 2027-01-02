@@ -318,6 +318,13 @@ impl ServerLevel {
             self.broadcast_player_metadata(entity_id, &entries);
         }
         if let Some(id) = vehicle_id
+            && let Some(mut state) = self
+                .entities
+                .get_comp_mut::<crate::entity::components::NautilusState>(id)
+        {
+            state.input = flags;
+        }
+        if let Some(id) = vehicle_id
             && let Some(h) = self
                 .entities
                 .query_one_mut::<&mut crate::entity::components::EquineState>(id)
@@ -393,6 +400,19 @@ impl ServerLevel {
                 }
                 _ => {}
             }
+        }
+        if let Some(scale) = horse_jump
+            && let Some(id) = self
+                .entities
+                .player(entity_id)
+                .and_then(|p| p.riding_vehicle_id)
+            && let Some(mut state) = self
+                .entities
+                .get_comp_mut::<crate::entity::components::NautilusState>(id)
+            && state.saddle.is_some()
+            && state.dash == 0
+        {
+            state.jump = scale;
         }
         if let Some(scale) = horse_jump
             && let Some(id) = self
@@ -1764,6 +1784,18 @@ impl ServerLevel {
                 (!stack.is_empty()).then_some((slot, stack.item_id))
             })
             .flatten();
+        if let Some(kind) = self.mob_kind(target_id)
+            && kind.is_nautilus()
+        {
+            if !matches!(hand, 0 | 1)
+                || !self.can_act(entity_id)
+                || !self.in_interaction_range(entity_id, target_id)
+            {
+                return;
+            }
+            self.interact_nautilus(entity_id, target_id, kind, held_info);
+            return;
+        }
         if self
             .mob_kind(target_id)
             .is_some_and(crate::entity::components::mob_has_tameable)
@@ -2663,6 +2695,126 @@ impl ServerLevel {
                 16.0 * 16.0,
                 OutboundPacket::new(ids::PLAY_CB_SOUND, body),
             );
+        }
+    }
+
+    fn interact_nautilus(
+        &mut self,
+        player: EntityId,
+        id: EntityId,
+        kind: crate::entity::MobKind,
+        held: Option<(usize, u32)>,
+    ) {
+        use crate::entity::components::NautilusState;
+        let adult = self.mob_is_baby(id) == Some(false);
+        let tame = self.mob_owner_uuid(id).flatten().is_some();
+        if tame && adult && self.with_player(player, |p| p.sneaking) == Some(true) {
+            return;
+        }
+        if let Some((slot, item)) = held
+            && let Some(name) = crate::core::GameRegistries::global()
+                .items
+                .get_key_by_id(item)
+        {
+            let name = name.to_string();
+            let tags = crate::core::TagRegistry::global();
+            let taming = adult && !tame;
+            if tags.has_item_tag(
+                if taming {
+                    "minecraft:nautilus_taming_items"
+                } else {
+                    "minecraft:nautilus_food"
+                },
+                &name,
+            ) {
+                if taming {
+                    let success = self
+                        .target_random
+                        .get_or_insert_with(|| {
+                            crate::world::noise::LegacyRandomSource::new(self.level_data.seed)
+                        })
+                        .next_u32_bounded(3)
+                        == 0;
+                    if success {
+                        self.set_mob_owner_uuid(id, self.entity_uuid(player));
+                        if let Some(mut core) = self.entities.get_comp_mut::<MobCore>(id) {
+                            core.persistence_required = true;
+                        }
+                        self.marine_sync(
+                            id,
+                            (
+                                crate::protocol::entity_data::DATA_TAME_FLAGS,
+                                EntityDataValue::Byte(4),
+                            ),
+                        );
+                    }
+                    self.broadcast_to_observers(
+                        &self.entity_dimension(id),
+                        id,
+                        false,
+                        OutboundPacket::new(
+                            ids::PLAY_CB_ENTITY_EVENT,
+                            crate::protocol::packets::encode_entity_event(
+                                id,
+                                if success { 7 } else { 6 },
+                            ),
+                        ),
+                    );
+                } else if let Some(l) = self.entities.living_mut(id)
+                    && adult
+                    && l.health < l.max_health
+                {
+                    l.health = (l.health + 2.).min(l.max_health);
+                } else if let Some(age) = self.entities.query_one_mut::<&mut Ageable>(id)
+                    && !age.age_locked
+                    && age.age_ticks < 0
+                {
+                    age.age_ticks += age.age_ticks.saturating_neg() / 200 * 20;
+                } else if kind == crate::entity::ai::NAUTILUS
+                    && let Some(age) = self.entities.query_one_mut::<&mut Ageable>(id)
+                    && age.age_ticks == 0
+                    && age.love_ticks == 0
+                {
+                    age.love_ticks = 600;
+                } else {
+                    return;
+                }
+                if tags.has_item_tag("minecraft:nautilus_bucket_food", &name) {
+                    let survival = self.with_player(player, |p| p.game_mode != GameMode::Creative)
+                        == Some(true);
+                    self.replace_bucket_item(player, slot, survival, "minecraft:water_bucket");
+                } else {
+                    self.consume_held_item(player, slot);
+                }
+                return;
+            }
+            if name == "minecraft:saddle"
+                && tame
+                && adult
+                && let Some(mut stack) = self.with_player(player, |p| p.inventory.get(slot).clone())
+                && let Some(n) = self.entities.query_one_mut::<&mut NautilusState>(id)
+                && n.saddle.is_none()
+            {
+                stack.count = 1;
+                n.saddle = Some(stack.clone());
+                self.consume_held_item(player, slot);
+                self.broadcast_to_observers(
+                    &self.entity_dimension(id),
+                    id,
+                    false,
+                    OutboundPacket::new(
+                        ids::PLAY_CB_SET_EQUIPMENT,
+                        encode_set_equipment(id, &[(7, stack)]),
+                    ),
+                );
+                return;
+            }
+            if name == "minecraft:lead" {
+                return;
+            }
+        }
+        if adult && tame {
+            self.mount_entity(player, id);
         }
     }
 

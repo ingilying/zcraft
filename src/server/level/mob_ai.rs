@@ -5731,6 +5731,9 @@ impl ServerLevel {
             if aware && mob_kind == crate::entity::ai::ELDER {
                 self.elder_tick(mob_id, &dim_id, mob_pos);
             }
+            if mob_kind.is_nautilus() {
+                self.tick_nautilus_rider(mob_id);
+            }
             if mob_kind == STRIDER {
                 self.tick_strider(mob_id, &dim_id, mob_pos, collider);
             }
@@ -10551,6 +10554,13 @@ impl ServerLevel {
         mount_id: EntityId,
         mount_kind: MobKind,
     ) -> bool {
+        if mount_kind.is_nautilus() {
+            return self.mob_owner_uuid(mount_id).flatten().is_some()
+                && self
+                    .entities
+                    .get_comp::<crate::entity::components::NautilusState>(mount_id)
+                    .is_some_and(|n| n.saddle.is_some());
+        }
         if mount_kind.is_equine() {
             return !mount_kind.is_llama()
                 && self
@@ -10776,12 +10786,18 @@ impl ServerLevel {
                     }
                 }
             } else if self.player_controls_mob_mount(passenger_id, mount_id, mount_kind)
-                && (mount_kind.is_equine() || matches!(mount_kind, MobKind::Pig | STRIDER))
+                && (mount_kind.is_equine()
+                    || mount_kind.is_nautilus()
+                    || matches!(mount_kind, MobKind::Pig | STRIDER))
                 && let Some((yaw, pitch)) = self
                     .entities
                     .transform(passenger_id)
                     .map(|tf| (tf.yaw, tf.pitch))
             {
+                if mount_kind.is_nautilus() {
+                    self.steer_nautilus(mount_id, mount_kind, yaw, pitch);
+                    continue;
+                }
                 if let Some((tf, intent, h)) =
                     self.entities
                         .query_one_mut::<(&mut Transform, &mut MoveIntent, &mut EquineState)>(

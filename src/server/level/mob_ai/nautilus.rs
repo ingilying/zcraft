@@ -154,6 +154,54 @@ impl ServerLevel {
         brain.set_active_activity_to_first_valid(&[Activity::Fight, Activity::Idle]);
     }
 
+    pub(super) fn steer_nautilus(&mut self, id: EntityId, kind: MobKind, yaw: f32, pitch: f32) {
+        let dim = self.entity_dimension(id);
+        let Some(bounds) = self
+            .entities
+            .query_one_mut::<(&Transform, &Collider)>(id)
+            .map(|(tf, col)| col.bounding_box(tf.position))
+        else {
+            return;
+        };
+        let wet = body_fluid(bounds, |p| self.get_world_block_sync(&dim, p)).water();
+        let Some((tf, vel, intent, state)) = self.entities.query_one_mut::<(
+            &mut Transform,
+            &mut Velocity,
+            &mut MoveIntent,
+            &mut NautilusState,
+        )>(id) else {
+            return;
+        };
+        tf.yaw += wrap_degrees(yaw - tf.yaw) * 0.5;
+        tf.pitch = pitch * 0.5;
+        tf.dirty = true;
+        let axis = |m: u8| f64::from(u8::from(state.input & m != 0));
+        let x = axis(4) - axis(8);
+        let f = axis(1) - axis(2);
+        let f = if f < 0. { f * 0.5 } else { f };
+        let (sp, cp) = f64::from(pitch).to_radians().sin_cos();
+        let (sy, cy) = f64::from(tf.yaw).to_radians().sin_cos();
+        let scale = kind.move_speed() * if wet { 0.0325 } else { 0.02 } / x.hypot(f).max(1.);
+        intent.velocity = Vec3::new(
+            (x * cy - f * cp * sy) * scale,
+            -sp * f * scale,
+            (x * sy + f * cp * cy) * scale,
+        );
+        intent.jump = false;
+        let pos = tf.position;
+        let jump = std::mem::take(&mut state.jump);
+        if jump > 0. && state.dash == 0 {
+            state.dash = 40;
+            let (sy, cy) = f64::from(yaw).to_radians().sin_cos();
+            let boost = f64::from(jump) * kind.move_speed() * if wet { 1.2 } else { 0.5 };
+            vel.0.x -= sy * cp * boost;
+            vel.0.y -= sp * boost;
+            vel.0.z += cy * cp * boost;
+            self.marine_sync(id, (20, EntityDataValue::Boolean(true)));
+            self.nautilus_dash_sound(kind, &dim, pos, wet, false);
+        }
+    }
+
     fn nautilus_dash_sound(&self, kind: MobKind, dim: &str, pos: Vec3, wet: bool, ready: bool) {
         let species = kind.entity_type_name().trim_start_matches("minecraft:");
         self.creeper_sound(
@@ -166,5 +214,37 @@ impl ServerLevel {
             ),
             1.,
         );
+    }
+    pub(super) fn tick_nautilus_rider(&mut self, id: EntityId) {
+        let rider = self
+            .entities
+            .get_comp::<MobMount>(id)
+            .and_then(|m| m.passenger_id);
+        let Some(state) = self.entities.query_one_mut::<&mut NautilusState>(id) else {
+            return;
+        };
+        if state.dash > 0 {
+            state.dash -= 1;
+            let left = state.dash;
+            if left == 0
+                && let Some(kind) = self.mob_kind(id)
+                && let Some(pos) = self.entity_position(id)
+            {
+                let dim = self.entity_dimension(id);
+                let wet = crate::world::BlockPathTypeTable::global()
+                    .type_id(self.get_world_block_sync(&dim, pos.block_pos()))
+                    == path_type::WATER;
+                self.nautilus_dash_sound(kind, &dim, pos, wet, true);
+            } else if left == 33 {
+                self.marine_sync(id, (20, EntityDataValue::Boolean(false)));
+            }
+        }
+        if let Some(pid) = rider
+            && self.entities.player(pid).is_some()
+            && (self.current_tick.is_multiple_of(40)
+                || !self.has_effect(pid, "minecraft:breath_of_the_nautilus"))
+        {
+            self.apply_effect(pid, "minecraft:breath_of_the_nautilus", 60, 0);
+        }
     }
 }
