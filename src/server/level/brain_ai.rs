@@ -7,6 +7,7 @@ mod camel;
 mod copper;
 mod goat;
 mod happy_ghast;
+mod piglin;
 mod sniffer;
 use uuid::Uuid;
 
@@ -60,6 +61,9 @@ pub(super) struct BrainSideEffects {
     pub statues: Vec<(EntityId, String, BlockPos)>,
     pub camel_poses: Vec<(EntityId, bool)>,
     pub camel_instant_stands: Vec<EntityId>,
+    pub piglin_barter_finish: Vec<(EntityId, String, Vec3)>,
+    pub piglin_pickups: Vec<(EntityId, EntityId)>,
+    pub ranged_shots: Vec<(String, EntityId, Vec3, Vec3, crate::entity::ProjectileKind)>,
     pub block_placements: Vec<(String, BlockPos, u32)>,
     pub sounds: Vec<(String, Vec3, &'static str, f32)>,
 }
@@ -1140,6 +1144,12 @@ impl<'a> BrainExecutor for BrainTickContext<'a> {
                 } else {
                     brain.erase_memory(MemoryModuleType::NearestBed);
                 }
+            }
+            SensorType::PiglinSpecificSensor => {
+                self.sense_piglin_specific(brain, false);
+            }
+            SensorType::PiglinBruteSpecificSensor => {
+                self.sense_piglin_specific(brain, true);
             }
             SensorType::NearestItems if self.mob_kind == crate::entity::ai::ALLAY => {
                 self.sense_allay_item(brain)
@@ -2355,6 +2365,10 @@ impl ServerLevel {
 
             if mob_kind == crate::entity::ai::COPPER_GOLEM {
                 ctx.update_copper(&mut brain, rng);
+            } else if mob_kind == MobKind::Piglin {
+                ctx.update_piglin(&mut brain, rng, false);
+            } else if mob_kind == crate::entity::ai::PIGLIN_BRUTE {
+                ctx.update_piglin(&mut brain, rng, true);
             } else if mob_kind == crate::entity::ai::HAPPY_GHAST {
                 ctx.update_happy_ghast(&mut brain);
             } else if mob_kind.is_camel() {

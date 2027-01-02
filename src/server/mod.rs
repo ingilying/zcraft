@@ -463,6 +463,7 @@ impl ZCraftServer {
                     overworld_config.phantoms_only_attack_insomniacs,
                 ),
                 player_insomnia_start_ticks: Some(overworld_config.player_insomnia_start_ticks),
+                piglins_guard_chests: Some(overworld_config.piglins_guard_chests),
                 zombies_target_turtle_eggs: Some(overworld_config.zombies_target_turtle_eggs),
                 zombie_door_breaking_difficulties: Some(
                     overworld_config.zombie_door_breaking_difficulties.clone(),
@@ -500,6 +501,7 @@ impl ZCraftServer {
                     nether_config.phantoms_only_attack_insomniacs,
                 ),
                 player_insomnia_start_ticks: Some(nether_config.player_insomnia_start_ticks),
+                piglins_guard_chests: Some(nether_config.piglins_guard_chests),
                 zombies_target_turtle_eggs: Some(nether_config.zombies_target_turtle_eggs),
                 zombie_door_breaking_difficulties: Some(
                     nether_config.zombie_door_breaking_difficulties.clone(),
@@ -534,6 +536,7 @@ impl ZCraftServer {
                 slime_spawn: slime_spawn_config(&end_config),
                 phantoms_only_attack_insomniacs: Some(end_config.phantoms_only_attack_insomniacs),
                 player_insomnia_start_ticks: Some(end_config.player_insomnia_start_ticks),
+                piglins_guard_chests: Some(end_config.piglins_guard_chests),
                 zombies_target_turtle_eggs: Some(end_config.zombies_target_turtle_eggs),
                 zombie_door_breaking_difficulties: Some(
                     end_config.zombie_door_breaking_difficulties.clone(),

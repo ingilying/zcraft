@@ -185,6 +185,8 @@ pub struct WorldDefaultsConfig {
     pub player_insomnia_start_ticks: i32,
     /// Paper `entities.behavior.phantoms-do-not-spawn-on-creative-players` (default `true`).
     pub phantoms_do_not_spawn_on_creative_players: bool,
+    /// Paper `entities.behavior.piglins-guard-chests` (default `true`).
+    pub piglins_guard_chests: bool,
     pub zombies_target_turtle_eggs: bool,
     pub zombie_door_breaking_difficulties: Vec<u8>,
     /// Paper `entities.mob-effects.spiders-immune-to-poison-effect` (default `true`).
@@ -223,6 +225,7 @@ impl Default for WorldDefaultsConfig {
             phantoms_only_attack_insomniacs: true,
             player_insomnia_start_ticks: 72_000,
             phantoms_do_not_spawn_on_creative_players: true,
+            piglins_guard_chests: true,
             zombies_target_turtle_eggs: true,
             zombie_door_breaking_difficulties: vec![3],
             spiders_immune_to_poison_effect: true,
@@ -257,6 +260,7 @@ pub struct WorldOverrideConfig {
     pub phantoms_only_attack_insomniacs: Option<bool>,
     pub player_insomnia_start_ticks: Option<i32>,
     pub phantoms_do_not_spawn_on_creative_players: Option<bool>,
+    pub piglins_guard_chests: Option<bool>,
     pub zombies_target_turtle_eggs: Option<bool>,
     pub zombie_door_breaking_difficulties: Option<Vec<u8>>,
     pub spiders_immune_to_poison_effect: Option<bool>,
@@ -335,6 +339,7 @@ impl WorldDefaultsConfig {
             phantoms_do_not_spawn_on_creative_players: ov
                 .phantoms_do_not_spawn_on_creative_players
                 .unwrap_or(self.phantoms_do_not_spawn_on_creative_players),
+            piglins_guard_chests: ov.piglins_guard_chests.unwrap_or(self.piglins_guard_chests),
             inactive_mob_goal_selector_throttle_rate: ov
                 .inactive_mob_goal_selector_throttle_rate
                 .or(self.inactive_mob_goal_selector_throttle_rate),

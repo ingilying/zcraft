@@ -129,6 +129,11 @@ impl ServerLevel {
             }
             _ => return,
         };
+        if crate::core::TagRegistry::global()
+            .has_block_tag("minecraft:guarded_by_piglins", block_name)
+        {
+            self.anger_nearby_piglins(entity_id, true);
+        }
 
         if let OpenMenuKind::Enchanting {
             pos: ep,

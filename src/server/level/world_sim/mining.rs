@@ -423,6 +423,12 @@ impl ServerLevel {
             None
         };
         if let Some(name) = previous_name.as_deref()
+            && crate::core::TagRegistry::global()
+                .has_block_tag("minecraft:guarded_by_piglins", name)
+        {
+            self.anger_nearby_piglins(entity_id, false);
+        }
+        if let Some(name) = previous_name.as_deref()
             && (name.ends_with("sign")
                 || name.contains("chest")
                 || name.contains("furnace")

@@ -2059,6 +2059,19 @@ impl ServerLevel {
                 (17, Data::Boolean(a.cooldown == 0)),
             ]);
         }
+        if let Some(p) = self
+            .entities
+            .get_comp::<crate::entity::components::PiglinState>(target_id)
+        {
+            use crate::protocol::entity_data::EntityDataValue as Data;
+            mob_metadata.push((16, Data::Boolean(p.immune_to_zombification)));
+            if self.mob_kind(target_id) == Some(MobKind::Piglin) {
+                mob_metadata.extend([
+                    (18, Data::Boolean(p.charging_crossbow)),
+                    (19, Data::Boolean(p.dancing)),
+                ]);
+            }
+        }
         if let Some(g) = self
             .entities
             .get_comp::<crate::entity::components::HappyGhastState>(target_id)

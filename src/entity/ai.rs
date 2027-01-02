@@ -354,6 +354,10 @@ impl MobKind {
         matches!(self, CAMEL | CAMEL_HUSK)
     }
 
+    pub const fn is_abstract_piglin(self) -> bool {
+        matches!(self, Self::Piglin | PIGLIN_BRUTE)
+    }
+
     pub(crate) fn max_passengers(self) -> usize {
         if self.is_camel() {
             2
@@ -576,6 +580,7 @@ impl MobKind {
             COPPER_GOLEM | GOAT | SKELETON_HORSE | ZOMBIE_HORSE => 0.2,
             CAMEL | CAMEL_HUSK => 0.09,
             HAPPY_GHAST => 0.05,
+            PIGLIN_BRUTE => 0.35,
             BEE | FOX => 0.3,
             STRIDER => 0.175,
             TADPOLE => 1.,
@@ -587,7 +592,8 @@ impl MobKind {
             NAUTILUS | AXOLOTL => 1.0,
             ZOMBIE_NAUTILUS => 1.1,
             Self::Generic(_) => 0.10,
-            Self::Enderman | Self::Spider | Self::Piglin => 0.16,
+            Self::Enderman | Self::Spider => 0.16,
+            Self::Piglin => 0.35,
             Self::Blaze | Self::ZombifiedPiglin => 0.23,
             Self::Witch => 0.25,
             Self::Zombie
@@ -1646,6 +1652,9 @@ pub(crate) const COPPER_GOLEM: MobKind = generic_kind("minecraft:copper_golem");
 pub(crate) const CAMEL: MobKind = generic_kind("minecraft:camel");
 pub(crate) const CAMEL_HUSK: MobKind = generic_kind("minecraft:camel_husk");
 pub(crate) const HAPPY_GHAST: MobKind = generic_kind("minecraft:happy_ghast");
+pub(crate) const PIGLIN_BRUTE: MobKind = generic_kind("minecraft:piglin_brute");
+pub(crate) const HOGLIN: MobKind = generic_kind("minecraft:hoglin");
+pub(crate) const ZOGLIN: MobKind = generic_kind("minecraft:zoglin");
 pub(crate) const ALLAY: MobKind = generic_kind("minecraft:allay");
 pub(crate) const SNIFFER: MobKind = generic_kind("minecraft:sniffer");
 pub(crate) const GOAT: MobKind = generic_kind("minecraft:goat");
@@ -2054,7 +2063,14 @@ impl TargetGoal {
             FOX => &FOX_TABLE,
             MobKind::Guardian | ELDER => &GUARDIANS,
             DOLPHIN => &DOLPHIN_TABLE,
-            SQUID | MobKind::GlowSquid | ZOMBIE_NAUTILUS | CAMEL | CAMEL_HUSK | HAPPY_GHAST => &[],
+            SQUID
+            | MobKind::GlowSquid
+            | ZOMBIE_NAUTILUS
+            | CAMEL
+            | CAMEL_HUSK
+            | HAPPY_GHAST
+            | MobKind::Piglin
+            | PIGLIN_BRUTE => &[],
             BEE => &BEE_TABLE,
             POLAR_BEAR => &POLAR_BEAR_TABLE,
             RABBIT => &RABBIT_TABLE,
@@ -2321,6 +2337,8 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
         | COPPER_GOLEM
         | CAMEL
         | CAMEL_HUSK
+        | MobKind::Piglin
+        | PIGLIN_BRUTE
         | ALLAY
         | SNIFFER
         | GOAT
@@ -2751,11 +2769,6 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::MeleeChase,
             MobGoal::RandomStroll,
             MobGoal::BreakDoor,
-        ],
-        MobKind::Piglin => &[
-            MobGoal::NetherMob,
-            MobGoal::MeleeChase,
-            MobGoal::RandomStroll,
         ],
     }
 }

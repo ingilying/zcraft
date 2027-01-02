@@ -1299,6 +1299,11 @@ impl ServerLevel {
                         self.apply_effect(victim_id, "minecraft:regeneration", 200, 0);
                     }
                 }
+                if mob_kind.is_abstract_piglin()
+                    && let Some(attacker) = attacker_id
+                {
+                    self.piglin_was_hurt_by(victim_id, attacker);
+                }
                 if matches!(
                     mob_kind,
                     crate::entity::ai::FROG
@@ -1307,6 +1312,8 @@ impl ServerLevel {
                         | crate::entity::ai::CAMEL
                         | crate::entity::ai::CAMEL_HUSK
                         | crate::entity::ai::HAPPY_GHAST
+                        | MobKind::Piglin
+                        | crate::entity::ai::PIGLIN_BRUTE
                         | crate::entity::ai::ALLAY
                         | crate::entity::ai::SNIFFER
                         | crate::entity::ai::ARMADILLO
@@ -1512,6 +1519,12 @@ impl ServerLevel {
                     Some(crate::entity::ai::ALLAY | crate::entity::ai::COPPER_GOLEM)
                 ) {
                     self.drop_helper_items(victim_id, &victim_dim, victim_pos);
+                }
+                if self.mob_kind(victim_id) == Some(MobKind::Piglin) {
+                    self.drop_piglin_inventory(victim_id, &victim_dim, victim_pos);
+                }
+                if let (Some(killer), Some(vkind)) = (attacker_id, self.mob_kind(victim_id)) {
+                    self.piglin_on_kill(killer, vkind, victim_pos);
                 }
                 let sulfur_body = self
                     .entities

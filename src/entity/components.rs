@@ -631,6 +631,27 @@ impl HappyGhastState {
         self.harness.as_ref().is_some_and(|s| !s.is_empty())
     }
 }
+/// Layer 4 Piglin / PiglinBrute state (zombification, crossbow charging, dancing, inventory).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PiglinState {
+    pub immune_to_zombification: bool,
+    pub time_in_overworld: i32,
+    pub cannot_hunt: bool,
+    pub charging_crossbow: bool,
+    pub crossbow_charge_ticks: u8,
+    pub crossbow_cooldown: u8,
+    pub dancing: bool,
+    pub attack_cooldown: u8,
+    pub inventory: Vec<ItemStack>,
+    pub synced_immune: bool,
+    pub synced_charging: bool,
+    pub synced_dancing: bool,
+}
+/// Layer 4 Hoglin state.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct HoglinState {
+    pub cannot_be_hunted: bool,
+}
 /// Armadillo.state from Paper NBT. Only idle armadillos repel spiders.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ArmadilloState {
@@ -1778,6 +1799,8 @@ pub const fn mob_has_default_hand_equipment(kind: MobKind) -> bool {
                 | super::ai::DOLPHIN
                 | MobKind::Illusioner
                 | MobKind::Witch
+                | MobKind::Piglin
+                | super::ai::PIGLIN_BRUTE
         )
 }
 
@@ -1817,6 +1840,7 @@ pub fn build_mob_entity(
     let (half_width, height) = mob_kind.collider_dimensions(false);
     let max_health = mob_kind.max_health();
 
+    let home_dim = dimension.clone();
     builder.add_bundle(CoreBundle {
         identity: EntityIdentity {
             id,
@@ -1974,6 +1998,7 @@ pub fn build_mob_entity(
     if mob_has_default_hand_equipment(mob_kind) {
         let main_hand = match mob_kind {
             MobKind::WitherSkeleton => ItemStack::from_name("minecraft:stone_sword", 1),
+            super::ai::PIGLIN_BRUTE => ItemStack::from_name("minecraft:golden_axe", 1),
             MobKind::Skeleton
             | super::ai::BOGGED
             | super::ai::STRAY
@@ -2025,6 +2050,9 @@ pub fn build_mob_entity(
         }
         super::ai::HAPPY_GHAST => {
             builder.add(HappyGhastState::default());
+        }
+        MobKind::Piglin | super::ai::PIGLIN_BRUTE => {
+            builder.add(PiglinState::default());
         }
         super::ai::ALLAY => {
             builder.add(AllayState {
@@ -2097,6 +2125,15 @@ pub fn build_mob_entity(
                         super::MemoryValue::Int(600 + rng.next_u32_bounded(span) as i32),
                     );
                 }
+            }
+            if mob_kind == super::ai::PIGLIN_BRUTE {
+                brain.set_memory(
+                    super::MemoryModuleType::Home,
+                    super::MemoryValue::GlobalPos(super::brain::GlobalPos::new(
+                        &home_dim,
+                        pos.block_pos(),
+                    )),
+                );
             }
             if mob_kind == super::ai::FROG {
                 brain.set_memory(

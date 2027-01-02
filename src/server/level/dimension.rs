@@ -126,6 +126,8 @@ pub struct DimensionRuntime {
     pub phantoms_only_attack_insomniacs: Option<bool>,
     /// Paper `entities.behavior.player-insomnia-start-ticks` (default `72000`).
     pub player_insomnia_start_ticks: Option<i32>,
+    /// Paper `entities.behavior.piglins-guard-chests` (default `true`).
+    pub piglins_guard_chests: Option<bool>,
     pub zombies_target_turtle_eggs: Option<bool>,
     pub zombie_door_breaking_difficulties: Option<Vec<u8>>,
     /// Paper `entities.mob-effects.spiders-immune-to-poison-effect` (default `true`).

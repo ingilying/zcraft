@@ -2319,12 +2319,10 @@ impl ServerLevel {
             return;
         }
 
-        // 1. Piglin bartering with gold_ingot -> drops ender_pearl
-        if mob_kind == MobKind::Piglin && item_name == "minecraft:gold_ingot" {
-            self.consume_held_item(entity_id, held_slot);
-            if let Some(pearl_id) = regs.item_id("minecraft:ender_pearl") {
-                self.spawn_item_entity_in(&target_dim, ItemStack::new(pearl_id, 1), target_pos, 10);
-            }
+        // 1. Piglin bartering with gold_ingot -> admires in offhand for 119 ticks then barters
+        if mob_kind == MobKind::Piglin
+            && self.interact_piglin(entity_id, target_id, hand, held_info)
+        {
             return;
         }
 

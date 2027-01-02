@@ -343,6 +343,21 @@ impl ServerLevel {
             .count()
     }
 
+    /// Counts dropped item entities within `radius` blocks of `center` matching `predicate`.
+    pub fn count_item_entities_near(
+        &self,
+        center: Vec3,
+        radius: f64,
+        mut predicate: impl FnMut(&ItemEntityData) -> bool,
+    ) -> usize {
+        let r2 = radius * radius;
+        self.entities
+            .query::<(&Transform, &ItemEntityData)>()
+            .iter()
+            .filter(|(tf, i)| tf.position.distance_squared(center) <= r2 && predicate(i))
+            .count()
+    }
+
     /// Inspects a projectile entity's `ProjectileData`.
     pub fn with_projectile<R>(
         &self,

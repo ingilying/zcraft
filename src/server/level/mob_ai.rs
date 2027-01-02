@@ -5397,6 +5397,7 @@ impl ServerLevel {
         let mut water_damage: Vec<EntityId> = Vec::new();
         let mut cube_attacks: Vec<(EntityId, EntityId, f32)> = Vec::new();
         let mut enderman_teleports: Vec<(EntityId, Option<Vec3>)> = Vec::new();
+        let mut piglin_zombifications: Vec<EntityId> = Vec::new();
         for &(mob_id, mob_handle) in &perception.active_mobs {
             let (
                 mob_kind,
@@ -5798,6 +5799,9 @@ impl ServerLevel {
                     dim_cache.for_dim(&dim_id),
                     &mut target_random,
                 );
+            }
+            if mob_kind.is_abstract_piglin() && self.tick_abstract_piglin_zombification(mob_id) {
+                piglin_zombifications.push(mob_id);
             }
             if mob_kind == STRIDER {
                 self.tick_strider(mob_id, &dim_id, mob_pos, collider);
@@ -9218,6 +9222,18 @@ impl ServerLevel {
             }
         }
         // Apply deferred side effects
+        for id in piglin_zombifications {
+            self.convert_piglin_to_zombified(id);
+        }
+        for (id, dim, target_pos) in brain_side_effects.piglin_barter_finish {
+            self.finish_piglin_barter(id, &dim, target_pos);
+        }
+        for (id, item_eid) in brain_side_effects.piglin_pickups {
+            self.pickup_piglin_item(id, item_eid);
+        }
+        for (dim, id, origin, vel, kind) in brain_side_effects.ranged_shots {
+            self.spawn_projectile_in(&dim, id, kind, origin, vel);
+        }
         for id in brain_side_effects.camel_instant_stands {
             self.camel_stand_up_instantly(id);
         }

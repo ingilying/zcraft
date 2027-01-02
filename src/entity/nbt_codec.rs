@@ -173,6 +173,29 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
             tag.insert("equipment", NbtTag::Compound(equipment));
         }
     }
+    if let Some(p) = entity.get::<&super::components::PiglinState>() {
+        tag.insert(
+            "IsImmuneToZombification",
+            NbtTag::Byte(i8::from(p.immune_to_zombification)),
+        );
+        tag.insert("TimeInOverworld", NbtTag::Int(p.time_in_overworld));
+        if entity
+            .get::<&super::MobCore>()
+            .is_some_and(|c| c.mob_kind == super::MobKind::Piglin)
+        {
+            tag.insert("CannotHunt", NbtTag::Byte(i8::from(p.cannot_hunt)));
+            tag.insert(
+                "Inventory",
+                NbtTag::List(
+                    p.inventory
+                        .iter()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| NbtTag::Compound(s.to_nbt()))
+                        .collect(),
+                ),
+            );
+        }
+    }
     if let Some(a) = entity.get::<&super::components::AllayState>() {
         tag.insert("DuplicationCooldown", NbtTag::Long(a.cooldown));
         tag.insert(
@@ -652,6 +675,23 @@ pub fn entity_from_nbt_at(
         if let Some(col) = out.get_mut::<&mut super::Collider>() {
             let (hw, h) = if baby { (0.475, 0.425) } else { (0.85, 0.945) };
             *col = super::Collider::new(hw, h);
+        }
+    }
+    if let Some(p) = out.get_mut::<&mut super::components::PiglinState>() {
+        p.immune_to_zombification = tag.get_byte("IsImmuneToZombification") == Some(1);
+        p.synced_immune = p.immune_to_zombification;
+        p.time_in_overworld = tag.get_int("TimeInOverworld").unwrap_or(0).max(0);
+        p.cannot_hunt = tag.get_byte("CannotHunt") == Some(1);
+        p.inventory.clear();
+        if let Some(items) = tag.get_list("Inventory") {
+            for entry in items.iter().take(8) {
+                if let NbtTag::Compound(c) = entry
+                    && let Some(stack) = ItemStack::from_nbt(c)
+                    && !stack.is_empty()
+                {
+                    p.inventory.push(stack);
+                }
+            }
         }
     }
     if let Some(a) = out.get_mut::<&mut super::components::AllayState>() {

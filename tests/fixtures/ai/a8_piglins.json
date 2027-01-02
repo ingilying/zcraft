@@ -1,0 +1,26 @@
+[
+  {
+    "tick": 1,
+    "zpiglins": 0,
+    "barter_items": 0,
+    "nem_hurt": false
+  },
+  {
+    "tick": 10,
+    "zpiglins": 2,
+    "barter_items": 0,
+    "nem_hurt": false
+  },
+  {
+    "tick": 90,
+    "zpiglins": 2,
+    "barter_items": 0,
+    "nem_hurt": true
+  },
+  {
+    "tick": 180,
+    "zpiglins": 2,
+    "barter_items": 1,
+    "nem_hurt": true
+  }
+]

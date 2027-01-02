@@ -406,15 +406,8 @@ pig	goal	5	FollowParentGoal	Pig.registerGoals:86	-	-	-	pass:FollowParent	test:a4
 pig	goal	6	WaterAvoidingRandomStrollGoal	Pig.registerGoals:87	MOVE	-	-	pass:RandomStroll	test:a4_strolls_request_and_release_ground_paths
 pig	goal	7	LookAtPlayerGoal	Pig.registerGoals:88	LOOK	-	-	pass:LookAtPlayer	test:a4_look_goals_track_and_release_players
 pig	goal	8	RandomLookAroundGoal	Pig.registerGoals:89	MOVE|LOOK	-	-	pass:RandomLookAround	test:a4_look_goals_track_and_release_players
-piglin	brain	-	-	Piglin.makeBrain	-	-	-	pending	-
-piglin	custom	-	NetherMob	zcraft	MOVE|LOOK	-	-	approx:NetherMob	-
-piglin	custom	-	MeleeChase	zcraft	MOVE|LOOK	-	-	approx:MeleeChase	-
-piglin	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
-piglin	custom	-	NearestPlayer	zcraft	TARGET	-	-	approx:NearestPlayer	-
-piglin_brute	brain	-	-	PiglinBrute.makeBrain	-	-	-	pending	-
-piglin_brute	custom	-	MeleeChase	zcraft	MOVE|LOOK	-	-	approx:MeleeChase	-
-piglin_brute	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
-piglin_brute	custom	-	NearestPlayer	zcraft	TARGET	-	-	approx:NearestPlayer	-
+piglin	brain	-	-	Piglin.makeBrain	-	-	-	pass:MobBrain	test:a8_piglin_gold_chest_barter_and_conversion
+piglin_brute	brain	-	-	PiglinBrute.makeBrain	-	-	-	pass:MobBrain	test:a8_piglin_brute_home_hostility_and_conversion
 pillager	goal	0	FloatGoal	Pillager.registerGoals:71	JUMP	-	-	pending	-
 pillager	goal	1	AvoidEntityGoal	Pillager.registerGoals:72	MOVE	-	-	pending	-
 pillager	goal	2	HoldGroundAttackGoal	Pillager.registerGoals:73	MOVE|LOOK	-	-	pending	-

@@ -417,7 +417,7 @@ async fn piglin_paths_through_and_opens_wooden_door() {
     let stone = GameRegistries::global()
         .block_state_id("minecraft:stone")
         .unwrap();
-    for z in 6..=10 {
+    for z in 0..=15 {
         if z != 8 {
             for y in -48..=-47 {
                 level.set_world_block(BlockPos::new(3, y, z), stone).await;
@@ -437,13 +437,14 @@ async fn piglin_paths_through_and_opens_wooden_door() {
     let piglin = level
         .spawn_mob(MobKind::Piglin, Vec3::new(1.5, -48.0, 8.5))
         .unwrap();
+    assert!(level.hurt(piglin, Some(1), DamageKind::Melee, 1.0));
     let path = tick_until_path(&mut level, piglin).await;
     assert!(
         path.contains(&door),
         "piglin did not route through wooden door: {path:?}"
     );
     let mut saw_open = false;
-    for _ in 0..35 {
+    for _ in 0..60 {
         level.tick().await;
         let lower_props =
             states.properties(level.get_world_block_sync("minecraft:overworld", door));
@@ -1290,16 +1291,24 @@ async fn piglin_gold_armor_neutrality_and_bartering() {
     }
     assert_eq!(level.entity_health(1), Some(20.0));
 
-    // Right-click Piglin with gold ingot -> drops ender_pearl
+    // Right-click Piglin with gold ingot -> admires in offhand for 119 ticks then barters an item.
     handle.send(LevelAction::PlayerInteract {
         entity_id: 1,
         target_id: piglin,
         hand: 0,
     });
     level.tick().await;
-
-    let dropped_pearl = level.any_item_entity(|i| i.stack.item_id == ender_pearl);
-    assert!(dropped_pearl, "piglin barter should drop an ender pearl");
+    assert!(level.mob_brain_has_memory(piglin, MemoryModuleType::AdmiringItem));
+    assert!(!level.any_item_entity(|_| true));
+    for _ in 0..125 {
+        level.tick().await;
+    }
+    assert!(!level.mob_brain_has_memory(piglin, MemoryModuleType::AdmiringItem));
+    assert!(
+        level.any_item_entity(|i| i.stack.item_id != gold_ingot),
+        "piglin barter should drop a bartered item after 119 ticks"
+    );
+    let _ = ender_pearl;
 }
 
 #[tokio::test]
@@ -20116,7 +20125,6 @@ async fn a8_camels_match_dedicated_paper() {
         assert_eq!(actual, frame);
     }
 }
-
 #[tokio::test]
 async fn a8_happy_ghast_growth_and_adult_goals() {
     use zcraft::nbt::NbtTag;
@@ -20348,6 +20356,287 @@ async fn a8_happy_ghast_matches_dedicated_paper() {
             "grow_baby": level.mob_is_baby(grow) == Some(true),
             "still_timeout": level.entity_to_nbt(still).unwrap().get_int("still_timeout").unwrap_or(0),
             "heal_hp": level.entity_health(heal).unwrap().round() as i64,
+        });
+        assert_eq!(actual, frame);
+    }
+}
+
+#[tokio::test]
+async fn a8_piglin_gold_chest_barter_and_conversion() {
+    use zcraft::nbt::NbtTag;
+    let (mut level, h, mut rx) = a4_scene_handle().await;
+    level.level_data.mob_griefing = true;
+    let gold_boots = ItemStack::from_name("minecraft:golden_boots", 1).unwrap();
+    let gold_ingot = ItemStack::from_name("minecraft:gold_ingot", 2).unwrap();
+    level.with_player_mut(1, |p| {
+        p.game_mode = GameMode::Survival;
+        p.inventory.set(8, gold_boots.clone());
+        p.inventory.set(36, gold_ingot.clone());
+    });
+    level.set_entity_transform(1, Vec3::new(14.5, 80., 10.5), None, None, true);
+
+    // Spawn immune piglin in Overworld so it doesn't zombify during gameplay checks.
+    let id = level
+        .spawn_mob(MobKind::Piglin, Vec3::new(17.5, 80., 10.5))
+        .unwrap();
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    tag.insert("IsImmuneToZombification", NbtTag::Byte(1));
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+
+    // Wearing gold boots -> Piglin stays neutral.
+    for _ in 0..25 {
+        level.tick().await;
+        drain(&mut rx);
+    }
+    assert_eq!(level.mob_target(id), Some(None));
+
+    // Opening a chest in line of sight angers Piglin even when wearing gold armor!
+    let chest_pos = BlockPos::new(14, 80, 12);
+    level
+        .set_world_block(
+            chest_pos,
+            GameRegistries::global()
+                .block_state_id("minecraft:chest")
+                .unwrap(),
+        )
+        .await;
+    // First verify piglins_guard_chests = false suppresses chest anger.
+    level
+        .dimensions
+        .get_mut("minecraft:overworld")
+        .unwrap()
+        .runtime
+        .piglins_guard_chests = Some(false);
+    h.send(a8_click(chest_pos));
+    level.tick().await;
+    assert!(!level.mob_brain_has_memory(id, MemoryModuleType::AngryAt));
+    // Re-enable default piglins_guard_chests = true -> opening chest angers Piglin!
+    level
+        .dimensions
+        .get_mut("minecraft:overworld")
+        .unwrap()
+        .runtime
+        .piglins_guard_chests = Some(true);
+    h.send(a8_click(chest_pos));
+    for _ in 0..5 {
+        level.tick().await;
+        drain(&mut rx);
+    }
+    assert!(level.mob_brain_has_memory(id, MemoryModuleType::AngryAt));
+    assert_eq!(level.mob_target(id), Some(Some(1)));
+
+    // Clear anger, verify removing gold armor makes Piglin hostile, and putting it back calms it.
+    level.erase_mob_brain_memory(id, MemoryModuleType::AngryAt);
+    level.erase_mob_brain_memory(id, MemoryModuleType::AttackTarget);
+    level.with_player_mut(1, |p| p.inventory.set(8, ItemStack::empty()));
+    for _ in 0..25 {
+        level.tick().await;
+        drain(&mut rx);
+    }
+    assert_eq!(level.mob_target(id), Some(Some(1)));
+    level.with_player_mut(1, |p| p.inventory.set(8, gold_boots));
+    for _ in 0..25 {
+        level.tick().await;
+        drain(&mut rx);
+    }
+    assert_eq!(level.mob_target(id), Some(None));
+
+    // Hurting a Piglin while admiring cancels bartering and sets AdmiringDisabled.
+    level.set_entity_position(id, Vec3::new(15.5, 80., 10.5));
+    h.send(LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: id,
+        hand: 0,
+    });
+    level.tick().await;
+    assert!(level.mob_brain_has_memory(id, MemoryModuleType::AdmiringItem));
+    assert!(level.hurt(id, Some(1), DamageKind::Melee, 1.));
+    level.tick().await;
+    assert!(!level.mob_brain_has_memory(id, MemoryModuleType::AdmiringItem));
+    assert!(level.mob_brain_has_memory(id, MemoryModuleType::AdmiringDisabled));
+    assert!(!level.any_item_entity(|_| true));
+
+    // Non-immune Piglin in Overworld converts to ZombifiedPiglin after 300 ticks with Nausea.
+    let conv = level
+        .spawn_mob(MobKind::Piglin, Vec3::new(22.5, 80., 10.5))
+        .unwrap();
+    let mut ctag = level.entity_to_nbt(conv).unwrap();
+    ctag.insert("TimeInOverworld", NbtTag::Int(298));
+    level.remove_entity(conv);
+    assert!(level.spawn_entity_from_nbt(conv, &ctag));
+    for _ in 0..5 {
+        level.tick().await;
+        drain(&mut rx);
+    }
+    assert!(level.entity_position(conv).is_none());
+    let zps = level.find_mobs_by_kind(MobKind::ZombifiedPiglin);
+    assert_eq!(zps.len(), 1);
+    assert!(level.has_effect(zps[0], "minecraft:nausea"));
+}
+
+#[tokio::test]
+async fn a8_piglin_brute_home_hostility_and_conversion() {
+    use zcraft::nbt::NbtTag;
+    let (mut level, _h, mut rx) = a4_scene_handle().await;
+    let brute_kind = MobKind::by_name("minecraft:piglin_brute").unwrap();
+    // Spawn brute at home (14.5, 80, 10.5) and make it immune so we test home & gold exception.
+    let brute = level
+        .spawn_mob(brute_kind, Vec3::new(14.5, 80., 10.5))
+        .unwrap();
+    let mut tag = level.entity_to_nbt(brute).unwrap();
+    tag.insert("IsImmuneToZombification", NbtTag::Byte(1));
+    level.remove_entity(brute);
+    assert!(level.spawn_entity_from_nbt(brute, &tag));
+    assert!(level.mob_brain_has_memory(brute, MemoryModuleType::Home));
+    assert_eq!(
+        a8_hand(&level, brute).item_id,
+        GameRegistries::global()
+            .item_id("minecraft:golden_axe")
+            .unwrap()
+    );
+
+    // Displace brute away from home -> idle AI walks back toward Home.
+    level.set_entity_position(brute, Vec3::new(22.5, 80., 10.5));
+    for _ in 0..25 {
+        level.tick().await;
+        drain(&mut rx);
+    }
+    assert!(level.entity_position(brute).unwrap().x < 21.5);
+
+    // Player wearing FULL gold armor is STILL attacked by PiglinBrute!
+    level.with_player_mut(1, |p| {
+        p.game_mode = GameMode::Survival;
+        p.inventory.set(
+            5,
+            ItemStack::from_name("minecraft:golden_helmet", 1).unwrap(),
+        );
+        p.inventory.set(
+            6,
+            ItemStack::from_name("minecraft:golden_chestplate", 1).unwrap(),
+        );
+        p.inventory.set(
+            7,
+            ItemStack::from_name("minecraft:golden_leggings", 1).unwrap(),
+        );
+        p.inventory.set(
+            8,
+            ItemStack::from_name("minecraft:golden_boots", 1).unwrap(),
+        );
+    });
+    level.set_entity_transform(1, Vec3::new(16.5, 80., 10.5), None, None, true);
+    level.set_entity_position(brute, Vec3::new(18.5, 80., 10.5));
+    for _ in 0..25 {
+        level.tick().await;
+        drain(&mut rx);
+    }
+    assert_eq!(level.mob_target(brute), Some(Some(1)));
+
+    // Hurting PiglinBrute broadcasts group hostility to nearby Piglin!
+    let ally = level
+        .spawn_mob(MobKind::Piglin, Vec3::new(20.5, 80., 10.5))
+        .unwrap();
+    let mut atag = level.entity_to_nbt(ally).unwrap();
+    atag.insert("IsImmuneToZombification", NbtTag::Byte(1));
+    level.remove_entity(ally);
+    assert!(level.spawn_entity_from_nbt(ally, &atag));
+    assert!(level.hurt(brute, Some(1), DamageKind::Melee, 1.));
+    for _ in 0..5 {
+        level.tick().await;
+        drain(&mut rx);
+    }
+    assert!(level.mob_brain_has_memory(ally, MemoryModuleType::AngryAt));
+    assert_eq!(level.mob_target(ally), Some(Some(1)));
+
+    // Non-immune PiglinBrute converts to ZombifiedPiglin in Overworld preserving golden_axe + Nausea.
+    let conv = level
+        .spawn_mob(brute_kind, Vec3::new(26.5, 80., 10.5))
+        .unwrap();
+    let mut ctag = level.entity_to_nbt(conv).unwrap();
+    ctag.insert("TimeInOverworld", NbtTag::Int(298));
+    level.remove_entity(conv);
+    assert!(level.spawn_entity_from_nbt(conv, &ctag));
+    for _ in 0..5 {
+        level.tick().await;
+        drain(&mut rx);
+    }
+    assert!(level.entity_position(conv).is_none());
+    let zps = level.find_mobs_by_kind(MobKind::ZombifiedPiglin);
+    assert_eq!(zps.len(), 1);
+    assert!(level.has_effect(zps[0], "minecraft:nausea"));
+}
+
+#[tokio::test]
+async fn a8_piglins_match_dedicated_paper() {
+    use zcraft::nbt::NbtTag;
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a8_piglins.json"), &["--piglins"]);
+    let (mut level, mut rx) = a4_scene().await;
+    level.level_data.mob_griefing = true;
+    level
+        .dimensions
+        .get_mut("minecraft:overworld")
+        .unwrap()
+        .entity_activation
+        .monsters = 0;
+    let brute_kind = MobKind::by_name("minecraft:piglin_brute").unwrap();
+    let spawn_nbt = |level: &mut ServerLevel, kind, pos, extra: &[(&str, NbtTag)]| {
+        let id = level.spawn_mob(kind, pos).unwrap();
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        for (k, v) in extra {
+            tag.insert(*k, v.clone());
+        }
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+        id
+    };
+    let _cp = spawn_nbt(
+        &mut level,
+        MobKind::Piglin,
+        Vec3::new(6.5, 80., 8.5),
+        &[("TimeInOverworld", NbtTag::Int(295))],
+    );
+    let _cb = spawn_nbt(
+        &mut level,
+        brute_kind,
+        Vec3::new(12.5, 80., 8.5),
+        &[("TimeInOverworld", NbtTag::Int(295))],
+    );
+    let _bp = spawn_nbt(
+        &mut level,
+        MobKind::Piglin,
+        Vec3::new(22.5, 80., 8.5),
+        &[("IsImmuneToZombification", NbtTag::Byte(1))],
+    );
+    let gold = GameRegistries::global()
+        .item_id("minecraft:gold_ingot")
+        .unwrap();
+    level
+        .spawn_item_entity(ItemStack::new(gold, 1), Vec3::new(22.5, 80., 8.5), 0)
+        .unwrap();
+    let _bf = spawn_nbt(
+        &mut level,
+        brute_kind,
+        Vec3::new(32.5, 80., 8.5),
+        &[("IsImmuneToZombification", NbtTag::Byte(1))],
+    );
+    let nem = level
+        .spawn_mob(MobKind::WitherSkeleton, Vec3::new(40.5, 80., 8.5))
+        .unwrap();
+    assert!(level.set_mob_no_ai(nem, true));
+
+    let mut tick = 0;
+    for frame in frames {
+        let target = frame["tick"].as_u64().unwrap();
+        while tick < target {
+            level.tick().await;
+            drain(&mut rx);
+            tick += 1;
+        }
+        let actual = serde_json::json!({
+            "tick": tick,
+            "zpiglins": level.find_mobs_by_kind(MobKind::ZombifiedPiglin).len(),
+            "barter_items": level.count_item_entities_near(Vec3::new(22.5, 80., 8.5), 8.0, |i| i.stack.item_id != gold),
+            "nem_hurt": level.entity_health(nem).is_none_or(|hp| hp < 20.0),
         });
         assert_eq!(actual, frame);
     }

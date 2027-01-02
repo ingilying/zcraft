@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False, frogs=False, hunters=False, fire=False, armadillo=False, goat=False, helpers=False, camels=False, happy_ghast=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False, frogs=False, hunters=False, fire=False, armadillo=False, goat=False, helpers=False, camels=False, happy_ghast=False, piglins=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -30,6 +30,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
         return camel_scene(console)
     if happy_ghast:
         return happy_ghast_scene(console)
+    if piglins:
+        return piglins_scene(console)
     if goat:
         return goat_scene(console)
     if armadillo:
@@ -651,7 +653,7 @@ def camel_scene(console):
         return int(m.group(1))
     frames = []
     last = 0
-    for tick in (1, 10, 100):
+    for tick in (1, 10, 150):
         console.step(tick - last)
         last = tick
         if tick == 10:
@@ -689,6 +691,41 @@ def happy_ghast_scene(console):
             grow_baby=get_num("grow", "Age") < 0,
             still_timeout=int(get_num("still", "still_timeout")),
             heal_hp=int(round(get_num("heal", "Health"))),
+        ))
+    return frames
+
+
+def piglins_scene(console):
+    console.command(
+        "gamerule minecraft:mob_griefing true",
+        'summon piglin 6.5 80 8.5 {Tags:["conv_p"],TimeInOverworld:295}',
+        'summon piglin_brute 12.5 80 8.5 {Tags:["conv_b"],TimeInOverworld:295}',
+        'summon piglin 22.5 80 8.5 {Tags:["barter"],IsImmuneToZombification:1b,CanPickUpLoot:1b}',
+        'summon item 22.5 80 8.5 {Item:{id:"minecraft:gold_ingot",count:1},PickupDelay:0s}',
+        'summon piglin_brute 32.5 80 8.5 {Tags:["brute_f"],IsImmuneToZombification:1b}',
+        'summon wither_skeleton 40.5 80 8.5 {Tags:["nem"],NoAI:1b}',
+    )
+    def count(sel):
+        out = console.command(
+            "data modify storage zcraft:a8 p set value {n:0}",
+            f"execute store result storage zcraft:a8 p.n int 1 if entity {sel}",
+            "data get storage zcraft:a8 p",
+        )
+        return int(re.search(r"\bn: (\d+)", out).group(1))
+    def nem_hp():
+        out = console.command("data get entity @e[tag=nem,limit=1] Health")
+        m = re.search(r"entity data: (\d+(?:\.\d+)?)", out)
+        return float(m.group(1)) if m else 0.0
+    frames = []
+    last = 0
+    for tick in (1, 10, 90, 180):
+        console.step(tick - last)
+        last = tick
+        frames.append(dict(
+            tick=tick,
+            zpiglins=count("@e[type=zombified_piglin]"),
+            barter_items=count('@e[type=item,x=22.5,y=80,z=8.5,distance=..8,nbt=!{Item:{id:"minecraft:gold_ingot"}}]'),
+            nem_hurt=nem_hp() < 20.0,
         ))
     return frames
 
@@ -1560,4 +1597,5 @@ if __name__ == "__main__":
                 "--helpers" in sys.argv[2:],
                 "--camels" in sys.argv[2:],
                 "--happy-ghast" in sys.argv[2:],
+                "--piglins" in sys.argv[2:],
             ), indent=2))
