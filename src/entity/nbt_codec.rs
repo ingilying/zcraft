@@ -235,6 +235,13 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
         equipment.insert("saddle", NbtTag::Compound(saddle.to_nbt()));
         tag.insert("equipment", NbtTag::Compound(equipment));
     }
+    if let Some((p, radius)) = entity
+        .get::<&super::components::FireballState>()
+        .and_then(|s| s.home)
+    {
+        tag.insert("home_radius", NbtTag::Int(radius));
+        tag.insert("home_pos", NbtTag::IntArray(vec![p.x, p.y, p.z]));
+    }
     if let Some(t) = entity.get::<&super::aquatic::TurtleState>() {
         tag.insert(
             "home_pos",
@@ -791,6 +798,15 @@ pub fn entity_from_nbt_at(
             .filter(|v| v.get_string("id") == Some("minecraft:saddle"))
             .and_then(ItemStack::from_nbt)
             .filter(|i| !i.is_empty());
+    }
+    if let Some(f) = out.get_mut::<&mut super::components::FireballState>()
+        && let Some(radius) = tag.get_int("home_radius").filter(|r| *r >= 0)
+    {
+        let home = match tag.get("home_pos") {
+            Some(NbtTag::IntArray(v)) if v.len() == 3 => BlockPos::new(v[0], v[1], v[2]),
+            _ => BlockPos::new(0, 0, 0),
+        };
+        f.home = Some((home, radius));
     }
     if let Some(t) = out.get_mut::<&mut super::aquatic::TurtleState>() {
         t.egg = tag.get_byte("has_egg") == Some(1);

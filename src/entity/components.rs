@@ -1823,6 +1823,9 @@ pub fn build_mob_entity(
         }
         _ => {}
     }
+    if matches!(mob_kind, MobKind::Blaze | MobKind::Ghast) {
+        builder.add(FireballState::default());
+    }
     if mob_has_ranged(mob_kind) {
         builder.add(SkeletonRangedState::default());
     }
@@ -1971,6 +1974,8 @@ pub(crate) struct IdleLook {
 /// Only door capability persists. A loaded zombie must verify its surroundings again.
 #[derive(Default, Clone, Copy)]
 pub(crate) struct ZombieGoals {
+    pub first_anger_sound: u8,
+    pub next_alert: u8,
     pub can_break_doors: bool,
     pub in_water_time: i32,
     pub conversion: Option<i32>,
@@ -2033,4 +2038,31 @@ pub(crate) struct NautilusState {
     pub jump: f32,
     pub dash: u8,
     pub charge: Option<(Vec3, Vec3)>,
+}
+
+/// Transient BlazeAttackGoal, GhastShootFireballGoal and flight control state.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct FireballState {
+    pub charged: bool,
+    pub timer: i16,
+    pub burst: u8,
+    pub unseen: u8,
+    pub height_offset: f64,
+    pub height_ticks: u8,
+    pub destination: Option<Vec3>,
+    pub float_ticks: u8,
+    pub home: Option<(BlockPos, i32)>,
+}
+impl FireballState {
+    pub fn metadata(&self, kind: MobKind) -> (u8, crate::protocol::entity_data::EntityDataValue) {
+        use crate::protocol::entity_data::{DATA_BLAZE_FLAGS, EntityDataValue};
+        if kind == MobKind::Blaze {
+            (
+                DATA_BLAZE_FLAGS,
+                EntityDataValue::Byte(u8::from(self.charged)),
+            )
+        } else {
+            (16, EntityDataValue::Boolean(self.charged))
+        }
+    }
 }

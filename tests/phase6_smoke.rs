@@ -4898,8 +4898,14 @@ async fn terrain_flying_mob_and_body_rotation_and_smooth_swimming_controls() {
             level.set_world_block(BlockPos::new(7, y, z), stone).await;
         }
     }
+    // Capture the detour while steering. Reacquiring sight stops navigation for the volley.
     for _ in 0..25 {
         level.tick().await;
+        if !level.mob_path(blaze).unwrap().is_empty()
+            && level.mob_controls(blaze).unwrap().no_gravity
+        {
+            break;
+        }
     }
     let blaze_path = level.mob_path(blaze).unwrap();
     assert!(
@@ -18893,4 +18899,132 @@ async fn a7_nautilus_breeding_inherits_owner() {
         }
     }
     panic!("no nautilus offspring");
+}
+
+#[tokio::test]
+async fn a8_fireball_cadence() {
+    let mut launches = Vec::new();
+    for (kind, goal) in [
+        (MobKind::Blaze, MobGoal::BlazeAttack),
+        (MobKind::Ghast, MobGoal::GhastShoot),
+    ] {
+        let (mut level, mut rx) = a4_scene().await;
+        let p = Vec3::new(8.5, 83., 8.5);
+        level.with_player_mut(1, |v| v.game_mode = GameMode::Survival);
+        level.set_entity_position(1, Vec3::new(8.5, 83., 24.5));
+        let id = level.spawn_mob(kind, p).unwrap();
+        let mut events = Vec::new();
+        let mut elapsed = 0;
+        for _ in 0..410 {
+            level.set_entity_position(id, p);
+            level.set_entity_velocity(id, Vec3::ZERO);
+            level.tick().await;
+            if level.mob_is_goal_running(id, goal) {
+                elapsed += 1;
+            }
+            for packet in drain(&mut rx) {
+                if packet.id == ids::PLAY_CB_LEVEL_EVENT {
+                    let code = i32::from_be_bytes(packet.body[..4].try_into().unwrap());
+                    if matches!(code, 1015 | 1016 | 1018) {
+                        events.push((elapsed, code));
+                        if code != 1015 {
+                            launches.push(serde_json::json!({"tick":elapsed,"mob":kind.entity_type_name().trim_start_matches("minecraft:")}));
+                        }
+                    }
+                }
+            }
+            if elapsed == 85 {
+                break;
+            }
+        }
+        if kind == MobKind::Blaze {
+            assert_eq!(events, [(61, 1018), (67, 1018), (73, 1018)]);
+        } else {
+            assert!(level.mob_is_goal_running(id, MobGoal::GhastLook));
+            assert_eq!(events, [(10, 1015), (20, 1016), (70, 1015), (80, 1016)]);
+        }
+        assert!(level.remove_mob_goal(id, goal));
+        assert!(!level.mob_is_goal_running(id, goal));
+    }
+    launches.sort_by_key(|v| v["tick"].as_i64());
+    assert_eq!(
+        launches,
+        paper_ai_frames(include_str!("fixtures/ai/a8_fire.json"), &["--fire"])
+    );
+}
+
+#[tokio::test]
+async fn a8_blaze_restriction_and_retaliation() {
+    use zcraft::nbt::NbtTag;
+    let (mut level, mut rx) = a4_scene().await;
+    let id = level
+        .spawn_mob(MobKind::Blaze, Vec3::new(8.5, 80., 8.5))
+        .unwrap();
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    tag.insert("home_pos", NbtTag::IntArray(vec![16, 80, 8]));
+    tag.insert("home_radius", NbtTag::Int(4));
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    tick_until_goal(&mut level, id, MobGoal::GuardianHome).await;
+    assert_eq!(
+        level.entity_to_nbt(id).unwrap().get_int("home_radius"),
+        Some(4)
+    );
+    let other = level
+        .spawn_mob(MobKind::Blaze, Vec3::new(9.5, 80., 8.5))
+        .unwrap();
+    let source = level
+        .spawn_mob(MobKind::Cow, Vec3::new(18.5, 80., 8.5))
+        .unwrap();
+    level.set_mob_no_ai(source, true);
+    assert!(level.hurt(id, Some(source), DamageKind::Melee, 1.));
+    for _ in 0..8 {
+        level.tick().await;
+        drain(&mut rx);
+    }
+    assert_eq!(level.mob_target(id), Some(Some(source)));
+    assert_eq!(level.mob_target(other), Some(Some(source)));
+    assert!(level.mob_is_goal_running(id, MobGoal::BlazeAttack));
+    assert!(!level.mob_is_goal_running(id, MobGoal::GuardianHome));
+}
+
+#[tokio::test]
+async fn a8_zombified_piglin_goals() {
+    let (mut level, mut rx) = a4_scene().await;
+    let pos = Vec3::new(8.5, 80., 8.5);
+    let kind = MobKind::ZombifiedPiglin;
+    let id = level.spawn_mob(kind, pos).unwrap();
+    level.with_player_mut(1, |p| p.game_mode = GameMode::Survival);
+    level.ai_budget.max_path_searches = 0;
+    level.set_entity_position(1, Vec3::new(14.5, 80., 8.5));
+    assert!(level.set_mob_main_hand(id, ItemStack::from_name("minecraft:iron_spear", 1).unwrap()));
+    for _ in 0..12 {
+        level.tick().await;
+    }
+    assert_eq!(level.mob_target(id), Some(None));
+    assert!(level.hurt(id, Some(1), DamageKind::Melee, 1.));
+    tick_until_goal(&mut level, id, MobGoal::SpearUse).await;
+    assert!(!level.mob_is_goal_running(id, MobGoal::MeleeChase));
+    assert!(level.set_mob_main_hand(id, ItemStack::empty()));
+    tick_until_goal(&mut level, id, MobGoal::MeleeChase).await;
+    let peer = level.spawn_mob(kind, Vec3::new(8.5, 80., 13.5)).unwrap();
+    for _ in 0..130 {
+        level.set_entity_position(id, pos);
+        level.tick().await;
+        drain(&mut rx);
+        if level.mob_target(peer) == Some(Some(1)) {
+            break;
+        }
+    }
+    assert_eq!(level.mob_target(peer), Some(Some(1)));
+    for goal in [
+        MobGoal::BreakDoor,
+        MobGoal::AttackTurtleEgg,
+        MobGoal::RandomStroll,
+        MobGoal::LookAtPlayer,
+        MobGoal::RandomLookAround,
+    ] {
+        assert!(level.remove_mob_goal(id, goal));
+    }
+    assert!(!level.remove_mob_goal(id, MobGoal::MoveThroughVillage));
 }

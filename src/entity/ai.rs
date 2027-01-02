@@ -543,7 +543,7 @@ impl MobKind {
     pub(crate) const fn is_zombie_family(self) -> bool {
         matches!(
             self,
-            Self::Zombie | Self::ZombieVillager | Self::Drowned | HUSK
+            Self::Zombie | Self::ZombieVillager | Self::Drowned | HUSK | Self::ZombifiedPiglin
         )
     }
 
@@ -572,13 +572,12 @@ impl MobKind {
             ZOMBIE_NAUTILUS => 1.1,
             Self::Generic(_) => 0.10,
             Self::Enderman | Self::Spider | Self::Piglin => 0.16,
+            Self::Blaze | Self::ZombifiedPiglin => 0.23,
             Self::Witch => 0.25,
             Self::Zombie
             | Self::ZombieVillager
             | Self::Skeleton
             | Self::Creeper
-            | Self::ZombifiedPiglin
-            | Self::Blaze
             | Self::WitherSkeleton
             | Self::Drowned
             | Self::Phantom
@@ -618,7 +617,8 @@ impl MobKind {
             Self::Skeleton | Self::Illusioner => 2.0,
             Self::Enderman => 7.0,
             Self::Guardian => 6.0,
-            Self::Piglin | Self::ZombifiedPiglin | Self::Blaze => 5.0,
+            Self::Piglin | Self::ZombifiedPiglin => 5.0,
+            Self::Blaze => 6.0,
             Self::Wolf => 4.0,
             Self::Zombie
             | Self::ZombieVillager
@@ -1012,6 +1012,10 @@ pub enum MobGoal {
     TurtleWater,
     TurtleHome,
     TurtleTravel,
+    BlazeAttack,
+    GhastLook,
+    GhastFloat,
+    GhastShoot,
     GuardianBeam,
     GuardianHome,
     LookAtGuardian,
@@ -1078,6 +1082,9 @@ impl MobGoal {
                 | Self::GoToLava
                 | Self::RaidGarden
                 | Self::MeleeChase
+                | Self::GhastLook
+                | Self::BlazeAttack
+                | Self::GhastShoot
                 | Self::RangedBow
                 | Self::DrownedTridentAttack
                 | Self::CreeperSwell
@@ -1124,7 +1131,12 @@ pub fn default_mob_goal_flags(goal: MobGoal) -> u8 {
         MobGoal::FleeSun => GOAL_MOVE,
         MobGoal::TurtleTravel | MobGoal::TurtleHome => 0,
         MobGoal::TurtleWater | MobGoal::TurtleLayEgg => GOAL_MOVE | GOAL_JUMP,
-        MobGoal::GuardianBeam | MobGoal::GuardianHome => GOAL_MOVE | GOAL_LOOK,
+        MobGoal::GhastLook => GOAL_LOOK,
+        MobGoal::GhastFloat => GOAL_MOVE,
+        MobGoal::GhastShoot => 0,
+        MobGoal::BlazeAttack | MobGoal::GuardianBeam | MobGoal::GuardianHome => {
+            GOAL_MOVE | GOAL_LOOK
+        }
         MobGoal::LookAtGuardian | MobGoal::LookAtStrider | MobGoal::Beg | MobGoal::LookAtPlayer => {
             GOAL_LOOK
         }
@@ -1217,8 +1229,7 @@ pub fn mob_goal_flags(kind: MobKind, goal: MobGoal) -> u8 {
         }
         // Enderman.registerGoals: `EndermanLookForPlayerGoal` is a target goal.
         ("minecraft:enderman", MobGoal::EndermanAnger) => GOAL_TARGET,
-        // Ghast.registerGoals: `GhastShootFireballGoal` claims no flags.
-        ("minecraft:ghast", MobGoal::RangedBow) => 0,
+        ("minecraft:blaze", MobGoal::GuardianHome) => GOAL_MOVE,
         // Slime/MagmaCube.addBehaviourGoals: `CubeMobAttackGoal` claims LOOK.
         ("minecraft:slime" | "minecraft:magma_cube", MobGoal::MeleeChase) => GOAL_LOOK,
         // AbstractCubeMob.registerGoals: `CubeMobRandomDirectionGoal` claims LOOK.
@@ -1303,7 +1314,9 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
         MobGoal::TurtleWater => 3,
         MobGoal::TurtleLayEgg => 1,
         MobGoal::GuardianBeam => 4,
-        MobGoal::GuardianHome => 5,
+        MobGoal::GhastLook | MobGoal::GhastShoot => 7,
+        MobGoal::BlazeAttack => 4,
+        MobGoal::GhastFloat | MobGoal::GuardianHome => 5,
         MobGoal::LookAtGuardian => 8,
         MobGoal::LookAtStrider => 9,
         MobGoal::RaidGarden => 5,
@@ -1342,6 +1355,9 @@ pub fn default_mob_goal_priority(goal: MobGoal) -> u8 {
 /// manifest rows that the Rust goal stands in for. Species without a Paper priority keep
 /// `default_mob_goal_priority`.
 pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
+    if kind == MobKind::ZombifiedPiglin && goal == MobGoal::SpearUse {
+        return 1;
+    }
     if kind.is_abstract_fish() {
         match goal {
             MobGoal::Panic => return 0,
@@ -1383,7 +1399,9 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
             | "minecraft:husk"
             | "minecraft:zombie_villager"
             | "minecraft:drowned"
-            | "minecraft:enderman",
+            | "minecraft:enderman"
+            | "minecraft:blaze"
+            | "minecraft:zombified_piglin",
             MobGoal::LookAtPlayer | MobGoal::RandomLookAround,
         ) => 8,
         (
@@ -1573,8 +1591,7 @@ pub fn mob_goal_priority(kind: MobKind, goal: MobGoal) -> u8 {
         ) => 4,
         // Illusioner.registerGoals:70 at 6.
         ("minecraft:illusioner", MobGoal::RangedBow) => 6,
-        // Ghast.registerGoals:60 at 7.
-        ("minecraft:ghast", MobGoal::RangedBow) => 7,
+
         // Pig.registerGoals:83 BreedGoal at 3 (TemptGoal rows sit at 4).
         ("minecraft:pig", MobGoal::Breed) => 3,
         ("minecraft:pig", MobGoal::TemptFood | MobGoal::TemptStick) => 4,
@@ -1986,7 +2003,7 @@ impl TargetGoal {
             MobKind::Generic(_) if kind.entity_type_name() == "minecraft:ender_dragon" => &[],
             MobKind::Creeper => &CREEPER_TABLE,
             MobKind::Enderman => &ENDERMAN_TABLE,
-            MobKind::Endermite | SILVERFISH => &ENDERMITE_TABLE,
+            MobKind::Endermite | SILVERFISH | MobKind::Blaze => &ENDERMITE_TABLE,
             MobKind::Zombie | MobKind::ZombieVillager | HUSK => &ZOMBIE_TURTLE,
             MobKind::Drowned => &DROWNED_TABLE,
             MobKind::Illusioner => &ZOMBIE_TABLE,
@@ -2648,7 +2665,15 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::PhantomSweepAttack,
             MobGoal::PhantomCircleAroundAnchor,
         ],
-        MobKind::Ghast | MobKind::Illusioner => &[MobGoal::RangedBow, MobGoal::RandomStroll],
+        MobKind::Ghast => &[MobGoal::GhastFloat, MobGoal::GhastLook, MobGoal::GhastShoot],
+        MobKind::Blaze => &[
+            MobGoal::BlazeAttack,
+            MobGoal::GuardianHome,
+            MobGoal::RandomStroll,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+        ],
+        MobKind::Illusioner => &[MobGoal::RangedBow, MobGoal::RandomStroll],
         MobKind::Witch => &[
             MobGoal::Float,
             MobGoal::RangedBow,
@@ -2676,7 +2701,16 @@ pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
             MobGoal::EndermanLeaveBlock,
             MobGoal::EndermanTakeBlock,
         ],
-        MobKind::ZombifiedPiglin | MobKind::Piglin | MobKind::Blaze => &[
+        MobKind::ZombifiedPiglin => &[
+            MobGoal::AttackTurtleEgg,
+            MobGoal::LookAtPlayer,
+            MobGoal::RandomLookAround,
+            MobGoal::SpearUse,
+            MobGoal::MeleeChase,
+            MobGoal::RandomStroll,
+            MobGoal::BreakDoor,
+        ],
+        MobKind::Piglin => &[
             MobGoal::NetherMob,
             MobGoal::MeleeChase,
             MobGoal::RandomStroll,
@@ -4378,6 +4412,10 @@ mod tests {
             MobGoal::TurtleWater => "TurtleWater",
             MobGoal::TurtleHome => "TurtleHome",
             MobGoal::TurtleTravel => "TurtleTravel",
+            MobGoal::BlazeAttack => "BlazeAttack",
+            MobGoal::GhastLook => "GhastLook",
+            MobGoal::GhastFloat => "GhastFloat",
+            MobGoal::GhastShoot => "GhastShoot",
             MobGoal::GuardianBeam => "GuardianBeam",
             MobGoal::GuardianHome => "GuardianHome",
             MobGoal::LookAtGuardian => "LookAtGuardian",
@@ -4499,6 +4537,10 @@ mod tests {
             MobGoal::TurtleWater,
             MobGoal::TurtleHome,
             MobGoal::TurtleTravel,
+            MobGoal::BlazeAttack,
+            MobGoal::GhastLook,
+            MobGoal::GhastFloat,
+            MobGoal::GhastShoot,
             MobGoal::GuardianBeam,
             MobGoal::GuardianHome,
             MobGoal::LookAtGuardian,

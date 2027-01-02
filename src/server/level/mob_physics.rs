@@ -548,7 +548,13 @@ fn step_mob_inner(
                 PostMoveMode::Land { friction }
             }
         }
+        NavigationKind::Air if kind == crate::entity::MobKind::Ghast => {
+            PostMoveMode::FluidOrAir { drag: 0.91 }
+        }
         NavigationKind::Air => {
+            if kind == crate::entity::MobKind::Blaze && !tf.on_ground && vel.y < 0. {
+                vel.y *= 0.6;
+            }
             let drag = 0.7;
             vel.x += intent.x * (1.0 - drag);
             vel.y += intent.y * (1.0 - drag);

@@ -1,4 +1,4 @@
-"""Sample A4–A7 lifecycle transitions from a frozen, disposable Paper world."""
+"""Sample A4–A8 lifecycle transitions from a frozen, disposable Paper world."""
 from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False, frogs=False, hunters=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False, frogs=False, hunters=False, fire=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -24,6 +24,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
     console.command("fill 0 79 -16 47 79 31 dirt")
     if parrot:
         return parrot_scene(console)
+    if fire:
+        return fire_scene(console)
     if hunters:
         return hunter_scene(console)
     if frogs:
@@ -581,6 +583,21 @@ def parrot_scene(console):
                    "owner": "[I; 1, 2, 3, 4]" in console.command(pet + "Owner"),
                    "sitting": "entity data: 1b" in console.command(pet + "Sitting")})
     return frames
+
+
+def fire_scene(console):
+    console.command('summon blaze 6.5 80 6.5 {Tags:["probe"]}',
+                    'summon ghast 36.5 83 6.5 {Tags:["probe"]}',
+                    'attribute @e[type=ghast,limit=1] minecraft:flying_speed base set 0',
+                    'summon iron_golem 6.5 80 21.5 {Tags:["victim"],NoAI:1b}',
+                    'summon iron_golem 36.5 83 21.5 {Tags:["victim"],NoAI:1b}',
+                    'zfire start')
+    console.step(100)
+    out = console.command("zfire")
+    frames = [dict(mob=mob, tick=int(tick)) for mob, tick in re.findall(r"LAUNCH (blaze|ghast) (\d+)", out)]
+    if len(frames) != 5:
+        raise RuntimeError(out)
+    return sorted(frames, key=lambda f: f["tick"])
 
 
 def hunter_scene(console):
@@ -1361,6 +1378,9 @@ if __name__ == "__main__":
         water = "      water: 0\n" if {"--schools", "--marine", "--guardians", "--frogs", "--hunters"}.intersection(sys.argv[2:]) else ""
         (work / "spigot.yml").write_text(
             "world-settings:\n  default:\n    entity-activation-range:\n      animals: 0\n      monsters: 0\n" + water)
+        if "--fire" in sys.argv[2:]:
+            from paper_light_parity import build_probe
+            build_probe(Path(sys.argv[1]), work, "PaperFireProbe", (), "commands:\n  zfire: {}\n")
         if "--schools" in sys.argv[2:]:
             from paper_light_parity import build_probe
             build_probe(Path(sys.argv[1]), work, "PaperSchoolProbe", (), "commands:\n  zschool: {}\n")
@@ -1396,4 +1416,5 @@ if __name__ == "__main__":
                 "--turtles" in sys.argv[2:],
                 "--frogs" in sys.argv[2:],
                 "--hunters" in sys.argv[2:],
+                "--fire" in sys.argv[2:],
             ), indent=2))

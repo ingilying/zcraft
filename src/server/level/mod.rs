@@ -2039,6 +2039,13 @@ impl ServerLevel {
                 crate::protocol::entity_data::EntityDataValue::Boolean(t.digging > 0),
             ));
         }
+        if let Some(f) = self
+            .entities
+            .get_comp::<crate::entity::components::FireballState>(target_id)
+            && let Some(m) = mob_opt.as_ref()
+        {
+            mob_metadata.push(f.metadata(m.mob_kind));
+        }
         if let Some(g) = self
             .entities
             .get_comp::<crate::entity::GuardianState>(target_id)

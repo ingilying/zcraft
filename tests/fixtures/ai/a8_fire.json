@@ -1,0 +1,22 @@
+[
+  {
+    "mob": "ghast",
+    "tick": 20
+  },
+  {
+    "mob": "blaze",
+    "tick": 61
+  },
+  {
+    "mob": "blaze",
+    "tick": 67
+  },
+  {
+    "mob": "blaze",
+    "tick": 73
+  },
+  {
+    "mob": "ghast",
+    "tick": 80
+  }
+]

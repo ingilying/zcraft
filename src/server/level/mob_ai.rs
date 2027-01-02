@@ -3322,16 +3322,36 @@ impl ServerLevel {
                         age.as_ref().is_some_and(|a| a.love_ticks > 0),
                         &mut rng.borrow_mut(),
                     ),
-                    MobGoal::GuardianBeam => inputs.has_target,
+                    MobGoal::BlazeAttack | MobGoal::GhastShoot | MobGoal::GuardianBeam => {
+                        inputs.has_target
+                    }
+                    MobGoal::GhastLook => true,
+                    MobGoal::GhastFloat => {
+                        !running
+                            && self
+                                .entities
+                                .get_comp::<crate::entity::components::FireballState>(id)
+                                .is_some_and(|s| {
+                                    s.destination.is_none_or(|p| {
+                                        !(1.0..=3600.0).contains(&p.distance_squared(inputs.pos))
+                                    })
+                                })
+                    }
                     MobGoal::GuardianHome => {
                         if running {
                             return look.stroll.is_some()
                                 && (!look.admitted || self.active_block_goal(id).is_some());
                         }
-                        let Some(home) = self
+                        let Some((home, radius)) = self
                             .entities
                             .get_comp::<GuardianState>(id)
                             .and_then(|g| g.home)
+                            .map(|p| (p, 16))
+                            .or_else(|| {
+                                self.entities
+                                    .get_comp::<crate::entity::components::FireballState>(id)
+                                    .and_then(|f| f.home)
+                            })
                         else {
                             return false;
                         };
@@ -3340,7 +3360,7 @@ impl ServerLevel {
                             home.y as f64 + 0.5,
                             home.z as f64 + 0.5,
                         );
-                        if inputs.pos.distance_squared(center) < 256. {
+                        if inputs.pos.distance_squared(center) < f64::from(radius).powi(2) {
                             return false;
                         }
                         stroll.set(Some(home));
@@ -4555,7 +4575,10 @@ impl ServerLevel {
                     state.escape = look.escape;
                 }
                 MobGoal::SpearUse => state.combat_goal = Some(def.goal),
-                MobGoal::MeleeChase | MobGoal::RangedBow | MobGoal::DrownedTridentAttack
+                MobGoal::BlazeAttack
+                | MobGoal::MeleeChase
+                | MobGoal::RangedBow
+                | MobGoal::DrownedTridentAttack
                     if state.combat_goal.is_none()
                         && core.goal_selector.should_tick(def, full_ai) =>
                 {
@@ -5778,7 +5801,7 @@ impl ServerLevel {
             }
 
             // Paper LivingEntity.isSensitiveToWater applies one point of drown damage.
-            if matches!(mob_kind, MobKind::Enderman | STRIDER) {
+            if matches!(mob_kind, MobKind::Enderman | MobKind::Blaze | STRIDER) {
                 let cache = dim_cache.for_dim(&dim_id);
                 let in_water =
                     body_fluid(collider.bounding_box(mob_pos), |p| cache.get_block(p)).water();
@@ -6738,6 +6761,25 @@ impl ServerLevel {
                     || mob_kind == crate::entity::MobKind::Illusioner)
                     && holds_bow;
                 combat_goal = action_state.combat_goal;
+                let mut fire_hold = false;
+                if matches!(mob_kind, MobKind::Blaze | MobKind::Ghast) {
+                    fire_hold = self.tick_nether_fire(
+                        mob_id,
+                        body_spec,
+                        &dim_id,
+                        mob_pos,
+                        eye,
+                        nearest,
+                        follow_range,
+                        dim_cache.for_dim(&dim_id),
+                        &mut target_random,
+                        &mut melee_attacks,
+                        &mut ranged_shots,
+                    );
+                    if mob_kind == MobKind::Ghast {
+                        continue;
+                    }
+                }
                 if mob_kind == crate::entity::ai::POLAR_BEAR
                     && combat_goal != Some(MobGoal::MeleeChase)
                     && let Some(mut bear) = self
@@ -7096,12 +7138,9 @@ impl ServerLevel {
                             &mut target_random,
                             &mut ranged_shots,
                         );
-                    let handled_ranged = handled_trident
-                        || ((skeleton_uses_bow
-                            || matches!(
-                                mob_kind,
-                                MobKind::Blaze | MobKind::Ghast | MobKind::Witch
-                            ))
+                    let handled_ranged = fire_hold
+                        || handled_trident
+                        || ((skeleton_uses_bow || matches!(mob_kind, MobKind::Witch))
                             && self.tick_ranged_attack(
                                 mob_id,
                                 body_spec,
@@ -7401,6 +7440,7 @@ impl ServerLevel {
                             );
                         }
                     } else if !using_spear
+                        && mob_kind != MobKind::Blaze
                         && mob_pos.distance_squared(target_pos) <= 2.25
                         && mob_kind.attack_damage() > 0.0
                         && (!mob_kind.is_abstract_skeleton() || !skeleton_uses_bow)
@@ -8406,6 +8446,42 @@ impl ServerLevel {
 
             // Stage 5: customServerAiStep — species hooks (persistent anger, aggressive flags,
             // Creeper swell fuse, Guardian beam).
+            if mob_kind == MobKind::ZombifiedPiglin
+                && let Some((attacker, to)) = nearest
+                && let Some(z) = self
+                    .entities
+                    .query_one_mut::<&mut crate::entity::components::ZombieGoals>(mob_id)
+            {
+                if previous_target.is_none() {
+                    z.first_anger_sound = target_random.next_u32_bounded(21) as u8;
+                    z.next_alert = 80 + target_random.next_u32_bounded(41) as u8;
+                }
+                let sound = z.first_anger_sound == 1;
+                z.first_anger_sound = z.first_anger_sound.saturating_sub(1);
+                let alert = z.next_alert == 0;
+                if alert {
+                    z.next_alert = 80 + target_random.next_u32_bounded(41) as u8;
+                } else {
+                    z.next_alert -= 1;
+                }
+                if sound {
+                    self.creeper_sound(
+                        &dim_id,
+                        mob_pos,
+                        "minecraft:entity.zombified_piglin.angry",
+                        1.8,
+                    );
+                }
+                if alert
+                    && mob_has_line_of_sight_cached(
+                        dim_cache.for_dim(&dim_id),
+                        eye,
+                        self.target_eye(attacker, to),
+                    )
+                {
+                    self.alert_nearby_mobs(mob_id, mob_kind, &dim_id, mob_pos, attacker);
+                }
+            }
             if neutral {
                 let mut target = nearest.map(|(id, _)| id);
                 if mob_kind == MobKind::Enderman {
@@ -9537,6 +9613,7 @@ impl ServerLevel {
             || matches!(
                 kind,
                 MobKind::Wolf
+                    | MobKind::Blaze
                     | MobKind::ZombifiedPiglin
                     | MobKind::Illusioner
                     | MobKind::Endermite
@@ -10320,50 +10397,6 @@ impl ServerLevel {
                 return true;
             }
             return false;
-        }
-        let visible = dist_sq <= 225.0 && has_los;
-        let ready = self
-            .entities
-            .query_one_mut::<&mut SkeletonRangedState>(mob_id)
-            .is_some_and(|r| {
-                if visible && dist_sq >= 25.0 && r.ranged_cooldown == 0 {
-                    r.ranged_cooldown = 40;
-                    true
-                } else {
-                    false
-                }
-            });
-        if ready {
-            let origin = Vec3::new(mob_pos.x, mob_pos.y + 1.5, mob_pos.z);
-            let h_dist = ((target_pos.x - origin.x).hypot(target_pos.z - origin.z)).max(0.1);
-            let flight_ticks = h_dist / 1.4;
-            let gravity_comp = 0.5 * 0.05 * flight_ticks * flight_ticks;
-            let aim = Vec3::new(
-                target_pos.x - origin.x,
-                (target_pos.y + 1.1) - origin.y + gravity_comp,
-                target_pos.z - origin.z,
-            );
-            let len = (aim.x * aim.x + aim.y * aim.y + aim.z * aim.z)
-                .sqrt()
-                .max(1e-6);
-            let vel = Vec3::new(aim.x / len * 1.4, aim.y / len * 1.4, aim.z / len * 1.4);
-            let proj_kind = match mob_kind {
-                MobKind::Blaze => ProjectileKind::SmallFireball,
-                MobKind::Ghast => ProjectileKind::LargeFireball,
-                MobKind::Witch => ProjectileKind::SplashPotion,
-                _ => ProjectileKind::Arrow,
-            };
-            ranged_shots.push((dim_id.to_owned(), mob_id, origin, vel, proj_kind, None));
-        }
-        if visible && dist_sq >= 64.0 {
-            if let Some((nav, controls)) = self
-                .entities
-                .query_one_mut::<(&mut MobNavigation, &mut MobControls)>(mob_id)
-            {
-                nav.stop();
-                controls.move_control.set_wait();
-            }
-            return true; // Other ranged mobs hold standoff range 8..15 blocks.
         }
         false
     }
@@ -13180,6 +13213,15 @@ impl ServerLevel {
     }
 
     fn mob_effective_speed(&self, id: EntityId, kind: MobKind) -> f64 {
+        if kind == MobKind::ZombifiedPiglin
+            && self.mob_is_baby(id) == Some(false)
+            && self
+                .entities
+                .get_comp::<MobCombatTarget>(id)
+                .is_some_and(|c| c.anger_end_time > self.current_tick)
+        {
+            return kind.move_speed() + 0.05;
+        }
         if kind == STRIDER {
             return self
                 .strider_movement_speed(id)
@@ -14499,5 +14541,6 @@ mod fox;
 mod guardian;
 mod marine;
 mod nautilus;
+mod nether_fire;
 mod school;
 mod turtle;
