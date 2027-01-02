@@ -843,6 +843,33 @@ impl ServerLevel {
         let Some(name) = GameRegistries::global().block_name_from_state(state) else {
             return;
         };
+        if name == "minecraft:frogspawn" {
+            let wet = water_state(self.get_world_block_sync(dim, pos.offset(0, -1, 0)));
+            self.set_world_block_in(dim, pos, 0).await;
+            if wet && self.get_world_block_sync(dim, pos) == 0 {
+                let mut rng = crate::world::noise::LegacyRandomSource::new(
+                    crate::world::noise::coord_hash(self.current_tick as i64, pos.x, pos.y, pos.z)
+                        as i64,
+                );
+                self.play_block_sound(dim, pos, "minecraft:block.frogspawn.hatch");
+                for _ in 0..2 + rng.next_u32_bounded(4) {
+                    let mut offset = || rng.next_f64().clamp(0.2, 0.8);
+                    let p = crate::core::Vec3::new(
+                        pos.x as f64 + offset(),
+                        pos.y as f64 - 0.5,
+                        pos.z as f64 + offset(),
+                    );
+                    self.spawn_mob_initialized(dim, crate::entity::ai::TADPOLE, p, |b| {
+                        b.get_mut::<&mut crate::entity::MobCore>()
+                            .unwrap()
+                            .persistence_required = true;
+                        b.get_mut::<&mut Transform>().unwrap().yaw =
+                            (1 + rng.next_u32_bounded(360)) as f32;
+                    });
+                }
+            }
+            return;
+        }
         if name == "minecraft:fire" {
             self.random_tick_block(dim, pos).await;
             return;

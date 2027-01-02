@@ -634,6 +634,12 @@ impl ServerLevel {
         }
         let regs = GameRegistries::global();
         let new_name = regs.block_name_static_from_state(block_state_id);
+        if new_name == Some("minecraft:frogspawn") && previous_block != block_state_id {
+            let delay = 3600
+                + crate::world::noise::coord_hash(self.current_tick as i64, pos.x, pos.y, pos.z)
+                    % 8400;
+            self.schedule_dim_tick(dim, pos, TickKind::Block, delay, TickPriority::Normal);
+        }
         if new_name == Some("minecraft:fire") {
             self.schedule_dim_tick(
                 dim,

@@ -709,6 +709,9 @@ where
     F: FnMut(BlockPos) -> u32,
 {
     let below_pos = target.offset(0, -1, 0);
+    if block_name == "minecraft:frogspawn" {
+        return crate::entity::physics::is_water(get_block(below_pos));
+    }
 
     if block_name == "minecraft:pointed_dripstone" {
         let Some(tip_direction) = pointed_dripstone_direction(state_id) else {

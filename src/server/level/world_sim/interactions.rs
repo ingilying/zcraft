@@ -731,7 +731,7 @@ impl ServerLevel {
         self.broadcast_player_equipment(entity_id);
     }
 
-    fn play_block_sound(&self, dim: &str, pos: BlockPos, sound_name: &str) {
+    pub(super) fn play_block_sound(&self, dim: &str, pos: BlockPos, sound_name: &str) {
         if let Some(sound_id) = GameplayTables::global().sound_event_id(sound_name) {
             self.broadcast_chunk_in_dimension(
                 dim,
