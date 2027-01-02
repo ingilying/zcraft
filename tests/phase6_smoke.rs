@@ -19490,3 +19490,270 @@ async fn a8_allay_dance() {
         1
     );
 }
+
+async fn a8_chest(level: &mut ServerLevel, pos: BlockPos, name: &str, stack: ItemStack) {
+    level
+        .set_world_block(pos, GameRegistries::global().block_state_id(name).unwrap())
+        .await;
+    let chunk = level.chunks.get_loaded_sync(pos.chunk_pos()).unwrap();
+    let mut chunk = chunk.write().unwrap();
+    let Some(zcraft::world::BlockEntity::Chest { items }) = chunk.block_entity_mut(pos) else {
+        panic!("no inventory at {pos:?}")
+    };
+    items.clear();
+    if !stack.is_empty() {
+        items.insert(0, stack);
+    }
+}
+
+fn a8_count(level: &ServerLevel, pos: BlockPos, name: &str) -> u32 {
+    let chunk = level.chunks.get_loaded_sync(pos.chunk_pos()).unwrap();
+    let chunk = chunk.read().unwrap();
+    let Some(zcraft::world::BlockEntity::Chest { items }) = chunk.block_entity(pos) else {
+        panic!("missing chest")
+    };
+    items
+        .values()
+        .filter(|s| Some(s.item_id) == GameRegistries::global().item_id(name))
+        .map(|s| u32::from(s.count))
+        .sum()
+}
+
+fn a8_hand(level: &ServerLevel, id: i32) -> ItemStack {
+    use zcraft::nbt::NbtTag;
+    let tag = level.entity_to_nbt(id).unwrap();
+    let NbtTag::Compound(item) = &tag.get_list("HandItems").unwrap()[0] else {
+        panic!("missing hand")
+    };
+    ItemStack::from_nbt(item).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a8_copper_sorting() {
+    let (mut level, mut rx) = a4_scene().await;
+    let apple = "minecraft:apple";
+    let src = BlockPos::new(8, 80, 8);
+    let wrong = BlockPos::new(10, 80, 8);
+    let dest = BlockPos::new(9, 80, 10);
+    a8_chest(
+        &mut level,
+        src,
+        "minecraft:waxed_copper_chest",
+        ItemStack::from_name(apple, 20).unwrap(),
+    )
+    .await;
+    a8_chest(
+        &mut level,
+        wrong,
+        "minecraft:chest",
+        ItemStack::from_name("minecraft:stick", 1).unwrap(),
+    )
+    .await;
+    a8_chest(
+        &mut level,
+        dest,
+        "minecraft:trapped_chest",
+        ItemStack::from_name(apple, 60).unwrap(),
+    )
+    .await;
+    let id = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:copper_golem").unwrap(),
+            Vec3::new(9.5, 80., 8.5),
+        )
+        .unwrap();
+    level.erase_mob_brain_memory(id, MemoryModuleType::TransportItemsCooldownTicks);
+    for tick in 1..=400 {
+        level.tick().await;
+        drain(&mut rx);
+        if tick == 59 {
+            assert_eq!(a8_count(&level, src, apple), 20);
+        }
+        if tick == 60 {
+            assert_eq!(a8_hand(&level, id).count, 16);
+        }
+        if a8_count(&level, dest, apple) == 76 {
+            break;
+        }
+    }
+    assert_eq!(a8_count(&level, wrong, apple), 0);
+    assert_eq!(a8_count(&level, src, apple), 4);
+    assert_eq!(a8_count(&level, dest, apple), 76);
+    assert!(a8_hand(&level, id).is_empty());
+}
+
+#[tokio::test]
+async fn a8_copper_target_removed() {
+    let (mut level, h, _rx) = a4_scene_handle().await;
+    let pos = BlockPos::new(11, 80, 10);
+    let apple = ItemStack::from_name("minecraft:apple", 12).unwrap();
+    a8_chest(&mut level, pos, "minecraft:chest", ItemStack::empty()).await;
+    let id = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:copper_golem").unwrap(),
+            Vec3::new(12.5, 80., 10.5),
+        )
+        .unwrap();
+    level.set_mob_main_hand(id, apple.clone());
+    level.erase_mob_brain_memory(id, MemoryModuleType::TransportItemsCooldownTicks);
+    for _ in 0..45 {
+        level.tick().await;
+    }
+    level.set_world_block(pos, 0).await;
+    for _ in 0..30 {
+        level.tick().await;
+    }
+    assert_eq!(a8_hand(&level, id), apple);
+    assert!(level.mob_brain_has_memory(id, MemoryModuleType::TransportItemsCooldownTicks));
+    level.with_player_mut(1, |p| {
+        p.game_mode = GameMode::Survival;
+        p.inventory
+            .set(36, ItemStack::from_name("minecraft:honeycomb", 1).unwrap());
+    });
+    let click = || LevelAction::PlayerInteract {
+        entity_id: 1,
+        target_id: id,
+        hand: 0,
+    };
+    h.send(click());
+    level.tick().await;
+    let tag = level.entity_to_nbt(id).unwrap();
+    assert_eq!(tag.get_long("next_weather_age"), Some(-2));
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    assert_eq!(a8_hand(&level, id), apple);
+    level.with_player_mut(1, |p| {
+        p.inventory
+            .set(36, ItemStack::from_name("minecraft:iron_axe", 1).unwrap())
+    });
+    h.send(click());
+    level.tick().await;
+    assert!(
+        level
+            .entity_to_nbt(id)
+            .unwrap()
+            .get_long("next_weather_age")
+            .unwrap()
+            > 500000
+    );
+    level.with_player_mut(1, |p| p.inventory.set(36, ItemStack::empty()));
+    h.send(click());
+    level.tick().await;
+    assert!(a8_hand(&level, id).is_empty());
+    assert_eq!(level.count_item_entities(|e| e.stack == apple), 1);
+    let mut tag = level.entity_to_nbt(id).unwrap();
+    tag.insert(
+        "weather_state",
+        zcraft::nbt::NbtTag::String("oxidized".into()),
+    );
+    tag.insert("next_weather_age", zcraft::nbt::NbtTag::Long(0));
+    level.remove_entity(id);
+    assert!(level.spawn_entity_from_nbt(id, &tag));
+    for _ in 0..2000 {
+        level.tick().await;
+        if level.entity_position(id).is_none() {
+            break;
+        }
+    }
+    assert!(level.entity_position(id).is_none());
+}
+
+#[tokio::test]
+async fn a8_helpers_match_dedicated_paper() {
+    use zcraft::nbt::NbtTag;
+    let frames = paper_ai_frames(include_str!("fixtures/ai/a8_helpers.json"), &["--helpers"]);
+    let (mut level, mut rx) = a4_scene().await;
+    level.level_data.mob_griefing = true;
+    level
+        .dimensions
+        .get_mut("minecraft:overworld")
+        .unwrap()
+        .entity_activation
+        .animals = 0;
+    for x in [6.5, 9.5] {
+        let id = level
+            .spawn_mob(
+                MobKind::by_name("minecraft:sniffer").unwrap(),
+                Vec3::new(x, 80., 8.5),
+            )
+            .unwrap();
+        let mut tag = level.entity_to_nbt(id).unwrap();
+        tag.insert("InLove", NbtTag::Int(600));
+        level.remove_entity(id);
+        assert!(level.spawn_entity_from_nbt(id, &tag));
+    }
+    let apple = "minecraft:apple";
+    let note = BlockPos::new(21, 80, 8);
+    level
+        .set_world_block(
+            note,
+            GameRegistries::global()
+                .block_state_id("minecraft:note_block")
+                .unwrap(),
+        )
+        .await;
+    let allay = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:allay").unwrap(),
+            Vec3::new(22.5, 80., 8.5),
+        )
+        .unwrap();
+    let mut tag = level.entity_to_nbt(allay).unwrap();
+    tag.insert("DuplicationCooldown", NbtTag::Long(40));
+    tag.insert(
+        "Inventory",
+        NbtTag::List(vec![NbtTag::Compound(
+            ItemStack::from_name(apple, 1).unwrap().to_nbt(),
+        )]),
+    );
+    level.remove_entity(allay);
+    assert!(level.spawn_entity_from_nbt(allay, &tag));
+    level.set_mob_brain_memory(
+        allay,
+        MemoryModuleType::LikedNoteblockPosition,
+        MemoryValue::GlobalPos(GlobalPos::new("minecraft:overworld", note)),
+    );
+    level.set_mob_brain_memory(
+        allay,
+        MemoryModuleType::LikedNoteblockCooldownTicks,
+        MemoryValue::Int(600),
+    );
+    let src = BlockPos::new(35, 80, 8);
+    let dest = BlockPos::new(38, 80, 8);
+    a8_chest(
+        &mut level,
+        src,
+        "minecraft:copper_chest",
+        ItemStack::from_name(apple, 20).unwrap(),
+    )
+    .await;
+    a8_chest(&mut level, dest, "minecraft:chest", ItemStack::empty()).await;
+    let golem = level
+        .spawn_mob(
+            MobKind::by_name("minecraft:copper_golem").unwrap(),
+            Vec3::new(36.5, 80., 8.5),
+        )
+        .unwrap();
+    let mut tag = level.entity_to_nbt(golem).unwrap();
+    tag.insert("next_weather_age", NbtTag::Long(1));
+    level.remove_entity(golem);
+    assert!(level.spawn_entity_from_nbt(golem, &tag));
+    let mut tick = 0;
+    for frame in frames {
+        while tick < frame["tick"].as_u64().unwrap() {
+            level.tick().await;
+            drain(&mut rx);
+            tick += 1;
+        }
+        let dropped = |name: &str| {
+            level.any_item_entity(|s| {
+                Some(s.stack.item_id) == GameRegistries::global().item_id(name)
+            })
+        };
+        let actual = serde_json::json!({"tick":tick,"source":a8_count(&level,src,apple),"destination":a8_count(&level,dest,apple),
+        "exposed":level.entity_to_nbt(golem).unwrap().get_string("weather_state")==Some("exposed"),
+        "egg":dropped("minecraft:sniffer_egg"),"thrown":dropped(apple),
+        "duplicate":level.entity_to_nbt(allay).unwrap().get_long("DuplicationCooldown")==Some(0)});
+        assert_eq!(actual, frame, "golem at {:?}", level.entity_position(golem));
+    }
+}

@@ -43,7 +43,10 @@ impl ServerLevel {
                 grid: std::array::from_fn(|_| ItemStack::empty()),
                 result: ItemStack::empty(),
             },
-            "minecraft:chest" | "minecraft:trapped_chest" => {
+            s if matches!(s, "minecraft:chest" | "minecraft:trapped_chest")
+                || crate::core::TagRegistry::global()
+                    .has_block_tag("minecraft:copper_chests", s) =>
+            {
                 let (primary_pos, partner) = self.resolve_chest_halves(&dim, pos, block_name).await;
                 OpenMenuKind::Chest {
                     pos: primary_pos,
@@ -391,6 +394,8 @@ impl ServerLevel {
                     block_name.as_str(),
                     "minecraft:chest" | "minecraft:trapped_chest" | "minecraft:barrel"
                 ) || block_name.ends_with("shulker_box")
+                    || crate::core::TagRegistry::global()
+                        .has_block_tag("minecraft:copper_chests", &block_name)
             }
             OpenMenuKind::Dispenser { is_dropper, .. } => {
                 if *is_dropper {
@@ -1128,7 +1133,9 @@ impl ServerLevel {
             if matches!(
                 name.as_deref(),
                 Some("minecraft:chest" | "minecraft:trapped_chest")
-            ) {
+            ) || name.as_deref().is_some_and(|s| {
+                crate::core::TagRegistry::global().has_block_tag("minecraft:copper_chests", s)
+            }) {
                 self.broadcast_chest_event(&dim, pos, count).await;
             }
         }

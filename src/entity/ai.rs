@@ -559,7 +559,7 @@ impl MobKind {
             PARROT => 0.2,
             HORSE => 0.225,
             DONKEY | MULE | LLAMA | TRADER_LLAMA => 0.175,
-            GOAT | SKELETON_HORSE | ZOMBIE_HORSE => 0.2,
+            COPPER_GOLEM | GOAT | SKELETON_HORSE | ZOMBIE_HORSE => 0.2,
             BEE | FOX => 0.3,
             STRIDER => 0.175,
             TADPOLE => 1.,
@@ -1621,6 +1621,7 @@ pub(crate) const fn default_target_goal_priority(goal: TargetGoal) -> u8 {
 pub(crate) const PARROT: MobKind = generic_kind("minecraft:parrot");
 pub(crate) const OCELOT: MobKind = generic_kind("minecraft:ocelot");
 pub(crate) const MOOSHROOM: MobKind = generic_kind("minecraft:mooshroom");
+pub(crate) const COPPER_GOLEM: MobKind = generic_kind("minecraft:copper_golem");
 pub(crate) const ALLAY: MobKind = generic_kind("minecraft:allay");
 pub(crate) const SNIFFER: MobKind = generic_kind("minecraft:sniffer");
 pub(crate) const GOAT: MobKind = generic_kind("minecraft:goat");
@@ -2293,6 +2294,7 @@ fn control_indices(mut flags: u8) -> impl Iterator<Item = usize> {
 pub fn goals_for_mob(kind: MobKind) -> &'static [MobGoal] {
     match kind {
         MobKind::Giant
+        | COPPER_GOLEM
         | ALLAY
         | SNIFFER
         | GOAT

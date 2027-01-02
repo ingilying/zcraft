@@ -796,7 +796,9 @@ fn sync_block_entity_for_block(
                 chunk.set_block_entity(pos, BlockEntity::new_chest());
             }
         }
-        _ if name.ends_with("shulker_box") => {
+        _ if name.ends_with("shulker_box")
+            || TagRegistry::global().has_block_tag("minecraft:copper_chests", &name) =>
+        {
             if !matches!(chunk.block_entity(pos), Some(BlockEntity::Chest { .. })) {
                 chunk.set_block_entity(pos, BlockEntity::new_chest());
             }

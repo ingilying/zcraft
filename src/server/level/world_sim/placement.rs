@@ -141,7 +141,9 @@ impl ServerLevel {
                         | "minecraft:grindstone"
                         | "minecraft:ender_chest"
                         | "minecraft:beacon"
-                ) || name.ends_with("shulker_box");
+                ) || name.ends_with("shulker_box")
+                    || crate::core::TagRegistry::global()
+                        .has_block_tag("minecraft:copper_chests", &name);
                 if game_mode == GameMode::Spectator {
                     if is_container_menu {
                         self.open_block_menu(entity_id, pos, &name).await;
@@ -390,6 +392,8 @@ impl ServerLevel {
                         | "minecraft:ender_chest"
                         | "minecraft:beacon"
                 ) || name.ends_with("shulker_box")
+                    || crate::core::TagRegistry::global()
+                        .has_block_tag("minecraft:copper_chests", &name)
                 {
                     self.open_block_menu(entity_id, pos, &name).await;
                     self.send_to(

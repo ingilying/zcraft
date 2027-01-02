@@ -182,12 +182,33 @@ impl ServerLevel {
                 count = count.saturating_add(1);
             }
         }
+        for (ident, c) in self
+            .entities
+            .query::<(&EntityIdentity, &crate::entity::components::CopperState)>()
+            .iter()
+        {
+            if ident.dimension == dim && c.interaction > 0 && c.target == Some(pos) {
+                count = count.saturating_add(1);
+            }
+        }
         count
+    }
+
+    pub(super) async fn sync_copper_chest(&mut self, dim: &str, pos: BlockPos) {
+        let count = self.chest_viewer_count(dim, pos).await;
+        self.broadcast_chest_event(dim, pos, count).await;
+        for (player, _) in self.viewer_container_ids(dim, pos).await {
+            self.sync_menu_content(player).await;
+        }
     }
 
     async fn broadcast_chest_event(&mut self, dim: &str, pos: BlockPos, viewers: u8) {
         let regs = GameRegistries::global();
-        let block_id = regs.block_id("minecraft:chest").unwrap_or(0) as i32;
+        let Some(name) = regs.block_name_static_from_state(self.get_world_block_sync(dim, pos))
+        else {
+            return;
+        };
+        let block_id = regs.block_id(name).unwrap_or(0) as i32;
         self.broadcast_chunk_in_dimension(
             dim,
             pos.chunk_pos(),

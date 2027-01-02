@@ -1286,10 +1286,20 @@ impl ServerLevel {
                         self.apply_effect(victim_id, "minecraft:regeneration", 200, 0);
                     }
                 }
+                if let Some(mut c) = self
+                    .entities
+                    .get_comp_mut::<crate::entity::components::CopperState>(victim_id)
+                    && c.phase != 0
+                {
+                    c.phase = 0;
+                    drop(c);
+                    self.marine_sync(victim_id, (17, EntityDataValue::CopperGolemState(0)));
+                }
                 if matches!(
                     mob_kind,
                     crate::entity::ai::FROG
                         | crate::entity::ai::GOAT
+                        | crate::entity::ai::COPPER_GOLEM
                         | crate::entity::ai::ALLAY
                         | crate::entity::ai::SNIFFER
                         | crate::entity::ai::ARMADILLO
@@ -1490,7 +1500,10 @@ impl ServerLevel {
                                     .get_comp::<SulfurCubeState>(victim_id)
                                     .is_some_and(|s| s.is_primed()))
                     });
-                if self.mob_kind(victim_id) == Some(crate::entity::ai::ALLAY) {
+                if matches!(
+                    self.mob_kind(victim_id),
+                    Some(crate::entity::ai::ALLAY | crate::entity::ai::COPPER_GOLEM)
+                ) {
                     self.drop_helper_items(victim_id, &victim_dim, victim_pos);
                 }
                 let sulfur_body = self

@@ -2400,6 +2400,7 @@ impl MobBrain {
             }
             super::ai::FROG
             | super::ai::TADPOLE
+            | super::ai::COPPER_GOLEM
             | super::ai::ALLAY
             | super::ai::SNIFFER
             | super::ai::GOAT
@@ -2415,7 +2416,10 @@ impl MobBrain {
                 let sniffer = kind == super::ai::SNIFFER;
                 let land = goat || sniffer || kind == super::ai::ARMADILLO;
                 let allay = kind == super::ai::ALLAY;
-                let sensors: &[_] = if allay {
+                let copper = kind == super::ai::COPPER_GOLEM;
+                let sensors: &[_] = if copper {
+                    &[SensorType::HurtBy, SensorType::NearestLivingEntities]
+                } else if allay {
                     &[
                         SensorType::NearestLivingEntities,
                         SensorType::NearestItems,
@@ -2489,7 +2493,9 @@ impl MobBrain {
                             100,
                             120,
                             BehaviorKind::AnimalPanic {
-                                speed_multiplier: if allay {
+                                speed_multiplier: if copper {
+                                    1.5
+                                } else if allay {
                                     2.5
                                 } else if shell {
                                     1.6
@@ -2543,14 +2549,29 @@ impl MobBrain {
                         ),
                     ),
                 ];
-                if allay {
+                if allay || copper {
                     use MemoryModuleType as Mem;
-                    brain.register_memory(Mem::LikedPlayer);
-                    brain.register_memory(Mem::LikedNoteblockPosition);
-                    for memory in [
-                        Mem::LikedNoteblockCooldownTicks,
-                        Mem::ItemPickupCooldownTicks,
-                    ] {
+                    let (extra, timers) = if copper {
+                        (
+                            [
+                                Mem::VisitedBlockPositions,
+                                Mem::UnreachableTransportBlockPositions,
+                            ],
+                            [Mem::GazeCooldownTicks, Mem::TransportItemsCooldownTicks],
+                        )
+                    } else {
+                        (
+                            [Mem::LikedPlayer, Mem::LikedNoteblockPosition],
+                            [
+                                Mem::LikedNoteblockCooldownTicks,
+                                Mem::ItemPickupCooldownTicks,
+                            ],
+                        )
+                    };
+                    for m in extra {
+                        brain.register_memory(m);
+                    }
+                    for memory in timers {
                         core.push((
                             0,
                             BehaviorNode::timed(
@@ -3359,6 +3380,7 @@ pub fn mob_uses_brain(kind: MobKind) -> bool {
         MobKind::Villager
             | super::ai::FROG
             | super::ai::TADPOLE
+            | super::ai::COPPER_GOLEM
             | super::ai::ALLAY
             | super::ai::SNIFFER
             | super::ai::GOAT

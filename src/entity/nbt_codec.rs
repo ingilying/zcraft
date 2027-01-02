@@ -153,6 +153,13 @@ pub fn entity_to_nbt(entity: hecs::EntityRef<'_>) -> NbtCompound {
         equipment.insert("head", NbtTag::Compound(head.0.to_nbt()));
         tag.insert("equipment", NbtTag::Compound(equipment));
     }
+    if let Some(c) = entity.get::<&super::components::CopperState>() {
+        tag.insert("next_weather_age", NbtTag::Long(c.next_weather));
+        tag.insert(
+            "weather_state",
+            NbtTag::String(super::components::CopperState::WEATHER[c.weather as usize].to_owned()),
+        );
+    }
     if let Some(a) = entity.get::<&super::components::AllayState>() {
         tag.insert("DuplicationCooldown", NbtTag::Long(a.cooldown));
         tag.insert(
@@ -558,6 +565,13 @@ pub fn entity_from_nbt_at(
         g.horns = ["HasLeftHorn", "HasRightHorn"].map(|k| {
             tag.get_int("Age").unwrap_or_default() < 0 || tag.get_byte(k).unwrap_or(1) != 0
         });
+    }
+    if let Some(c) = out.get_mut::<&mut super::components::CopperState>() {
+        c.next_weather = tag.get_long("next_weather_age").unwrap_or(-1);
+        c.weather = super::components::CopperState::WEATHER
+            .iter()
+            .position(|s| Some(*s) == tag.get_string("weather_state"))
+            .unwrap_or_default() as u8;
     }
     if let Some(a) = out.get_mut::<&mut super::components::AllayState>() {
         a.cooldown = tag.get_long("DuplicationCooldown").unwrap_or(0).max(0);

@@ -92,8 +92,7 @@ cod	goal	5	FollowFlockLeaderGoal	AbstractSchoolingFish.registerGoals:25	-	-	-	pa
 cod	goal	0	PanicGoal	AbstractFish.registerGoals:94	MOVE	-	-	pass:Panic	test:a7_schools_movement
 cod	goal	2	AvoidEntityGoal	AbstractFish.registerGoals:95	MOVE	-	-	pass:AvoidPlayer	test:a7_schools_movement
 cod	goal	4	FishSwimGoal	AbstractFish.registerGoals:96	MOVE	-	-	pass:FishSwim	test:a7_schools_movement
-copper_golem	brain	-	-	CopperGolem.makeBrain	-	-	-	pending	-
-copper_golem	custom	-	RandomStroll	zcraft	MOVE	-	-	approx:RandomStroll	-
+copper_golem	brain	-	-	CopperGolem.makeBrain	-	-	-	pass:MobBrain	test:a8_copper_sorting
 cow	goal	0	FloatGoal	AbstractCow.registerGoals:41	JUMP	-	-	pass:Float	test:a4_float_runs_alongside_movement_and_stops_on_land
 cow	goal	1	PanicGoal	AbstractCow.registerGoals:42	MOVE	-	-	pass:Panic	test:a4_panic_uses_damage_tags_and_keeps_the_admitted_destination
 cow	goal	2	BreedGoal	AbstractCow.registerGoals:43	MOVE|LOOK	-	-	pass:Breed	test:breeding_preempts_food_and_requires_thirty_full_checks

@@ -3,6 +3,7 @@
 
 mod allay;
 mod armadillo;
+mod copper;
 mod goat;
 mod sniffer;
 use uuid::Uuid;
@@ -53,6 +54,8 @@ pub(super) const FROG_ACTIVITY_ORDER: [Activity; 5] = [
 /// Deferred async/world side effects accumulated during a synchronous `Brain.tick()`.
 #[derive(Default)]
 pub(super) struct BrainSideEffects {
+    pub copper_chests: Vec<(String, BlockPos)>,
+    pub statues: Vec<(EntityId, String, BlockPos)>,
     pub block_placements: Vec<(String, BlockPos, u32)>,
     pub sounds: Vec<(String, Vec3, &'static str, f32)>,
 }
@@ -2323,7 +2326,9 @@ impl ServerLevel {
             };
             brain.tick_with(game_time, rng, &mut ctx);
 
-            if mob_kind == crate::entity::ai::ALLAY {
+            if mob_kind == crate::entity::ai::COPPER_GOLEM {
+                ctx.update_copper(&mut brain, rng);
+            } else if mob_kind == crate::entity::ai::ALLAY {
                 ctx.update_allay(&mut brain, rng);
             } else if mob_kind == crate::entity::ai::SNIFFER {
                 ctx.update_sniffer(&mut brain, rng);

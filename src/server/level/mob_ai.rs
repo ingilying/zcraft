@@ -9177,6 +9177,12 @@ impl ServerLevel {
             }
         }
         // Apply deferred side effects
+        for (id, dim, pos) in brain_side_effects.statues {
+            self.copper_statue(id, &dim, pos).await;
+        }
+        for (dim, pos) in brain_side_effects.copper_chests {
+            self.sync_copper_chest(&dim, pos).await;
+        }
         for (dim, pos, state) in brain_side_effects.block_placements {
             self.set_world_block_in(&dim, pos, state).await;
         }

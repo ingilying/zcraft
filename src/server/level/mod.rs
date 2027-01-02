@@ -2059,6 +2059,16 @@ impl ServerLevel {
                 (17, Data::Boolean(a.cooldown == 0)),
             ]);
         }
+        if let Some(c) = self
+            .entities
+            .get_comp::<crate::entity::components::CopperState>(target_id)
+        {
+            use crate::protocol::entity_data::EntityDataValue as Data;
+            mob_metadata.extend([
+                (16, Data::CopperWeather(c.weather as i32)),
+                (17, Data::CopperGolemState(c.phase as i32)),
+            ]);
+        }
         if let Some(g) = self
             .entities
             .get_comp::<crate::entity::components::GoatState>(target_id)

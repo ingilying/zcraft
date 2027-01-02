@@ -555,6 +555,18 @@ pub(crate) struct AllayState {
     pub cooldown: i64,
     pub give_ticks: u8,
 }
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct CopperState {
+    pub weather: u8,
+    pub next_weather: i64,
+    pub phase: u8,
+    pub target: Option<BlockPos>,
+    pub interaction: u8,
+    pub travelling: u16,
+}
+impl CopperState {
+    pub const WEATHER: [&'static str; 4] = ["unaffected", "exposed", "weathered", "oxidized"];
+}
 /// Armadillo.state from Paper NBT. Only idle armadillos repel spiders.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ArmadilloState {
@@ -1603,7 +1615,9 @@ pub const fn mob_has_tameable(kind: MobKind) -> bool {
 pub const fn mob_has_leashable(kind: MobKind) -> bool {
     matches!(
         kind,
-        MobKind::Pig
+        super::ai::COPPER_GOLEM
+            | super::ai::ALLAY
+            | MobKind::Pig
             | MobKind::Cow
             | super::ai::SNIFFER
             | super::ai::GOAT
@@ -1635,7 +1649,8 @@ pub const fn mob_has_default_hand_equipment(kind: MobKind) -> bool {
     kind.is_abstract_skeleton()
         || matches!(
             kind,
-            super::ai::ALLAY
+            super::ai::COPPER_GOLEM
+                | super::ai::ALLAY
                 | super::ai::FOX
                 | super::ai::DOLPHIN
                 | MobKind::Illusioner
@@ -1709,7 +1724,11 @@ pub fn build_mob_entity(
         builder.add(SulfurCubeState::default());
         builder.add(Leashable::default());
     }
-    builder.add(MobCore::new(mob_kind));
+    let mut core = MobCore::new(mob_kind);
+    if mob_kind == super::ai::COPPER_GOLEM {
+        core.persistence_required = true;
+    }
+    builder.add(core);
     if mob_kind.is_zombie_family() {
         builder.add(ZombieGoals::default());
     }
@@ -1869,6 +1888,12 @@ pub fn build_mob_entity(
         super::ai::SILVERFISH => {
             builder.add(SilverfishState::default());
         }
+        super::ai::COPPER_GOLEM => {
+            builder.add(CopperState {
+                next_weather: -1,
+                ..Default::default()
+            });
+        }
         super::ai::ALLAY => {
             builder.add(AllayState {
                 cargo: ItemStack::empty(),
@@ -1918,6 +1943,12 @@ pub fn build_mob_entity(
     if let Some(brain) = {
         let mut rng = LegacyRandomSource::new(uuid.as_u128() as i64);
         super::brain::MobBrain::for_species(mob_kind, false, Some(&mut rng)).map(|mut brain| {
+            if mob_kind == super::ai::COPPER_GOLEM {
+                brain.set_memory(
+                    super::MemoryModuleType::TransportItemsCooldownTicks,
+                    super::MemoryValue::Int(60 + rng.next_u32_bounded(40) as i32),
+                );
+            }
             if mob_kind.is_nautilus() {
                 brain.set_memory(
                     super::MemoryModuleType::AttackTargetCooldown,

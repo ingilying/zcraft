@@ -1,0 +1,29 @@
+[
+  {
+    "tick": 1,
+    "source": 20,
+    "destination": 0,
+    "exposed": true,
+    "egg": false,
+    "thrown": true,
+    "duplicate": false
+  },
+  {
+    "tick": 50,
+    "source": 20,
+    "destination": 0,
+    "exposed": true,
+    "egg": false,
+    "thrown": true,
+    "duplicate": true
+  },
+  {
+    "tick": 260,
+    "source": 4,
+    "destination": 16,
+    "exposed": true,
+    "egg": true,
+    "thrown": true,
+    "duplicate": true
+  }
+]

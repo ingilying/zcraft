@@ -9,7 +9,7 @@ import sys
 from paper_server_behavior import paper_server, probe_position
 
 
-def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False, frogs=False, hunters=False, fire=False, armadillo=False, goat=False):
+def scene(console, families=False, endermites=False, spiders=False, skeletons=False, silverfish=False, zombies=False, drowned=False, enderman=False, cubes=False, sulfur=False, phantom=False, witch=False, bat=False, ocelot=False, cat=False, wolf=False, parrot=False, panda=False, strider=False, fox=False, equines=False, bees=False, puffers=False, schools=False, marine=False, guardians=False, turtles=False, frogs=False, hunters=False, fire=False, armadillo=False, goat=False, helpers=False):
     console.read_until(lambda line: "Done (" in line and "For help" in line, 180)
     console.command("tick freeze", "time set midnight", "difficulty normal",
                     "gamerule minecraft:spawn_mobs false", "gamerule minecraft:mob_griefing false",
@@ -24,6 +24,8 @@ def scene(console, families=False, endermites=False, spiders=False, skeletons=Fa
     console.command("fill 0 79 -16 47 79 31 dirt")
     if parrot:
         return parrot_scene(console)
+    if helpers:
+        return helper_scene(console)
     if goat:
         return goat_scene(console)
     if armadillo:
@@ -586,6 +588,35 @@ def parrot_scene(console):
                    "variant": int(re.search(r"entity data: (\d+)", console.command(pet + "Variant")).group(1)),
                    "owner": "[I; 1, 2, 3, 4]" in console.command(pet + "Owner"),
                    "sitting": "entity data: 1b" in console.command(pet + "Sitting")})
+    return frames
+
+
+def helper_scene(console):
+    console.command("gamerule minecraft:mob_griefing true",
+                    "fill 4 79 5 11 84 11 glass", "fill 5 80 6 10 83 10 air",
+                    'summon sniffer 6.5 80 8.5 {InLove:600}',
+                    'summon sniffer 9.5 80 8.5 {InLove:600}',
+                    "setblock 21 80 8 note_block",
+                    'summon allay 22.5 80 8.5 {DuplicationCooldown:40L,Inventory:[{id:"minecraft:apple",count:1}],Brain:{memories:{"minecraft:liked_noteblock":{value:{dimension:"minecraft:overworld",pos:[I;21,80,8]}},"minecraft:liked_noteblock_cooldown_ticks":{value:600}}}}',
+                    'setblock 35 80 8 copper_chest{Items:[{Slot:0b,id:"minecraft:apple",count:20}]}',
+                    'setblock 38 80 8 chest',
+                    'summon copper_golem 36.5 80 8.5 {next_weather_age:1L}')
+    def check(selector):
+        return "[Server] MATCH" in console.command(f"execute if entity {selector} run say MATCH")
+    frames = []
+    last = 0
+    for tick in (1, 50, 260):
+        console.step(tick - last)
+        last = tick
+        out = console.command("data get block 35 80 8 Items", "data get block 38 80 8 Items")
+        counts = [int(n) for n in re.findall(r"count: (\d+)", out)]
+        if not counts:
+            raise RuntimeError(out)
+        frames.append(dict(tick=tick, source=counts[0], destination=sum(counts[1:]),
+                           exposed=check('@e[type=copper_golem,nbt={weather_state:"exposed"}]'),
+                           egg=check('@e[type=item,nbt={Item:{id:"minecraft:sniffer_egg"}}]'),
+                           thrown=check('@e[type=item,nbt={Item:{id:"minecraft:apple"}}]'),
+                           duplicate=check('@e[type=allay,nbt={DuplicationCooldown:0L}]')))
     return frames
 
 
@@ -1453,4 +1484,5 @@ if __name__ == "__main__":
                 "--fire" in sys.argv[2:],
                 "--armadillo" in sys.argv[2:],
                 "--goat" in sys.argv[2:],
+                "--helpers" in sys.argv[2:],
             ), indent=2))
