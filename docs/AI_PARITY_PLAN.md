@@ -462,7 +462,18 @@ A5 共 18 种、174 行。172 条 Paper 注册中 167 条通过固定场景回�
 - [嗅探兽 Brain](../src/server/level/brain_ai/sniffer.rs)接入嗅探选点、120 刻挖掘与受击/状态中断、9600 刻冷却和已探索方块记忆持久化，繁殖产出嗅探兽蛋。[挖掘与中断回归](../tests/phase6_smoke.rs#L19296)。
 - [悦灵 Brain](../src/server/level/brain_ai/allay.rs)接入主手样本匹配拾取、600 刻音符盒记忆、向音符盒或喜爱玩家投递、唱片机跳舞与紫水晶碎片复制（6000 刻冷却）。[递送](../tests/phase6_smoke.rs#L19369)与[复制回归](../tests/phase6_smoke.rs#L19437)。
 - [铜傀儡 Brain](../src/server/level/brain_ai/copper.rs)接入铜箱取物（单次最多 16 个）、空箱或同类物品普通箱/陷阱箱分类存入、60 刻交互与箱盖广播、目标箱被移除后的冷却回退、空手取物、蜂蜡涂蜡与斧头除锈/刮蜡，以及完全氧化后概率化为氧化铜傀儡雕像。[分拣](../tests/phase6_smoke.rs#L19532)与[交互/氧化回归](../tests/phase6_smoke.rs#L19586)。
-- [三物种专服快照](../tests/fixtures/ai/a8_helpers.json)与[回归](../tests/phase6_smoke.rs#L19659)在第 1、50、260 刻同时核对嗅探兽产蛋、悦灵投递苹果与复制冷却归零、铜傀儡氧化为暴露状态并将 16 个苹果从铜箱搬入普通箱。设置 `ZCRAFT_PAPER_SERVER_JAR` 可重采。未覆盖逐刻移动轨迹、铜傀儡剪天线的花朵掉落或真实客户端动画。
+- [三物种专服快照](../tests/fixtures/ai/a8_helpers.json)与[回归](../tests/phase6_smoke.rs#L19671)在第 1、50、260 刻同时核对嗅探兽产蛋、悦灵投递苹果与复制冷却归零、铜傀儡氧化为暴露状态并将 16 个苹果从铜箱搬入普通箱。设置 `ZCRAFT_PAPER_SERVER_JAR` 可重采。未覆盖逐刻移动轨迹、铜傀儡剪天线的花朵掉落或真实客户端动画。
+
+### A8 第五批　骆驼、尸骆驼与快乐恶魂
+
+- [骆驼与尸骆驼 Brain](../src/server/level/brain_ai/camel.rs)接入 `LastPoseTick` 坐起/起身过渡（40/52 刻）、遇水或受击瞬时起身、55 刻冲刺冷却、1.5 格迈步高度、多乘客 `MobMount` 双座晋升与乘客免互推，以及尸骆驼受怪物骑手控制、禁拴绳与卸载清理。[骆驼坐起、冲刺与双乘客回归](../tests/phase6_smoke.rs#L19771)、[尸骆驼骑手与卸载回归](../tests/phase6_smoke.rs#L19925)。[专服快照](../tests/fixtures/ai/a8_camels.json)与[回归](../tests/phase6_smoke.rs#L20038)在第 1、10、150 刻核对遇水起身、受击瞬起与繁殖产崽。未调用的 `AbstractHorse.addBehaviourGoals` 在清单中标为 `absent`。
+- [快乐恶魂](../src/server/level/brain_ai/happy_ghast.rs)实现幼体 Brain（`HappyGhastAi`）与成体三目标（`Float`、`TemptFood`、`GhastFloat`）在成长边界上的动态切换，接入挽具穿戴/剪下、4 乘客飞行操控、`still_timeout`（加载 60 刻宽限、站立顶面检测、下马静止与 90° 朝向对齐）、归家半径（64/32 格）以及主世界云层高度 `[192, 196]` 持续回血。[成长切换回归](../tests/phase6_smoke.rs#L20129)、[挽具四乘客与停留回归](../tests/phase6_smoke.rs#L20214)。[专服快照](../tests/fixtures/ai/a8_happy_ghast.json)与[回归](../tests/phase6_smoke.rs#L20309)在第 1、2、25、45、65、75 刻核对幼体成年、`still_timeout` 递减归零与云层回血。未覆盖真实客户端视角插值与多骑手同步渲染。
+
+### A8 第六批　猪灵、猪灵蛮兵、疣猪兽与僵尸疣猪兽（A8 结项 15/15）
+
+- A8 全部 15/15 种生物、42 条清单注册均已关联回归并通过 `check_ai_parity.py` 校验。
+- [猪灵与猪灵蛮兵 Brain](../src/server/level/brain_ai/piglin.rs)接入 `PiglinSpecificSensor` / `PiglinBruteSpecificSensor`、金甲中立与金甲例外、开箱/破坏 `#minecraft:guarded_by_piglins` 激怒及 Paper 世界配置 `piglins_guard_chests`（默认 `true`）、119 刻副手端详与 `piglin_bartering` 掉落、地上金制品拾取、弩/近战战斗、狩猎疣猪兽、躲避僵尸化同类与灵魂火排斥物、猪灵蛮兵归家守卫与群体仇恨广播，以及主世界 >300 刻转化为僵尸猪灵并附带 200 刻反胃。[猪灵回归](../tests/phase6_smoke.rs#L20365)、[猪灵蛮兵回归](../tests/phase6_smoke.rs#L20479)、[开门追击](../tests/phase6_smoke.rs#L405)、[金甲与交互](../tests/phase6_smoke.rs#L1266)。[专服快照](../tests/fixtures/ai/a8_piglins.json)与[回归](../tests/phase6_smoke.rs#L20570)在第 1、10、90、180 刻核对双族转化、地上金锭易物与蛮兵主动攻击凋灵骷髅。
+- [疣猪兽与僵尸疣猪兽 Brain](../src/server/level/brain_ai/hoglin.rs)接入 `HoglinSpecificSensor`、8×4×8 `#minecraft:hoglin_repellents` 排斥与 200 刻温顺（阻止绯红菌繁殖）、成体远离成年猪灵、幼体跟随与受击逃跑、受击群体呼援与人少退避（100–400 刻）、`HoglinBase` 抛飞击退与攻击事件广播、主世界 >300 刻转化为僵尸疣猪兽（保留 `IsBaby` 与 200 刻反胃），以及僵尸疣猪兽无差别攻击但排除苦力怕与同类僵尸疣猪兽。[疣猪兽回归](../tests/phase6_smoke.rs#L20646)、[僵尸疣猪兽回归](../tests/phase6_smoke.rs#L20860)。[专服快照](../tests/fixtures/ai/a8_hoglins.json)与[回归](../tests/phase6_smoke.rs#L20914)在第 1、10、90 刻核对主世界转化、诡异菌驱离与僵尸疣猪兽仅攻击牛而忽略苦力怕和同类。未覆盖猪灵庆功跳舞概率分布、持盾格挡抛飞与客户端动画。
 
 ### A4–A10　逐族接入
 
